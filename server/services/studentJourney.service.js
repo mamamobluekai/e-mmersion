@@ -146,13 +146,37 @@ function summarizeJourney(requirements, days, policy) {
   const completedMissions = requirements.approved + attendanceCompleted + docsCompleted + Number(postUnlocked && policy.evaluated);
   const totalMissions = requirements.total + days.length * 2 + 1;
   const round = (hours) => Math.round(hours * 100) / 100;
+
+  // Group hours by deployment/partner institution
+  const hoursByDeployment = days.reduce((acc, day) => {
+    const depId = day.deployment_request_id || 'unknown';
+    if (!acc[depId]) {
+      acc[depId] = {
+        deployment_request_id: depId,
+        partner_name: day.partner_name || 'Unknown Partner',
+        scheduled: 0,
+        recorded: 0,
+        credited: 0,
+        completed_days: 0,
+        total_days: 0,
+      };
+    }
+    acc[depId].scheduled += day.scheduledHours || 0;
+    acc[depId].recorded += day.attendance.recordedHours || 0;
+    if (day.attendance.status === 'Completed') {
+      acc[depId].credited += day.scheduledHours || 0;
+      acc[depId].completed_days += 1;
+    }
+    acc[depId].total_days += 1;
+    return acc;
+  }, {});
+
   return {
     stages,
     requirements,
     days,
     completedMissions,
     totalMissions,
-    // Until a schedule is published the number of daily missions is unknown.
     percent: days.length ? Math.round(completedMissions / totalMissions * 100) : null,
     attendance: { completed: attendanceCompleted, total: days.length },
     documentation: { completed: docsCompleted, total: days.length },
@@ -162,6 +186,12 @@ function summarizeJourney(requirements, days, policy) {
       recorded: round(recordedHours),
       credited: round(creditedHours),
       recordedOnly: Boolean(policy.recordedHoursOnly),
+      byDeployment: Object.values(hoursByDeployment).map((d) => ({
+        ...d,
+        scheduled: round(d.scheduled),
+        recorded: round(d.recorded),
+        credited: round(d.credited),
+      })),
     },
     evaluation: { available: postUnlocked && Boolean(policy.evaluated), requiredBeforePost: Boolean(policy.evaluationBeforePost) },
     certificate: { issued: postUnlocked && Boolean(policy.certificateIssued) },
@@ -177,7 +207,7 @@ async function getStudentJourney(userId, preImmersion) {
   };
   if (!requirements.complete || !studentId) return summarizeJourney(requirements, [], policy);
 
-  const [schedules, attendance, documentation, appeals, school, evaluation, certificate] = await Promise.all([
+  const [schedules, attendance, documentation, appeals, school, evaluation, certificate, reassignments] = await Promise.all([
     getStudentSchedules(studentId, { includeHistoricalDays: true }),
     pool.query('SELECT teacher_batch_id, date, status, check_in_time, check_out_time FROM student_attendance WHERE student_id = $1', [studentId]),
     pool.query('SELECT teacher_batch_id, date, status FROM student_daily_documentation WHERE student_id = $1', [studentId]),
@@ -194,22 +224,55 @@ async function getStudentJourney(userId, preImmersion) {
       [studentId]
     ),
     pool.query('SELECT 1 FROM certificates WHERE student_id = $1 AND NULLIF(cloudinary_url, \'\') IS NOT NULL LIMIT 1', [studentId]),
+    pool.query(`
+      SELECT srr.*, dr_from.partner_institution_id AS from_partner_id, dr_to.partner_institution_id AS to_partner_id,
+             pi_from.name AS from_partner_name, pi_to.name AS to_partner_name,
+             srr.verified_hours_at_source
+      FROM student_reassignment_requests srr
+      JOIN deployment_requests dr_from ON dr_from.id = srr.from_deployment_request_id
+      JOIN deployment_requests dr_to ON dr_to.id = srr.to_deployment_request_id
+      JOIN partner_institutions pi_from ON pi_from.id = dr_from.partner_institution_id
+      JOIN partner_institutions pi_to ON pi_to.id = dr_to.partner_institution_id
+      WHERE srr.student_id = $1 AND srr.status = 'approved'
+      ORDER BY srr.reviewed_at`, [studentId]),
   ]);
+
   const sortedSchedules = [...schedules].sort((a, b) =>
     Number(b.assigned_at || 0) - Number(a.assigned_at || 0) || b.teacher_batch_id - a.teacher_batch_id);
-  const scheduleDays = sortedSchedules.flatMap((schedule) => (
-    schedule.attendance_dates.split(',').filter(Boolean).map((date, index) => ({
+
+  // Get deployment info for each schedule to include partner institution details
+  const scheduleDeploymentMap = new Map();
+  for (const schedule of sortedSchedules) {
+    if (schedule.teacher_batch_id) {
+      const { rows: [deployment] } = await pool.query(`
+        SELECT dr.id AS deployment_request_id, dr.confirmed_schedule, pi.name AS partner_name,
+               dr.partner_institution_id
+        FROM deployment_requests dr
+        JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
+        WHERE dr.teacher_batch_id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'
+        LIMIT 1`, [schedule.teacher_batch_id]);
+      if (deployment) {
+        scheduleDeploymentMap.set(schedule.teacher_batch_id, deployment);
+      }
+    }
+  }
+
+  const scheduleDays = sortedSchedules.flatMap((schedule) => {
+    const deployment = scheduleDeploymentMap.get(schedule.teacher_batch_id) || {};
+    return schedule.attendance_dates.split(',').filter(Boolean).map((date, index) => ({
       date,
       number: index + (schedule.first_day_number || 1),
       teacher_batch_id: schedule.teacher_batch_id,
       batchLabel: schedule.batch_label,
+      deployment_request_id: deployment.deployment_request_id,
+      partner_name: deployment.partner_name,
+      partner_institution_id: deployment.partner_institution_id,
       scheduledHours: schedule.daily_hours ? Number(schedule.daily_hours) : schedule.duration_type === 'hours'
         ? Math.min(HOURS_PER_IMMERSION_DAY, schedule.duration_value - index * HOURS_PER_IMMERSION_DAY)
         : HOURS_PER_IMMERSION_DAY,
-    }))
-  ));
-  // The attendance schema records a single workday per student and date.
-  // Prefer the recorded batch for past work, then the most recent assignment.
+    }));
+  });
+
   const recordedBatchByDate = new Map(attendance.rows.map((row) => [row.date, row.teacher_batch_id]));
   const scheduledByDate = new Map();
   for (const day of scheduleDays) {
@@ -217,16 +280,30 @@ async function getStudentJourney(userId, preImmersion) {
       scheduledByDate.set(day.date, day);
     }
   }
+
   const days = progressForDays(
     [...scheduledByDate.values()].sort((a, b) => a.date.localeCompare(b.date)),
     attendance.rows, documentation.rows, appeals.rows, nowInManilaDateOnly()
   );
+
+  // Calculate school hours from all schedules
+  const schoolHours = Math.max(0, ...schedules.map((schedule) =>
+    Number(schedule.period_hours ?? school.rows[0]?.required_hours) || 0));
+
+  // Add reassignment info to the journey
+  const reassignmentSummary = reassignments.rows.map((r) => ({
+    from_partner: r.from_partner_name,
+    to_partner: r.to_partner_name,
+    verified_hours_carried: r.verified_hours_at_source,
+    reassignment_date: r.reviewed_at,
+  }));
+
   return summarizeJourney(requirements, days, {
     ...policy,
-    schoolHours: Math.max(0, ...schedules.map((schedule) =>
-      Number(schedule.period_hours ?? school.rows[0]?.required_hours) || 0)),
+    schoolHours,
     evaluated: evaluation.rows.length > 0,
     certificateIssued: certificate.rows.length > 0,
+    reassignments: reassignmentSummary,
   });
 }
 

@@ -1,9 +1,8 @@
 const { isValidManilaDate } = require('../utils/manilaDate');
 const { addDays, fromDateOnly, toDateOnly } = require('../utils/immersionDays');
 
-const REQUIRED_IMMERSION_HOURS = 80;
+const DEFAULT_REQUIRED_IMMERSION_HOURS = 80;
 const CREDITABLE_HOURS_PER_DAY = 8;
-const REQUIRED_IMMERSION_DAYS = REQUIRED_IMMERSION_HOURS / CREDITABLE_HOURS_PER_DAY;
 
 function requireThat(condition, message, status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status });
@@ -61,7 +60,8 @@ function proposedDates(start, period, today) {
     'The start date must be within an active school immersion period.');
 }
 
-function buildFixedDurationDates({ start, blocked, extraBlocked = [], period, previous, today, requireNotice = true }) {
+function buildFixedDurationDates({ start, blocked, extraBlocked = [], period, previous, today, requireNotice = true, requiredHours = DEFAULT_REQUIRED_IMMERSION_HOURS }) {
+  const requiredDays = requiredHours / CREDITABLE_HOURS_PER_DAY;
   requireThat(isValidManilaDate(start) && start >= period.start_date && start <= period.end_date,
     'Choose a start date within an active school immersion period.');
   if (!previous && requireNotice) proposedDates(start, period, today);
@@ -90,13 +90,13 @@ function buildFixedDurationDates({ start, blocked, extraBlocked = [], period, pr
       const day = fromDateOnly(date).getDay();
       if (schoolDays.has(weekdays[day].toLowerCase()) && !excluded.has(date)) dates.push(date);
     }
-    if (dates.length === REQUIRED_IMMERSION_DAYS) break;
+    if (dates.length === requiredDays) break;
   }
-  requireThat(dates.length === REQUIRED_IMMERSION_DAYS,
-    'The selected start date does not leave enough workdays in the active period to complete 80 hours.');
+  requireThat(dates.length === requiredDays,
+    `The selected start date does not leave enough workdays in the active period to complete ${requiredHours} hours.`);
   requireThat(dates[0] === start, 'The selected start date must be an available workday.');
   requireThat(!previous || previous.dates.filter((date) => date <= today).every((date) => dates.includes(date)),
-    'Past workdays and today’s workday must be preserved.');
+    'Past workdays and today\'s workday must be preserved.');
   return dates;
 }
 
@@ -109,5 +109,5 @@ function proposalStudents(input, seats) {
 }
 
 module.exports = { requireThat, positiveId, note, dateAfter, capacity, strandKey, acceptedStrands,
-  REQUIRED_IMMERSION_HOURS, CREDITABLE_HOURS_PER_DAY, REQUIRED_IMMERSION_DAYS,
+  DEFAULT_REQUIRED_IMMERSION_HOURS, CREDITABLE_HOURS_PER_DAY,
   proposedDates, buildFixedDurationDates, proposalStudents };

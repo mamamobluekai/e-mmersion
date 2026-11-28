@@ -1,5 +1,6 @@
 const pool = require('../../db');
 const studentActivation = require('../../services/studentActivation.service');
+const { endSessions, disconnectSessions } = require('../../services/deviceSessions.service');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_DESCRIPTION_LENGTH = 2500;
@@ -134,23 +135,7 @@ async function createSupervisorAssignment(client, institution, supervisor, assig
      VALUES ($1, $2, $3, $4, 'Workplace Supervisor', $5)`,
     [user.id, supervisor.firstName, supervisor.lastName, institution.name, institution.address],
   );
-  await client.query(
-    `INSERT INTO partner_institution_supervisor_history
-       (
-         institution_id, supervisor_user_id, supervisor_first_name,
-         supervisor_last_name, supervisor_email, supervisor_phone, assigned_by
-       )
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [
-      institution.id,
-      user.id,
-      supervisor.firstName,
-      supervisor.lastName,
-      supervisor.email,
-      supervisor.phone,
-      assignedBy,
-    ],
-  );
+  await insertSupervisorAssignment(client, institution.id, user, supervisor, assignedBy);
 
   return {
     user,
@@ -160,32 +145,56 @@ async function createSupervisorAssignment(client, institution, supervisor, assig
   };
 }
 
+async function insertSupervisorAssignment(client, institutionId, user, supervisor, assignedBy) {
+  await client.query(
+    `INSERT INTO partner_institution_supervisor_history
+       (
+         institution_id, supervisor_user_id, supervisor_first_name,
+         supervisor_last_name, supervisor_email, supervisor_phone, assigned_by
+       )
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      institutionId,
+      user.id,
+      supervisor.firstName,
+      supervisor.lastName,
+      user.email,
+      user.phone,
+      assignedBy,
+    ],
+  );
+}
+
 async function assertNoOpenPartnerDeployments(client, institutionId, userId = null) {
   const open = await client.query(`
     SELECT 1 FROM deployment_requests dr
-    WHERE to_jsonb(dr)->>'workflow_version' = '2' AND (to_jsonb(dr)->>'partner_institution_id')::int = $1
+    WHERE dr.workflow_version = 2 AND dr.partner_institution_id = $1
       AND ($2::int IS NULL OR dr.supervisor_id = $2)
-      AND dr.status IN ('draft', 'pending', 'approved', 'changes_requested', 'pending_coordinator_agreement')
-      AND (to_jsonb(dr)->>'confirmed_schedule' IS NULL OR
-        to_jsonb(dr)->'confirmed_schedule'->>'end' >= to_char(now() AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD'))
+      AND (dr.status IN ('draft', 'pending', 'changes_requested', 'pending_coordinator_agreement', 'ongoing')
+        OR (dr.status = 'approved' AND (
+          NULLIF(dr.confirmed_schedule->>'end', '') IS NULL OR
+          dr.confirmed_schedule->>'end' >= to_char(now() AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD')
+        )))
     LIMIT 1`, [institutionId, userId]);
   if (open.rowCount) throw new RequestError(409, 'Resolve this partner’s open deployments before deactivating or replacing the assignment.');
 }
 
 async function deactivateAccount(client, userId) {
+  const { rows: [account] } = await client.query('SELECT status FROM users WHERE id = $1 FOR UPDATE', [userId]);
+  if (!['approved', 'active', 'pending_activation'].includes(account?.status)) return true;
   const schema = await client.query("SELECT to_regclass('partner_deployment_supervisors') AS table_name");
   if (schema.rows[0].table_name) {
     const affiliations = await client.query(`
       SELECT 1 FROM partner_deployment_supervisors a JOIN partner_institutions pi ON pi.id = a.institution_id
       WHERE pi.is_active AND a.supervisor_user_id = $1 LIMIT 1`, [userId]);
-    if (affiliations.rowCount) return;
+    if (affiliations.rowCount) return false;
   }
   await client.query(
     `UPDATE users
      SET status = 'disapproved',
          temporary_password_expires_at = NULL,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $1 AND role = 'supervisor'`,
+     WHERE id = $1 AND role = 'supervisor' AND status IN ('approved', 'active', 'pending_activation')`,
     [userId],
   );
   await client.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [userId]);
@@ -195,6 +204,7 @@ async function deactivateAccount(client, userId) {
      WHERE user_id = $1 AND revoked_at IS NULL`,
     [userId],
   );
+  return true;
 }
 
 async function sendActivationEmail(supervisor) {
@@ -211,8 +221,21 @@ async function sendActivationEmail(supervisor) {
     sent: result.emailSent,
     message: result.emailSent
       ? 'Supervisor activation email sent.'
-      : result.emailError || 'Supervisor account created, but the activation email could not be sent.',
+      : result.emailError || 'The supervisor activation email could not be sent. Resend it from Partner Institutions.',
   };
+}
+
+function restorableAssignment(assignment, account) {
+  // The assignment and account are updated in the same transaction when this
+  // page deactivates a supervisor. A later account change requires admin review.
+  return `${assignment}.ended_at IS NOT NULL
+    AND ${account}.role = 'supervisor'
+    AND (${account}.status IN ('approved', 'active', 'pending_activation')
+      OR (${account}.status = 'disapproved' AND ${account}.updated_at = ${assignment}.ended_at))
+    AND NOT EXISTS (
+      SELECT 1 FROM partner_institution_supervisor_history active_assignment
+      WHERE active_assignment.supervisor_user_id = ${account}.id AND active_assignment.ended_at IS NULL
+    )`;
 }
 
 const listPartnerInstitutions = async (req, res) => {
@@ -248,7 +271,8 @@ const listPartnerInstitutions = async (req, res) => {
                     'status', history_user.status,
                     'assigned_at', history.assigned_at,
                     'ended_at', history.ended_at,
-                    'end_reason', history.end_reason
+                    'end_reason', history.end_reason,
+                    'can_restore', COALESCE((${restorableAssignment('history', 'history_user')}), FALSE)
                   ) ORDER BY history.assigned_at DESC
                 ) FILTER (WHERE history.id IS NOT NULL),
                 '[]'::json
@@ -372,6 +396,7 @@ const deactivatePartnerInstitution = async (req, res) => {
          WHERE id = $1`,
         [id],
       );
+      let supervisorAccessRetained = false;
       if (current.rows[0]) {
         const userId = current.rows[0].supervisor_user_id;
         await client.query(
@@ -380,9 +405,9 @@ const deactivatePartnerInstitution = async (req, res) => {
            WHERE institution_id = $1 AND supervisor_user_id = $2 AND ended_at IS NULL`,
           [id, userId],
         );
-        await deactivateAccount(client, userId);
+        supervisorAccessRetained = !(await deactivateAccount(client, userId));
       }
-      return { institutionId: id, alreadyInactive: false };
+      return { institutionId: id, alreadyInactive: false, supervisorAccessRetained };
     });
     res.json({ message: 'Partner institution deactivated.', ...result });
   } catch (err) {
@@ -430,6 +455,7 @@ const replacePartnerSupervisor = async (req, res) => {
          FOR UPDATE`,
         [institutionId],
       );
+      let supervisorAccessRetained = false;
       if (current.rows[0]) {
         const oldSupervisorId = current.rows[0].supervisor_user_id;
         await assertNoOpenPartnerDeployments(client, institutionId, oldSupervisorId);
@@ -439,14 +465,10 @@ const replacePartnerSupervisor = async (req, res) => {
            WHERE institution_id = $1 AND supervisor_user_id = $2 AND ended_at IS NULL`,
           [institutionId, oldSupervisorId],
         );
-        await deactivateAccount(client, oldSupervisorId);
+        supervisorAccessRetained = !(await deactivateAccount(client, oldSupervisorId));
       }
-      return createSupervisorAssignment(
-        client,
-        institution,
-        supervisor,
-        req.user.id,
-      );
+      const created = await createSupervisorAssignment(client, institution, supervisor, req.user.id);
+      return { ...created, supervisorAccessRetained };
     });
     const emailNotification = await sendActivationEmail(assigned);
     res.status(201).json({
@@ -456,9 +478,78 @@ const replacePartnerSupervisor = async (req, res) => {
         last_name: assigned.lastName,
       },
       emailNotification,
+      supervisorAccessRetained: assigned.supervisorAccessRetained,
     });
   } catch (err) {
     sendError(res, err, 'Assign partner supervisor');
+  }
+};
+
+const restorePartnerSupervisor = async (req, res) => {
+  try {
+    const institutionId = parseId(req.params.id);
+    const userId = parseId(req.params.userId);
+    if (!institutionId || !userId) throw new RequestError(400, 'Invalid institution or supervisor ID.');
+    const restored = await inTransaction(async (client) => {
+      const { rows: [institution] } = await client.query(
+        'SELECT id, name, address, is_active FROM partner_institutions WHERE id = $1 FOR UPDATE',
+        [institutionId],
+      );
+      if (!institution) throw new RequestError(404, 'Partner institution not found.');
+      if (!institution.is_active) throw new RequestError(409, 'Reactivate the institution before restoring a supervisor.');
+      const current = await client.query(
+        'SELECT id FROM partner_institution_supervisor_history WHERE institution_id = $1 AND ended_at IS NULL',
+        [institutionId],
+      );
+      if (current.rowCount) throw new RequestError(409, 'This institution already has a workplace supervisor.');
+
+      const { rows: [user] } = await client.query(
+        `SELECT u.id, u.status, u.email, u.phone, s.first_name, s.last_name
+         FROM users u JOIN supervisors s ON s.user_id = u.id
+         WHERE u.id = $1 AND u.role = 'supervisor' FOR UPDATE OF u`,
+        [userId],
+      );
+      if (!user) throw new RequestError(404, 'Workplace supervisor account not found.');
+      const previous = await client.query(
+        `SELECT 1 FROM partner_institution_supervisor_history h JOIN users u ON u.id = h.supervisor_user_id
+         WHERE h.institution_id = $1 AND h.supervisor_user_id = $2
+           AND ${restorableAssignment('h', 'u')} LIMIT 1`,
+        [institutionId, userId],
+      );
+      if (!previous.rowCount) {
+        throw new RequestError(409, 'This supervisor assignment cannot be restored. Refresh the directory and check the account status.');
+      }
+
+      let temporaryPassword;
+      let endedSessions;
+      if (user.status === 'disapproved') {
+        endedSessions = await endSessions(client, userId);
+        const credential = await studentActivation.createTemporaryCredential();
+        await client.query(
+          `UPDATE users
+           SET password = $2, status = 'pending_activation', updated_at = CURRENT_TIMESTAMP,
+               temporary_password_expires_at = CURRENT_TIMESTAMP + make_interval(hours => $3)
+           WHERE id = $1`,
+          [userId, credential.passwordHash, studentActivation.TEMPORARY_PASSWORD_TTL_HOURS],
+        );
+        user.status = 'pending_activation';
+        temporaryPassword = credential.temporaryPassword;
+      }
+
+      const supervisor = { firstName: user.first_name, lastName: user.last_name };
+      await client.query(
+        `UPDATE supervisors SET company_name = $2, company_address = $3, updated_at = CURRENT_TIMESTAMP
+         WHERE user_id = $1`,
+        [userId, institution.name, institution.address],
+      );
+      await insertSupervisorAssignment(client, institutionId, user, supervisor, req.user.id);
+      return { user, ...supervisor, temporaryPassword, endedSessions };
+    });
+    disconnectSessions(restored.endedSessions);
+    const emailNotification = restored.temporaryPassword ? await sendActivationEmail(restored) : null;
+    res.status(201).json({ supervisor: restored.user, emailNotification });
+  } catch (err) {
+    sendError(res, err, 'Restore partner supervisor');
   }
 };
 
@@ -537,7 +628,7 @@ const deactivatePartnerSupervisor = async (req, res) => {
     const institutionId = parseId(req.params.id);
     const userId = parseId(req.params.userId);
     if (!institutionId || !userId) throw new RequestError(400, 'Invalid institution or supervisor ID.');
-    await inTransaction(async (client) => {
+    const accountDeactivated = await inTransaction(async (client) => {
       await client.query('SELECT id FROM partner_institutions WHERE id = $1 FOR UPDATE', [institutionId]);
       await assertNoOpenPartnerDeployments(client, institutionId, userId);
       const assignment = await client.query(
@@ -554,9 +645,13 @@ const deactivatePartnerSupervisor = async (req, res) => {
          WHERE id = $1`,
         [assignment.rows[0].id],
       );
-      await deactivateAccount(client, userId);
+      return deactivateAccount(client, userId);
     });
-    res.json({ message: 'Supervisor deactivated. The institution and assignment history were retained.' });
+    res.json({
+      message: accountDeactivated
+        ? 'Supervisor deactivated. The institution and assignment history were retained.'
+        : 'Supervisor assignment ended. The account remains available through a separate deployment affiliation.',
+    });
   } catch (err) {
     sendError(res, err, 'Deactivate partner supervisor');
   }
@@ -609,6 +704,7 @@ module.exports = {
   deactivatePartnerInstitution,
   reactivatePartnerInstitution,
   replacePartnerSupervisor,
+  restorePartnerSupervisor,
   updatePartnerSupervisor,
   deactivatePartnerSupervisor,
   resendPartnerSupervisorActivation,

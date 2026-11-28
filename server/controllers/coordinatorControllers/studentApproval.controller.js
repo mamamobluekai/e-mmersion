@@ -1,6 +1,7 @@
 const pool = require('../../db/');
 const approvalLink = require('../../services/approvalLink.service');
 const studentActivation = require('../../services/studentActivation.service');
+const { sendCoordinatorExport, studentName } = require('../../services/coordinatorExport.service');
 const { NO_PASSWORD_SENTINEL } = require('../../utils/passwordPolicy');
 const { ensureIntakeSchema, teacherReviewScope } = require('../../services/teacherStudentIntake.service');
 const { ensureRequirementReviewSchema } = require('./regexes/requirementsHelpers');
@@ -131,7 +132,7 @@ const getStudentStrands = async (req, res) => {
   }
 };
 
-const getAllStudents = async (req, res) => {
+const getAllStudents = async (req, res, exportReport = false) => {
   try {
     await ensureIntakeSchema();
     await ensureDocumentTypesSchema();
@@ -224,6 +225,7 @@ const getAllStudents = async (req, res) => {
       );
     }
 
+    if (exportReport === true) return sendCoordinatorExport(res, 'students', studentsWithActivity, req.query.format);
     res.json({ students: studentsWithActivity });
   } catch (err) {
     console.error('Get all students error:', err);
@@ -231,7 +233,7 @@ const getAllStudents = async (req, res) => {
   }
 };
 
-const getSpecialNeedsStudents = async (req, res) => {
+const getSpecialNeedsStudents = async (req, res, exportReport = false) => {
   try {
     const coordinatorResult = await pool.query(
       'SELECT strand FROM coordinators WHERE user_id = $1',
@@ -254,6 +256,13 @@ const getSpecialNeedsStudents = async (req, res) => {
         ORDER BY s.last_name, s.first_name, s.student_number`,
       [strand]
     );
+    if (exportReport === true) {
+      const query = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+      const students = query ? result.rows.filter((row) =>
+        [studentName(row), row.student_number, row.section, row.strand].some((value) =>
+          String(value ?? '').toLowerCase().includes(query))) : result.rows;
+      return sendCoordinatorExport(res, 'support', students, req.query.format);
+    }
     res.json({ students: result.rows });
   } catch (err) {
     console.error('Get special needs students error:', err);
@@ -910,4 +919,6 @@ bulkRestoreStudents,
   updateStudentEmail,
   getAllStudents,
   getSpecialNeedsStudents,
+  exportStudentList: (req, res) => getAllStudents(req, res, true),
+  exportSpecialStudents: (req, res) => getSpecialNeedsStudents(req, res, true),
 };

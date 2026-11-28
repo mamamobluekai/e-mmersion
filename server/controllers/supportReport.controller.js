@@ -190,7 +190,9 @@ const listSupportReports = async (req, res) => {
   const params = [];
   let paramIndex = 1;
 
-  if (status && status !== 'all') {
+  if (status === 'open') {
+    conditions.push("sr.status IN ('pending', 'in_progress')");
+  } else if (status && status !== 'all') {
     if (!STATUSES.has(status)) {
       return res.status(400).json({ error: 'Invalid status filter.' });
     }
@@ -311,24 +313,24 @@ const getSupportReport = async (req, res) => {
     );
 
     const replies = await pool.query(
-      `SELECT id, sender_type, sender_id, message, is_internal, created_at,
+      `SELECT rr.id, rr.sender_type, rr.sender_id, rr.message, rr.is_internal, rr.created_at,
               u.email AS sender_email,
               COALESCE(adm.first_name || ' ' || adm.last_name, '') AS sender_name
        FROM support_report_replies rr
        LEFT JOIN users u ON u.id = rr.sender_id
        LEFT JOIN admins adm ON adm.user_id = u.id
        WHERE rr.report_id = $1
-       ORDER BY rr.created_at ASC`,
+       ORDER BY rr.created_at ASC, rr.id ASC`,
       [reportId]
     );
 
     const activity = await pool.query(
-      `SELECT id, actor_type, actor_id, action, field, old_value, new_value, created_at,
+      `SELECT sal.id, sal.actor_type, sal.actor_id, sal.action, sal.field, sal.old_value, sal.new_value, sal.created_at,
               u.email AS actor_email
        FROM support_report_activity_logs sal
        LEFT JOIN users u ON u.id = sal.actor_id
        WHERE sal.report_id = $1
-       ORDER BY sal.created_at ASC`,
+       ORDER BY sal.created_at ASC, sal.id ASC`,
       [reportId]
     );
 
@@ -346,7 +348,8 @@ const getSupportReport = async (req, res) => {
 
 const updateSupportReport = async (req, res) => {
   const reportId = Number(req.params.id);
-  const { status, priority, assigned_to, actor_type = 'admin', actor_id } = req.body || {};
+  const { status, priority, assigned_to } = req.body || {};
+  const actorId = req.user.id;
 
   if (!Number.isInteger(reportId) || reportId <= 0) {
     return res.status(400).json({ error: 'Invalid report ID.' });
@@ -370,9 +373,10 @@ const updateSupportReport = async (req, res) => {
     updates.push(`priority = $${paramIndex++}`);
     params.push(priority);
   }
-  if (assigned_to !== undefined) {
-    const assignedId = assigned_to === null || assigned_to === '' ? null : Number(assigned_to);
-    if (assignedId !== null && (!Number.isInteger(assignedId) || assignedId <= 0)) {
+  const assignedId = assigned_to === undefined ? undefined
+    : (assigned_to === null || assigned_to === '' ? null : Number(assigned_to));
+  if (assignedId !== undefined) {
+    if (assignedId !== null && (!Number.isInteger(assignedId) || assignedId <= 0 || assignedId > 2147483647)) {
       return res.status(400).json({ error: 'Invalid administrator ID.' });
     }
     updates.push(`assigned_to = $${paramIndex++}`);
@@ -399,6 +403,14 @@ const updateSupportReport = async (req, res) => {
       return res.status(404).json({ error: 'Report not found.' });
     }
 
+    if (assignedId != null) {
+      const admin = await client.query("SELECT 1 FROM users WHERE id = $1 AND role = 'admin'", [assignedId]);
+      if (!admin.rowCount) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Choose an existing administrator or leave the report unassigned.' });
+      }
+    }
+
     const oldValues = existing.rows[0];
 
     const result = await client.query(
@@ -410,20 +422,22 @@ const updateSupportReport = async (req, res) => {
 
     const logEntries = [];
     if (status !== undefined && status !== oldValues.status) {
-      logEntries.push([reportId, actor_type, 'status_changed', 'status', oldValues.status, newValues.status, actor_id]);
+      logEntries.push([reportId, 'admin', 'status_changed', 'status', oldValues.status, newValues.status, actorId]);
     }
     if (priority !== undefined && priority !== oldValues.priority) {
-      logEntries.push([reportId, actor_type, 'priority_changed', 'priority', oldValues.priority, newValues.priority, actor_id]);
+      logEntries.push([reportId, 'admin', 'priority_changed', 'priority', oldValues.priority, newValues.priority, actorId]);
     }
     if (assigned_to !== undefined && newValues.assigned_to !== oldValues.assigned_to) {
-      logEntries.push([reportId, actor_type, 'assignment_changed', 'assigned_to',
-        oldValues.assigned_to || null, newValues.assigned_to || null, actor_id]);
+      logEntries.push([reportId, 'admin', 'assignment_changed', 'assigned_to',
+        oldValues.assigned_to ?? null, newValues.assigned_to ?? null, actorId]);
     }
 
     if (logEntries.length) {
-      const valuesPlaceholder = logEntries.map(
-        (_, i) => `($${i * 6 + 1}, $${i * 6 + 2}, $${i * 6 + 3}, $${i * 6 + 4}, $${i * 6 + 5}, $${i * 6 + 6}, $${i * 6 + 7})`
-      ).join(', ');
+      const columns = logEntries[0].length;
+      const valuesPlaceholder = logEntries.map((entry, index) => {
+        const placeholders = entry.map((_, column) => '$' + (index * columns + column + 1));
+        return '(' + placeholders.join(', ') + ')';
+      }).join(', ');
       const flatParams = logEntries.flat();
       await client.query(
         `INSERT INTO support_report_activity_logs
@@ -447,48 +461,51 @@ const updateSupportReport = async (req, res) => {
 
 const addSupportReportReply = async (req, res) => {
   const reportId = Number(req.params.id);
-  const { message, sender_type = 'admin', sender_id, is_internal = false } = req.body || {};
+  const { message, is_internal: isInternal = false } = req.body || {};
 
-  if (!Number.isInteger(reportId) || reportId <= 0) {
+  if (!Number.isSafeInteger(reportId) || reportId <= 0) {
     return res.status(400).json({ error: 'Invalid report ID.' });
   }
   const msg = typeof message === 'string' ? message.trim() : '';
   if (!msg || msg.length > 5000) {
     return res.status(400).json({ error: 'Message is required (max 5000 characters).' });
   }
+  if (typeof isInternal !== 'boolean') {
+    return res.status(400).json({ error: 'Invalid note type.' });
+  }
 
+  const client = await pool.connect();
   try {
-    const reportExists = await pool.query(
-      'SELECT id FROM support_reports WHERE id = $1',
-      [reportId]
+    await client.query('BEGIN');
+    const result = await client.query(
+      `INSERT INTO support_report_replies (report_id, sender_type, sender_id, message, is_internal)
+       SELECT id, 'admin', $2, $3, $4 FROM support_reports WHERE id = $1
+       RETURNING id, created_at`,
+      [reportId, req.user.id, msg, isInternal]
     );
-    if (reportExists.rows.length === 0) {
+    if (!result.rowCount) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Report not found.' });
     }
 
-    const result = await pool.query(
-      `INSERT INTO support_report_replies
-        (report_id, sender_type, sender_id, message, is_internal)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, created_at`,
-      [reportId, sender_type, sender_id || null, msg, is_internal]
+    await client.query(
+      `INSERT INTO support_report_activity_logs (report_id, actor_type, action, field, new_value, actor_id)
+       VALUES ($1, 'admin', $2, 'reply', $3, $4)`,
+      [reportId, isInternal ? 'internal_note_added' : 'reply_saved',
+       isInternal ? 'Internal note added' : `Response saved: ${msg.slice(0, 100)}`, req.user.id]
     );
-
-    await pool.query(
-      `INSERT INTO support_report_activity_logs
-        (report_id, actor_type, action, field, new_value, actor_id)
-       VALUES ($1, $2, $3, 'reply', $4, $5)`,
-      [reportId, sender_type, is_internal ? 'internal_note_added' : 'reply_sent',
-       is_internal ? 'Internal note added' : `Reply: ${msg.slice(0, 100)}`, sender_id || null]
-    );
+    await client.query('COMMIT');
 
     return res.status(201).json({
-      message: is_internal ? 'Internal note added.' : 'Reply sent.',
+      message: isInternal ? 'Internal note added.' : 'Response saved.',
       reply: result.rows[0],
     });
   } catch (err) {
+    await client.query('ROLLBACK');
     console.error('Add support report reply error:', err);
-    return res.status(500).json({ error: 'Could not add the reply.' });
+    return res.status(500).json({ error: 'Could not save the response.' });
+  } finally {
+    client.release();
   }
 };
 

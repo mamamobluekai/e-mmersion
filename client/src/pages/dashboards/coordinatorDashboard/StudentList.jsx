@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   getCoordinatorProfile,
   getAllStudents,
+  exportStudentList,
   getStudentStrands,
   getArchivedStudents,
 } from '../../../api/coordinatorApi';
@@ -11,6 +12,8 @@ import {
   X,
   Archive,
 } from 'lucide-react';
+import CoordinatorExportButton from '../../../components/CoordinatorExportButton';
+import exportStyles from '../../../components/CoordinatorExportButton.module.css';
 import styles from './StudentApprovals.module.css';
 
 const getStatusLabel = (activityStatus, activityLabel) => {
@@ -66,6 +69,13 @@ function StudentList() {
   const [error, setError] = useState('');
 
   const [archivedModalOpen, setArchivedModalOpen] = useState(false);
+  const filters = {
+    strand: strandFilter,
+    activity: activityFilter,
+    search: searchTerm,
+    requirementsCompleted: requirementsFilter,
+    deploymentStatus: deploymentFilter,
+  };
   const load = async () => {
     const requestId = ++loadRequestId.current;
     setLoading(true);
@@ -73,13 +83,7 @@ function StudentList() {
 
     try {
       const [studentsData, archivedData] = await Promise.all([
-        getAllStudents({
-          strand: strandFilter,
-          activity: activityFilter,
-          search: searchTerm,
-          requirementsCompleted: requirementsFilter,
-          deploymentStatus: deploymentFilter,
-        }),
+        getAllStudents(filters),
         getArchivedStudents(),
       ]);
       if (requestId !== loadRequestId.current) return;
@@ -157,8 +161,11 @@ function StudentList() {
           <span className={styles.eyebrow}>Work Immersion</span>
           <h1>Student List</h1>
         </div>
-        <div className={styles.headerIcon} aria-hidden="true">
-          <span>👥</span>
+        <div className={exportStyles.actions}>
+          <CoordinatorExportButton onExport={(format) => exportStudentList(filters, format)} disabled={loading} />
+          <div className={styles.headerIcon} aria-hidden="true">
+            <span>👥</span>
+          </div>
         </div>
       </header>
 

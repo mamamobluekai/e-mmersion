@@ -13,6 +13,7 @@ router.get('/immersion-feedback/form', authorize('student'), requirePostImmersio
 router.post('/immersion-feedback/submit', authorize('student'), requirePostImmersion, immersionFeedback.submitMyFeedback);
 router.get('/immersion-feedback/criteria', authorize('coordinator'), immersionFeedback.getCriteria);
 router.put('/immersion-feedback/criteria', authorize('coordinator'), immersionFeedback.saveCriteria);
+router.get('/immersion-feedback/summary', authorize('coordinator'), immersionFeedback.getCoordinatorFeedbackSummary);
 router.get('/immersion-feedback/institutions', authorize('coordinator'), immersionFeedback.getInstitutionRatings);
 router.get('/immersion-feedback/supervisor', authorize('supervisor'), immersionFeedback.getMySupervisorRatings);
 

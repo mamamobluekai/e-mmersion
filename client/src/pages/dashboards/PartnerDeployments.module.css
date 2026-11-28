@@ -369,8 +369,13 @@
   width: 9rem;
 }
 
-.page .batchHeaderFilter select {
+.page .batchHeaderFilter select,
+.page .batchHeaderFilter input {
   min-height: 48px;
+}
+
+.batchPartnerSearch {
+  width: min(100%, 13rem);
 }
 
 .batchHeaderActions .primary {
@@ -382,7 +387,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .batchHeaderFilter {
+  .batchHeaderFilter:not(.batchPartnerSearch) {
     width: 7.5rem;
   }
 }

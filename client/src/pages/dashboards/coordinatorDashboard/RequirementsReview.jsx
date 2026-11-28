@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   listSubmissions,
+  exportStudentRequirements,
   reviewSubmission,
   reviewRequirement,
   getRequirements,
@@ -33,6 +34,8 @@ import {
   UserCheck,
 } from 'lucide-react';
 import ConfirmModal from '../../../components/admin/ConfirmModal';
+import CoordinatorExportButton from '../../../components/CoordinatorExportButton';
+import exportStyles from '../../../components/CoordinatorExportButton.module.css';
 import { SERVER_ROOT } from '../../../config/api';
 import styles from './RequirementsReview.module.css';
 
@@ -692,9 +695,15 @@ function RequirementsReview({ readOnly = false }) {
           </p>
         </div>
         {readOnly ? (
-          <button type="button" className={styles.editReqBtn} onClick={() => { setLoading(true); void loadSubmissions(); }} disabled={loading}>
-            Refresh list
-          </button>
+          <div className={exportStyles.actions}>
+            <CoordinatorExportButton
+              onExport={(format) => exportStudentRequirements({ search: debouncedSearch, strand: strandFilter }, format)}
+              disabled={loading || search.trim() !== debouncedSearch}
+            />
+            <button type="button" className={styles.editReqBtn} onClick={() => { setLoading(true); void loadSubmissions(); }} disabled={loading}>
+              Refresh list
+            </button>
+          </div>
         ) : <button
           type="button"
           className={styles.editReqBtn}
@@ -731,7 +740,7 @@ function RequirementsReview({ readOnly = false }) {
 
           <div>
             <span className={styles.statLabel}>
-              Approved
+              {readOnly ? 'Completed' : 'Approved'}
             </span>
 
             <strong>{approvedCount}</strong>
@@ -813,9 +822,9 @@ function RequirementsReview({ readOnly = false }) {
                 Needs Revision
               </option>
 
-              <option value="Approved">
-                Approved
-              </option>
+               <option value="Approved">
+                 Approved
+               </option>
 
               <option value="Hold">
                 Hold
@@ -944,7 +953,9 @@ function RequirementsReview({ readOnly = false }) {
                           statusBadge(student.status)
                         }`}
                       >
-                        {student.status}
+                        {readOnly && String(student.status || '').trim().toLowerCase() === 'approved'
+                          ? 'Completed'
+                          : student.status}
                       </span>
                     </td>
 

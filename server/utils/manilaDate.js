@@ -57,7 +57,15 @@ function isValidManilaDate(s) {
   );
 }
 
+function computePeriodStatus(start, end, today = nowInManilaDateOnly()) {
+  if (!start || !end) return 'inactive';
+  if (today < start) return 'upcoming';
+  if (today > end) return 'completed';
+  return 'ongoing';
+}
+
 module.exports = {
+  computePeriodStatus,
   TZ,
   dateOnly,
   nowInManila,

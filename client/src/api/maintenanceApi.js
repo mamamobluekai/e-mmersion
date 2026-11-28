@@ -1,5 +1,6 @@
 import { mapErrorResponse, MAINTENANCE_FALLBACK_MESSAGE } from '../utils/errors';
 import { API_BASE } from '../config/api';
+import { withCsrf } from '../utils/csrf';
 
 
 
@@ -55,10 +56,11 @@ export async function setMaintenanceMode({ enabled, message, estimatedEnd }) {
   const token = localStorage.getItem('wim-token');
   const res = await fetch(`${API_BASE}/admin/settings/maintenance`, {
     method: 'PUT',
-    headers: {
+    credentials: 'include',
+    headers: withCsrf({
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    }),
     body: JSON.stringify({ enabled, message, estimatedEnd }),
   });
   const data = await res.json().catch(() => ({}));

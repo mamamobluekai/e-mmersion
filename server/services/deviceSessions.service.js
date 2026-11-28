@@ -97,9 +97,10 @@ async function withAccount(userId, operation) {
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
+    // Serialize account changes while allowing foreign-key checks on users.id.
     const { rows: [user] } = await db.query(`SELECT id, email, role, status, password, new_login_email_alerts,
       terms_accepted, skip_splash_screen, temporary_password_expires_at, login_security_version
-      FROM users WHERE id = $1 FOR UPDATE`, [userId]);
+      FROM users WHERE id = $1 FOR NO KEY UPDATE`, [userId]);
     const result = user ? await operation(db, user) : null;
     await db.query('COMMIT');
     return result;

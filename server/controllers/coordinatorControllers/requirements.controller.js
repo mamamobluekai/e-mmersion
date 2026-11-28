@@ -19,6 +19,7 @@ const {
 const { ensureDocumentTypesSchema } = require('./regexes/documentTypeSchema');
 const { formFieldsFor } = require('./regexes/formRequirements');
 const { isStudentRequirementImage } = require('./requirementsFilePolicy');
+const { sendCoordinatorExport } = require('../../services/coordinatorExport.service');
 const mailer = require('../../utils/mailer');
 const {
   editableRequirementsPayload,
@@ -779,7 +780,7 @@ async function loadSubmissionRequirementState(client, submissions) {
   return bySubmission;
 }
 
-const listSubmissions = async (req, res) => {
+const listSubmissions = async (req, res, exportReport = false) => {
   try {
     await ensureDocumentTypesSchema();
     const { status = null, search = null, strand = null } = req.query;
@@ -813,6 +814,7 @@ const listSubmissions = async (req, res) => {
       return { ...rest, ...(bySubmission.get(row.id) || {}) };
     });
 
+    if (exportReport === true) return sendCoordinatorExport(res, 'requirements', submissions, req.query.format);
     res.json({ submissions });
   } catch (err) {
     console.error('listSubmissions error:', err);
@@ -1568,6 +1570,7 @@ module.exports = {
   uploadDocument,
   deleteDocument,
   listSubmissions,
+  exportStudentRequirements: (req, res) => listSubmissions(req, res, true),
   reviewSubmission,
   reviewRequirement,
   bulkReviewSubmissions,

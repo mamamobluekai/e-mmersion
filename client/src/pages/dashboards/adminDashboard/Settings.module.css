@@ -629,8 +629,13 @@
   color: #b4233b;
 }
 
-.periodDeleteBtn:hover {
+.periodDeleteBtn:hover:not(:disabled) {
   background: #fbd0d9;
+}
+
+.periodDeleteBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .emptyPeriods {

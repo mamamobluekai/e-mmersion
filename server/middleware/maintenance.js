@@ -34,7 +34,9 @@ const isAllowedPath = (req) => {
 async function readMaintenance(db) {
   try {
     const sql =
-      `SELECT maintenance_mode, maintenance_message, maintenance_started_at, maintenance_estimated_end
+      `SELECT maintenance_mode, maintenance_message,
+              maintenance_started_at AT TIME ZONE 'UTC' AS maintenance_started_at,
+              maintenance_estimated_end AT TIME ZONE 'UTC' AS maintenance_estimated_end
        FROM system_settings WHERE id = 1`;
     const result = db ? await db.query(sql) : await queryReadOnly(sql);
     const row = result.rows[0] || {};

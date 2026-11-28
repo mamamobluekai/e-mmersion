@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -9,6 +9,7 @@ import {
   Save,
   Star,
   X,
+  Settings,
 } from 'lucide-react';
 import {
   assignPartnerSupervisor,
@@ -18,10 +19,13 @@ import {
   getPartnerInstitutions,
   reactivatePartnerInstitution,
   resendPartnerSupervisorActivation,
+  restorePartnerSupervisor,
   updatePartnerInstitution,
   updatePartnerSupervisor,
 } from '../../../api/coordinatorApi';
+import { getAdminSettings, updateAdminSettings } from '../../../api/adminApi';
 import { getInstitutionFeedbackRatings } from '../../../api/evaluationApi';
+import { matchMarinduqueAddress } from '../../../utils/marinduqueAddress';
 import styles from './Supervisors.module.css';
 
 const INDUSTRIES = [
@@ -46,6 +50,12 @@ const EMPTY_INSTITUTION = {
 };
 
 const EMPTY_SUPERVISOR = { fullName: '', email: '', phone: '' };
+const SUPERVISOR_DIALOG = {
+  edit: { title: 'Edit Supervisor', submit: 'Save Supervisor' },
+  assign: { title: 'Assign Supervisor', submit: 'Assign Supervisor' },
+  replace: { title: 'Replace Supervisor', submit: 'Replace Supervisor' },
+  restore: { title: 'Restore Former Supervisor', submit: 'Restore Supervisor' },
+};
 
 function supervisorName(supervisor) {
   return [supervisor?.first_name, supervisor?.last_name].filter(Boolean).join(' ') || 'No supervisor assigned';
@@ -71,6 +81,84 @@ function revealInstitution(card) {
   card?.scrollIntoView({ block: 'nearest' });
 }
 
+function InstitutionDialog({ titleId, opener, onClose, children }) {
+  const dialogRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    dialog.showModal();
+    dialog.querySelector('[data-initial-focus]')?.focus();
+    return () => {
+      dialog.close();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [opener]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className={styles.modal}
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      {children}
+    </dialog>
+  );
+}
+
+function CompanyAddressField({ value, onChange, focusAddress }) {
+  const textareaRef = useRef(null);
+  const { hasProvince, suggestions } = matchMarinduqueAddress(value);
+  const matches = suggestions.filter(({ address }) => address.length <= 2000);
+  const complete = matches.some(({ address }) => address === value.trim());
+
+  return (
+    <div className={`${styles.field} ${styles.fieldWide}`}>
+      <label htmlFor="company-address">Company Address *</label>
+      <textarea
+        ref={textareaRef}
+        id="company-address"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        maxLength={2000}
+        rows={2}
+        required
+        aria-describedby="company-address-help"
+        data-initial-focus={focusAddress ? '' : undefined}
+      />
+      <small id="company-address-help" className={styles.addressHelp} aria-live="polite">
+        {complete ? 'Marinduque locality matched.' : matches.length
+          ? 'Use a suggested Marinduque locality to complete the address.'
+          : hasProvince ? 'Marinduque entered. Add the barangay and municipality for a more specific match.'
+          : 'Include the barangay and municipality, such as Tabi, Boac. Add any sitio, purok, or street before them.'}
+      </small>
+      {!complete && matches.length > 0 && (
+        <div className={styles.addressSuggestions} role="group" aria-label="Suggested Marinduque localities">
+          {matches.map(({ name, address }) => (
+            <button
+              key={name}
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => {
+                textareaRef.current.focus();
+                onChange(address);
+              }}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Supervisors() {
   const [params, setParams] = useSearchParams();
   const linkedInstitutionId = params.get('institution');
@@ -93,6 +181,11 @@ export default function Supervisors() {
   const [formError, setFormError] = useState('');
   const actionMenuRef = useRef(null);
   const actionMenuButtonRef = useRef(null);
+  const addButtonRef = useRef(null);
+  const [restoreUserId, setRestoreUserId] = useState('');
+  const [hoursModal, setHoursModal] = useState(null);
+  const [hoursForm, setHoursForm] = useState({ required_hours: 80 });
+  const hoursButtonRef = useRef(null);
 
   const loadInstitutions = useCallback(async () => {
     setLoading(true);
@@ -162,7 +255,7 @@ export default function Supervisors() {
 
   const openNewInstitution = () => {
     setInstitutionForm({ ...EMPTY_INSTITUTION, supervisor: { ...EMPTY_SUPERVISOR } });
-    setInstitutionModal({ mode: 'create' });
+    setInstitutionModal({ mode: 'create', opener: addButtonRef.current });
     setFormError('');
   };
 
@@ -174,7 +267,8 @@ export default function Supervisors() {
       address: institution.address || '',
       supervisor: { ...EMPTY_SUPERVISOR },
     });
-    setInstitutionModal({ mode: 'edit', institution, focusAddress });
+    const opener = document.getElementById(`institution-actions-${institution.id}`) || addButtonRef.current;
+    setInstitutionModal({ mode: 'edit', institution, focusAddress, opener });
     setFormError('');
   }, []);
 
@@ -206,7 +300,15 @@ export default function Supervisors() {
           }
         : { ...EMPTY_SUPERVISOR },
     );
-    setSupervisorModal({ institution, mode });
+    const candidates = new Map();
+    if (mode === 'restore') {
+      for (const entry of institution.supervisor_history) {
+        if (entry.can_restore && !candidates.has(entry.user_id)) candidates.set(entry.user_id, entry);
+      }
+    }
+    const formerSupervisors = [...candidates.values()];
+    setRestoreUserId(formerSupervisors.length === 1 ? String(formerSupervisors[0].user_id) : '');
+    setSupervisorModal({ institution, mode, formerSupervisors, opener: actionMenuButtonRef.current });
     setFormError('');
   };
 
@@ -214,6 +316,40 @@ export default function Supervisors() {
     if (!saving) {
       setSupervisorModal(null);
       setFormError('');
+    }
+  };
+
+  const openHoursModal = async () => {
+    try {
+      const settings = await getAdminSettings();
+      setHoursForm({ required_hours: settings?.required_hours || 80 });
+    } catch (err) {
+      setHoursForm({ required_hours: 80 });
+    }
+    setHoursModal({ opener: hoursButtonRef.current });
+    setFormError('');
+  };
+
+  const closeHoursModal = () => {
+    if (!saving) {
+      setHoursModal(null);
+      setFormError('');
+    }
+  };
+
+  const handleHoursSubmit = async (event) => {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setFormError('');
+    try {
+      await updateAdminSettings({ required_hours: hoursForm.required_hours });
+      setHoursModal(null);
+      setNotice({ type: 'success', message: `Work immersion hours updated to ${hoursForm.required_hours}.` });
+    } catch (err) {
+      setFormError(err.message || 'Could not update work immersion hours.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -265,14 +401,20 @@ export default function Supervisors() {
           institution.current_supervisor.id,
           supervisorForm,
         );
+      } else if (mode === 'restore') {
+        response = await restorePartnerSupervisor(institution.id, restoreUserId);
       } else {
         response = await assignPartnerSupervisor(institution.id, supervisorForm);
       }
       setSupervisorModal(null);
+      const message = mode === 'restore'
+        ? ['Supervisor assignment restored.', response.emailNotification?.message].filter(Boolean).join(' ')
+        : response.emailNotification?.message || (mode === 'edit' ? 'Supervisor information updated.' : 'Supervisor assigned.');
       setNotice({
         type: response.emailNotification?.sent === false ? 'warning' : 'success',
-        message: response.emailNotification?.message ||
-          (mode === 'edit' ? 'Supervisor information updated.' : 'Supervisor assigned.'),
+        message: response.supervisorAccessRetained
+          ? `${message} The former supervisor keeps access through a separate deployment affiliation.`
+          : message,
       });
       await loadInstitutions();
     } catch (err) {
@@ -284,14 +426,19 @@ export default function Supervisors() {
 
   const handleDeactivateInstitution = async (institution) => {
     const supervisorMessage = institution.current_supervisor
-      ? ` The assigned supervisor account will also be deactivated.`
+      ? ' The supervisor assignment will end. The account stays available if the supervisor has a deployment affiliation at another active institution.'
       : '';
     if (!window.confirm(`Deactivate ${institution.name}?${supervisorMessage} Assignment history will be retained.`)) return;
     setActionBusy(true);
     setPageError('');
     try {
-      await deactivatePartnerInstitution(institution.id);
-      setNotice({ type: 'success', message: `${institution.name} deactivated.` });
+      const response = await deactivatePartnerInstitution(institution.id);
+      setNotice({
+        type: 'success',
+        message: response.supervisorAccessRetained
+          ? `${institution.name} deactivated. The supervisor keeps access through another active institution.`
+          : `${institution.name} deactivated.`,
+      });
       await loadInstitutions();
     } catch (err) {
       setPageError(err.message || 'Could not deactivate this institution.');
@@ -305,7 +452,7 @@ export default function Supervisors() {
     setPageError('');
     try {
       await reactivatePartnerInstitution(institution.id);
-      setNotice({ type: 'success', message: `${institution.name} reactivated. Assign a supervisor to restore its coverage.` });
+      setNotice({ type: 'success', message: `${institution.name} reactivated. Assign a new supervisor or restore an eligible former supervisor.` });
       await loadInstitutions();
     } catch (err) {
       setPageError(err.message || 'Could not reactivate this institution.');
@@ -316,12 +463,12 @@ export default function Supervisors() {
 
   const handleDeactivateSupervisor = async (institution) => {
     const supervisor = institution.current_supervisor;
-    if (!window.confirm(`Deactivate ${supervisorName(supervisor)}? The account will no longer be able to sign in, and the assignment will remain in history.`)) return;
+    if (!window.confirm(`End the assignment for ${supervisorName(supervisor)}? The assignment will stay in history. The account stays available if the supervisor has a separate active deployment affiliation.`)) return;
     setActionBusy(true);
     setPageError('');
     try {
-      await deactivatePartnerSupervisor(institution.id, supervisor.id);
-      setNotice({ type: 'success', message: 'Supervisor deactivated. The institution record was retained.' });
+      const response = await deactivatePartnerSupervisor(institution.id, supervisor.id);
+      setNotice({ type: 'success', message: response.message });
       await loadInstitutions();
     } catch (err) {
       setPageError(err.message || 'Could not deactivate this supervisor.');
@@ -363,10 +510,16 @@ export default function Supervisors() {
             a history of supervisor assignments.
           </p>
         </div>
-        <button type="button" className={styles.primaryButton} onClick={openNewInstitution}>
-          <Plus size={17} aria-hidden="true" />
-          Add Institution
-        </button>
+        <div className={styles.headerActions}>
+          <button type="button" className={styles.secondaryButton} ref={hoursButtonRef} onClick={openHoursModal}>
+            <Settings size={17} aria-hidden="true" />
+            Work Immersion Hours
+          </button>
+          <button type="button" className={styles.primaryButton} ref={addButtonRef} onClick={openNewInstitution}>
+            <Plus size={17} aria-hidden="true" />
+            Add Institution
+          </button>
+        </div>
       </header>
 
       {pageError && (
@@ -415,7 +568,7 @@ export default function Supervisors() {
         </label>
       </section>
 
-      {loading ? (
+      {loading && institutions.length === 0 ? (
         <div className={styles.stateMessage}>Loading partner institutions...</div>
       ) : filteredInstitutions.length === 0 ? (
         <div className={styles.emptyState}>
@@ -461,6 +614,7 @@ export default function Supervisors() {
                   >
                     <button
                       type="button"
+                      id={`institution-actions-${institution.id}`}
                       className={styles.menuButton}
                       aria-label={`Actions for ${institution.name}`}
                       aria-haspopup="menu"
@@ -496,9 +650,16 @@ export default function Supervisors() {
                                 </button>
                               </>
                             ) : (
-                              <button type="button" role="menuitem" onClick={() => runMenuAction(() => openSupervisorModal(institution, 'assign'))}>
-                                Assign Supervisor
-                              </button>
+                              <>
+                                <button type="button" role="menuitem" onClick={() => runMenuAction(() => openSupervisorModal(institution, 'assign'))}>
+                                  Assign Supervisor
+                                </button>
+                                {institution.supervisor_history?.some((entry) => entry.can_restore) && (
+                                  <button type="button" role="menuitem" onClick={() => runMenuAction(() => openSupervisorModal(institution, 'restore'))}>
+                                    Restore Former Supervisor
+                                  </button>
+                                )}
+                              </>
                             )}
                             <div className={styles.menuDivider} role="separator" />
                             <button type="button" role="menuitem" className={styles.destructiveMenuItem} disabled={actionBusy} onClick={() => runMenuAction(() => handleDeactivateInstitution(institution))}>
@@ -593,10 +754,7 @@ export default function Supervisors() {
       )}
 
       {institutionModal && (
-        <div className={styles.modalOverlay} onMouseDown={(event) => {
-          if (event.target === event.currentTarget) closeInstitutionModal();
-        }}>
-          <section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="institution-form-title">
+        <InstitutionDialog titleId="institution-form-title" opener={institutionModal.opener} onClose={closeInstitutionModal}>
             <header className={styles.modalHeader}>
               <div>
                 <p className={styles.eyebrow}>{institutionModal.mode === 'create' ? 'New partner' : 'Institution profile'}</p>
@@ -621,11 +779,11 @@ export default function Supervisors() {
                       {INDUSTRIES.map((industry) => <option key={industry} value={industry}>{industry}</option>)}
                     </select>
                   </label>
-                  <label className={`${styles.field} ${styles.fieldWide}`}>
-                    <span>Company Address *</span>
-                    <textarea value={institutionForm.address} onChange={(event) => setInstitutionForm((form) => ({ ...form, address: event.target.value }))}
-                      maxLength={2000} rows={2} required autoFocus={institutionModal.focusAddress} />
-                  </label>
+                  <CompanyAddressField
+                    value={institutionForm.address}
+                    onChange={(address) => setInstitutionForm((form) => ({ ...form, address }))}
+                    focusAddress={institutionModal.focusAddress}
+                  />
                   <label className={`${styles.field} ${styles.fieldWide}`}>
                     <span>Short Description</span>
                     <textarea value={institutionForm.description} onChange={(event) => setInstitutionForm((form) => ({ ...form, description: event.target.value }))} maxLength={2500} rows={3} />
@@ -660,25 +818,15 @@ export default function Supervisors() {
                 </button>
               </footer>
             </form>
-          </section>
-        </div>
+        </InstitutionDialog>
       )}
 
       {supervisorModal && (
-        <div className={styles.modalOverlay} onMouseDown={(event) => {
-          if (event.target === event.currentTarget) closeSupervisorModal();
-        }}>
-          <section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="supervisor-form-title">
+        <InstitutionDialog titleId="supervisor-form-title" opener={supervisorModal.opener} onClose={closeSupervisorModal}>
             <header className={styles.modalHeader}>
               <div>
                 <p className={styles.eyebrow}>{supervisorModal.institution.name}</p>
-                <h2 id="supervisor-form-title">
-                  {supervisorModal.mode === 'edit'
-                    ? 'Edit Supervisor'
-                    : supervisorModal.mode === 'replace'
-                      ? 'Replace Supervisor'
-                      : 'Assign Supervisor'}
-                </h2>
+                <h2 id="supervisor-form-title">{SUPERVISOR_DIALOG[supervisorModal.mode].title}</h2>
               </div>
               <button type="button" className={styles.closeButton} onClick={closeSupervisorModal} disabled={saving} aria-label="Close">
                 <X size={19} aria-hidden="true" />
@@ -689,24 +837,37 @@ export default function Supervisors() {
                 {formError && <p className={styles.formError} role="alert"><AlertCircle size={15} />{formError}</p>}
                 {supervisorModal.mode === 'replace' && (
                   <p className={styles.replacementNote}>
-                    The current supervisor account will be deactivated and preserved in assignment history.
+                    The current assignment will end and stay in history. The supervisor keeps access if they have a separate active deployment affiliation.
                   </p>
                 )}
-                <div className={styles.formGrid}>
+                {supervisorModal.mode === 'restore' ? (
                   <label className={styles.field}>
-                    <span>Full Name *</span>
-                    <input value={supervisorForm.fullName} onChange={(event) => setSupervisorForm((form) => ({ ...form, fullName: event.target.value }))} maxLength={200} autoComplete="name" required />
+                    <span>Former workplace supervisor</span>
+                    <select value={restoreUserId} onChange={(event) => setRestoreUserId(event.target.value)} required data-initial-focus="">
+                      <option value="" disabled>Select a supervisor</option>
+                      {supervisorModal.formerSupervisors.map((entry) => (
+                        <option key={entry.user_id} value={entry.user_id}>{supervisorName(entry)} ({entry.email})</option>
+                      ))}
+                    </select>
+                    <small>A deactivated account receives fresh activation credentials by email.</small>
                   </label>
-                  <label className={styles.field}>
-                    <span>Email Address *</span>
-                    <input type="email" value={supervisorForm.email} onChange={(event) => setSupervisorForm((form) => ({ ...form, email: event.target.value }))} maxLength={255} autoComplete="email" required />
-                  </label>
-                  <label className={styles.field}>
-                    <span>Contact Number</span>
-                    <input type="tel" value={supervisorForm.phone} onChange={(event) => setSupervisorForm((form) => ({ ...form, phone: event.target.value }))} maxLength={50} autoComplete="tel" />
-                  </label>
-                </div>
-                {supervisorModal.mode !== 'edit' && (
+                ) : (
+                  <div className={styles.formGrid}>
+                    <label className={styles.field}>
+                      <span>Full Name *</span>
+                      <input value={supervisorForm.fullName} onChange={(event) => setSupervisorForm((form) => ({ ...form, fullName: event.target.value }))} maxLength={200} autoComplete="name" required />
+                    </label>
+                    <label className={styles.field}>
+                      <span>Email Address *</span>
+                      <input type="email" value={supervisorForm.email} onChange={(event) => setSupervisorForm((form) => ({ ...form, email: event.target.value }))} maxLength={255} autoComplete="email" required />
+                    </label>
+                    <label className={styles.field}>
+                      <span>Contact Number</span>
+                      <input type="tel" value={supervisorForm.phone} onChange={(event) => setSupervisorForm((form) => ({ ...form, phone: event.target.value }))} maxLength={50} autoComplete="tel" />
+                    </label>
+                  </div>
+                )}
+                {['assign', 'replace'].includes(supervisorModal.mode) && (
                   <p className={styles.replacementNote}>
                     A temporary password will be emailed. The supervisor must accept the Terms and Agreement and set a permanent password before accessing the dashboard.
                   </p>
@@ -714,14 +875,53 @@ export default function Supervisors() {
               </div>
               <footer className={styles.modalFooter}>
                 <button type="button" className={styles.secondaryButton} onClick={closeSupervisorModal} disabled={saving}>Cancel</button>
-                <button type="submit" className={styles.primaryButton} disabled={saving}>
+                <button type="submit" className={styles.primaryButton} disabled={saving || (supervisorModal.mode === 'restore' && !restoreUserId)}>
                   <Save size={16} aria-hidden="true" />
-                  {saving ? 'Saving...' : supervisorModal.mode === 'edit' ? 'Save Supervisor' : supervisorModal.mode === 'replace' ? 'Replace Supervisor' : 'Assign Supervisor'}
+                  {saving ? 'Saving...' : SUPERVISOR_DIALOG[supervisorModal.mode].submit}
                 </button>
               </footer>
             </form>
-          </section>
-        </div>
+        </InstitutionDialog>
+      )}
+
+      {hoursModal && (
+        <InstitutionDialog titleId="hours-form-title" opener={hoursModal.opener} onClose={closeHoursModal}>
+            <header className={styles.modalHeader}>
+              <div>
+                <p className={styles.eyebrow}>Global setting</p>
+                <h2 id="hours-form-title">Work Immersion Required Hours</h2>
+              </div>
+              <button type="button" className={styles.closeButton} onClick={closeHoursModal} disabled={saving} aria-label="Close">
+                <X size={19} aria-hidden="true" />
+              </button>
+            </header>
+            <form onSubmit={handleHoursSubmit}>
+              <div className={styles.modalBody}>
+                {formError && <p className={styles.formError} role="alert"><AlertCircle size={15} />{formError}</p>}
+                <p>This setting applies to <strong>all partner institutions</strong>. Changing it will affect new deployment proposals and immersion periods.</p>
+                <label className={styles.field}>
+                  <span>Required Hours *</span>
+                  <input
+                    type="number"
+                    value={hoursForm.required_hours}
+                    onChange={(event) => setHoursForm({ required_hours: Math.max(1, Math.min(1000, Number(event.target.value))) })}
+                    min="1"
+                    max="1000"
+                    required
+                    data-initial-focus=""
+                  />
+                  <small>Default is 80 hours. Minimum 1, maximum 1000.</small>
+                </label>
+              </div>
+              <footer className={styles.modalFooter}>
+                <button type="button" className={styles.secondaryButton} onClick={closeHoursModal} disabled={saving}>Cancel</button>
+                <button type="submit" className={styles.primaryButton} disabled={saving}>
+                  <Save size={16} aria-hidden="true" />
+                  {saving ? 'Saving...' : 'Update Hours'}
+                </button>
+              </footer>
+            </form>
+        </InstitutionDialog>
       )}
     </div>
   );

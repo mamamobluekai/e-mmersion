@@ -2,6 +2,14 @@ const pool = require('../db');
 const { getIO } = require('../sockets');
 
 let schemaReady;
+const inboxFilter = `lower(type) NOT IN ('chat', 'group_chat', 'group-chat')
+  AND lower(category) NOT IN ('chat', 'group_chat', 'group-chat')
+  AND lower(COALESCE(entity_type, '')) NOT IN ('chat_message', 'group_message', 'batch_group_message')
+  AND lower(COALESCE(event_key, '')) NOT LIKE '%chat%'
+  AND (entity_type IS DISTINCT FROM 'feed_post' OR EXISTS (
+    SELECT 1 FROM feed_posts post JOIN users recipient ON recipient.id = notifications.user_id
+    WHERE post.id = notifications.entity_id AND post.audience IN ('all', lower(recipient.role))
+  ))`;
 
 async function ensureNotificationSchema() {
   if (!schemaReady) {
@@ -44,6 +52,14 @@ async function emitToUser(userId, notification) {
   } catch (err) {
     // Notification persistence must not break the action that created it.
     console.error('Notification socket emit failed:', err.message);
+  }
+}
+
+function refreshUserNotifications(userId) {
+  try {
+    getIO().to(`user:${userId}`).emit('notification:changed');
+  } catch (err) {
+    console.error('Notification refresh emit failed:', err.message);
   }
 }
 
@@ -115,22 +131,29 @@ async function getBatchStudentUserIds(batchId) {
 async function getNotifications(userId, limit = 100) {
   await ensureNotificationSchema();
   const result = await pool.query(
-    `SELECT id, title, message, type, category, priority, is_read,
-            action_url, related_user_id, entity_type, entity_id, event_key,
-            created_at, read_at
-     FROM notifications
-     WHERE user_id = $1
-     ORDER BY created_at DESC
-     LIMIT $2`,
-    [userId, Math.min(Math.max(Number(limit) || 100, 1), 100)]
+    `WITH visible AS NOT MATERIALIZED (
+       SELECT id, title, message, type, category, priority, is_read,
+         action_url, related_user_id, entity_type, entity_id, event_key, created_at, read_at
+       FROM notifications WHERE user_id = $1 AND ${inboxFilter}
+     )
+     SELECT page.*, totals.unread_count
+     FROM (SELECT count(*)::int AS unread_count FROM visible WHERE NOT is_read) totals
+     LEFT JOIN LATERAL (
+       SELECT * FROM visible ORDER BY created_at DESC NULLS LAST, id DESC LIMIT $2
+     ) page ON true
+     ORDER BY page.created_at DESC NULLS LAST, page.id DESC`,
+    [userId, Math.min(Math.max(parseInt(limit, 10) || 100, 1), 100)]
   );
-  return result.rows;
+  return {
+    notifications: result.rows.filter(({ id }) => id !== null).map(({ unread_count, ...notification }) => notification),
+    unreadCount: result.rows[0]?.unread_count ?? 0,
+  };
 }
 
 async function getUnreadCount(userId) {
   await ensureNotificationSchema();
   const result = await pool.query(
-    'SELECT COUNT(*)::int AS total FROM notifications WHERE user_id = $1 AND is_read = false',
+    `SELECT COUNT(*)::int AS total FROM notifications WHERE user_id = $1 AND is_read = false AND ${inboxFilter}`,
     [userId]
   );
   return Number(result.rows[0]?.total) || 0;
@@ -141,7 +164,7 @@ async function markNotificationRead(userId, notificationId) {
   const result = await pool.query(
     `UPDATE notifications
      SET is_read = true, read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
-     WHERE id = $1 AND user_id = $2
+     WHERE id = $1 AND user_id = $2 AND ${inboxFilter}
      RETURNING id`,
     [notificationId, userId]
   );
@@ -153,7 +176,7 @@ async function markAllNotificationsRead(userId) {
   await pool.query(
     `UPDATE notifications
      SET is_read = true, read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
-     WHERE user_id = $1 AND is_read = false`,
+     WHERE user_id = $1 AND is_read = false AND ${inboxFilter}`,
     [userId]
   );
 }
@@ -161,13 +184,14 @@ async function markAllNotificationsRead(userId) {
 async function deleteAllNotifications(userId) {
   await ensureNotificationSchema();
   await pool.query(
-    `DELETE FROM notifications WHERE user_id = $1`,
+    `DELETE FROM notifications WHERE user_id = $1 AND ${inboxFilter}`,
     [userId]
   );
 }
 
 module.exports = {
   ensureNotificationSchema,
+  refreshUserNotifications,
   createNotification,
   notifyUsers,
   getBatchTeacherUserId,

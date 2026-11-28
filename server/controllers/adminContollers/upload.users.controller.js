@@ -1,9 +1,7 @@
-const multer = require('multer');
 const xlsx = require('xlsx');
 const pool = require('../../db');
-const { NO_PASSWORD_SENTINEL } = require('../../utils/passwordPolicy');
-const { normalizeEmail } = require('../../utils/normalizeEmail');
-const { parseSheetRows, EMAIL_REGEX } = require('../../utils/excelUpload');
+const { parseSheetRows } = require('../../utils/excelUpload');
+const { validateStaffAccount, findStaffEmailConflicts, insertPendingStaff } = require('../../services/staffAccount.service');
 
 // Example workbooks so an admin always has the exact column layout the importer
 // expects, plus a "Read me" sheet describing every field.
@@ -40,7 +38,7 @@ const TEMPLATE_SPECS = {
     notes: [
       'Keep the header row exactly as shown; extra columns are ignored.',
       'Accepted header aliases: "Employee No", "Given Name", "Surname", "Designation", "Contact Number".',
-      'New accounts are created with a random temporary password and a "pending" status that you approve afterwards.',
+      'Replace the sample row before uploading. New accounts start as pending and receive a password setup link after approval.',
     ],
   },
   coordinators: {
@@ -75,18 +73,17 @@ const TEMPLATE_SPECS = {
     notes: [
       'Keep the header row exactly as shown; extra columns are ignored.',
       'Accepted header aliases: "Employee ID", "Given Name", "Surname", "Designation", "Contact Number".',
-      'New accounts are created with a random temporary password and a "pending" status that you approve afterwards.',
+      'Replace the sample row before uploading. New accounts start as pending and receive a password setup link after approval.',
     ],
   },
 };
 
 const downloadUploadTemplate = async (req, res) => {
-  const spec = TEMPLATE_SPECS[req.params.type];
-
-  if (!spec) {
+  if (!Object.hasOwn(TEMPLATE_SPECS, req.params.type)) {
     return res.status(400).json({ error: 'Unknown upload template.' });
   }
 
+  const spec = TEMPLATE_SPECS[req.params.type];
   try {
     const workbook = xlsx.utils.book_new();
 
@@ -129,216 +126,63 @@ const downloadUploadTemplate = async (req, res) => {
   }
 };
 
-// This file used to build its own Gmail transport and verify it at import time,
-// even though it never sent anything: the approval mail is issued by
-// services/approvalLink.service.js. The dead transport only produced a boot
-// error on hosts with no SMTP credentials. All mail now goes through
-// utils/mailer.js.
-
-const uploadTeachersExcel = async (req, res) => {
-  try {
-    const parsed = parseSheetRows(req.file?.buffer, 'teachers');
-    if (!parsed.ok) {
-      return res.status(400).json({ error: parsed.error });
-    }
-    const rows = parsed.rows;
-
-    const results = { success: 0, failed: 0, errors: [] };
-    const client = await pool.connect();
-
+function uploadStaffExcel(type, role) {
+  return async (req, res) => {
     try {
-      await client.query('BEGIN');
+      const parsed = parseSheetRows(req.file?.buffer, type);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
 
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        const employeeId = row.employeeId;
-        const firstName = row.firstName;
-        const lastName = row.lastName;
-        // Canonicalised to match how registration stores an address, so the
-        // duplicate check below and a later login agree.
-        const email = normalizeEmail(row.email);
-        const department = row.department;
-        const position = row.position;
-        const phone = row.phone || '';
+      const rows = parsed.rows.map((row) => {
+        const employeeId = role === 'coordinator'
+          ? row.coordinatorId || row.employeeId || row.supervisorId
+          : row.employeeId || row.supervisorId;
+        return { rowNumber: row.rowNumber, ...validateStaffAccount({ ...row, employeeId }, role, { bulk: true }) };
+      });
+      const results = { success: 0, failed: 0, errors: [] };
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const knownEmails = await findStaffEmailConflicts(client, rows.flatMap(({ account }) => account ? [account.email] : []));
+        for (const { rowNumber, account, error } of rows) {
+          const problem = error || (knownEmails.has(account.email) ? `Duplicate email: ${account.email}` : '');
+          if (problem) {
+            results.errors.push({ row: rowNumber, error: problem });
+            continue;
+          }
 
-        if (!employeeId || !firstName || !lastName || !email || !department || !position) {
-          results.failed++;
-          results.errors.push({ row: i + 2, error: 'Missing required fields' });
-          continue;
+          // If the profile conflicts, roll back its user record before moving on.
+          await client.query('SAVEPOINT staff_row');
+          const result = await insertPendingStaff(client, role, account);
+          if (result.error) {
+            await client.query('ROLLBACK TO SAVEPOINT staff_row');
+            results.errors.push({ row: rowNumber, error: result.error });
+          } else {
+            results.success += 1;
+          }
+          await client.query('RELEASE SAVEPOINT staff_row');
         }
-
-        if (!EMAIL_REGEX.test(email)) {
-          results.failed++;
-          results.errors.push({ row: i + 2, error: `Invalid email: ${email}` });
-          continue;
-        }
-
-        const existing = await client.query(
-          'SELECT id FROM users WHERE email = $1',
-          [email]
-        );
-        if (existing.rows.length > 0) {
-          results.failed++;
-          results.errors.push({ row: i + 2, error: `Duplicate email: ${email}` });
-          continue;
-        }
-
-        const existingEmpId = await client.query(
-          'SELECT id FROM teachers WHERE employee_id = $1',
-          [employeeId]
-        );
-        if (existingEmpId.rows.length > 0) {
-          results.failed++;
-          results.errors.push({ row: i + 2, error: `Duplicate employee ID: ${employeeId}` });
-          continue;
-        }
-
-        const userResult = await client.query(
-          `INSERT INTO users (email, password, role, phone, status)
-           VALUES ($1, $2, 'teacher', $3, 'pending')
-           RETURNING id`,
-          [email, NO_PASSWORD_SENTINEL, phone || null]
-        );
-
-        const userId = userResult.rows[0].id;
-
-        // Insert into teachers table
-        await client.query(
-          `INSERT INTO teachers (user_id, first_name, last_name, employee_id, department, designation)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [userId, firstName, lastName, employeeId, department, position]
-        );
-
-        results.success++;
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
       }
 
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
+      results.failed = results.errors.length;
+      return res.json({
+        message: `Upload complete. ${results.success} ${type} added, ${results.failed} failed.`,
+        results,
+      });
+    } catch (error) {
+      console.error('Staff Excel upload error:', error);
+      return res.status(500).json({ error: 'Could not import this workbook. Please try again.' });
     }
+  };
+}
 
-    res.json({
-      message: `Upload complete. ${results.success} teachers added, ${results.failed} failed.`,
-      results,
-    });
-  } catch (err) {
-    console.error('Excel upload error:', err);
-    res.status(500).json({ error: 'Upload failed: ' + err.message });
-  }
-};
-
-const uploadCoordinatorsExcel = async (req, res) => {
-  try {
-    const parsed = parseSheetRows(req.file?.buffer, 'coordinators');
-    if (!parsed.ok) {
-      return res.status(400).json({ error: parsed.error });
-    }
-    const rows = parsed.rows;
-
-    const results = { success: 0, failed: 0, errors: [] };
-    const client = await pool.connect();
-
-    try {
-      await client.query('BEGIN');
-
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-
-        const coordinatorId = row.coordinatorId || row.employeeId;
-        const firstName = row.firstName;
-        const lastName = row.lastName;
-        // Canonicalised to match how registration stores an address, so the
-        // duplicate check below and a later login agree.
-        const email = normalizeEmail(row.email);
-        const department = row.department;
-        const position = row.position;
-        const phone = row.phone || '';
-
-        // Validate required fields
-        if (!coordinatorId || !firstName || !lastName || !email || !department || !position) {
-          results.failed++;
-          results.errors.push({ row: i + 2, error: 'Missing required fields' });
-          continue;
-        }
-
-        // Validate email
-        if (!EMAIL_REGEX.test(email)) {
-          results.failed++;
-          results.errors.push({ row: i + 2, error: `Invalid email: ${email}` });
-          continue;
-        }
-
-        // Check duplicate email
-        const existing = await client.query(
-          'SELECT id FROM users WHERE email = $1',
-          [email]
-        );
-
-        if (existing.rows.length > 0) {
-          results.failed++;
-          results.errors.push({
-            row: i + 2,
-            error: `Duplicate email: ${email}`,
-          });
-          continue;
-        }
-
-        const existingEmpId = await client.query(
-          'SELECT id FROM coordinators WHERE employee_id = $1',
-          [coordinatorId]
-        );
-
-        if (existingEmpId.rows.length > 0) {
-          results.failed++;
-          results.errors.push({
-            row: i + 2,
-            error: `Duplicate coordinator ID: ${coordinatorId}`,
-          });
-          continue;
-        }
-
-        // Insert coordinator in users table
-        const userResult = await client.query(
-          `INSERT INTO users (email, password, role, phone, status)
-           VALUES ($1, $2, 'coordinator', $3, 'pending')
-           RETURNING id`,
-          [email, NO_PASSWORD_SENTINEL, phone || null]
-        );
-
-        const userId = userResult.rows[0].id;
-
-        // Insert into coordinators table
-        await client.query(
-          `INSERT INTO coordinators (user_id, first_name, last_name, employee_id, department, designation)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [userId, firstName, lastName, coordinatorId, department, position]
-        );
-
-        results.success++;
-      }
-
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-
-    return res.json({
-      message: `Upload complete. ${results.success} coordinators added, ${results.failed} failed.`,
-      results,
-    });
-  } catch (err) {
-    console.error('Coordinator upload error:', err);
-    return res.status(500).json({
-      error: 'Upload failed: ' + err.message,
-    });
-  }
-};
+const uploadTeachersExcel = uploadStaffExcel('teachers', 'teacher');
+const uploadCoordinatorsExcel = uploadStaffExcel('coordinators', 'coordinator');
 
 module.exports = {
   uploadTeachersExcel,

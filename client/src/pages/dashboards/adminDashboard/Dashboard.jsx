@@ -1,11 +1,5 @@
-// Admin overview.
-// Design system: Lexend + the RequirementsReview maroon palette.
-//
-// The top of the page shows the four role totals. Below that, the same
-// attendance / participation / completion figures are graphed for every work
-// immersion period, and rolled up per academic year, so a coordinator can
-// compare one semester against another.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { BarChart3, Briefcase, CalendarRange, GraduationCap, School, UserCog } from 'lucide-react';
 import {
   Bar,
@@ -17,9 +11,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useAdminAuth } from '../../../context/useAdminAuth';
 import { getAdminDashboard, getAdminPeriodAnalytics } from '../../../api/adminApi';
-import { useToast } from '../../../components/admin/toastContext';
 import styles from './Dashboard.module.css';
 
 // Palette lifted from the RequirementsReview / CoordinatorOverview design system.
@@ -42,11 +34,12 @@ const AXIS_TICK = { fontSize: 11, fill: '#8490a1', fontFamily: 'Lexend, Inter, s
 
 // Sentinel for the year picker's "show every academic year" option.
 const ALL_YEARS = 'all';
+const EMPTY_ROWS = [];
 
 function formatRange(start, end) {
   if (!start || !end) return '';
   const fmt = (d) =>
-    new Date(d).toLocaleDateString('en-PH', { month: 'short', year: 'numeric' });
+    new Date(d).toLocaleDateString('en-PH', { month: 'short', year: 'numeric', timeZone: 'Asia/Manila' });
   return `${fmt(start)} – ${fmt(end)}`;
 }
 
@@ -55,58 +48,61 @@ function formatRange(start, end) {
 function statusKey(status) {
   const value = String(status || '').toLowerCase();
   if (value === 'ongoing') return 'Ongoing';
-  if (value === 'completed') return 'Completed';
+  if (value === 'completed' || value === 'archived') return 'Completed';
   return 'Upcoming';
 }
 
-export default function AdminDashboardPage() {
-  useAdminAuth();
-  const [stats, setStats] = useState(null);
-  const [analytics, setAnalytics] = useState({ periods: [], years: [] });
-  const [groupBy, setGroupBy] = useState('period');
-  const [selectedYear, setSelectedYear] = useState(ALL_YEARS);
-  const [loading, setLoading] = useState(true);
-
-  const { showToast } = useToast();
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [dashboard, periodData] = await Promise.all([
-        getAdminDashboard(),
-        // Charts are supplementary: a failure here should not blank the KPI cards.
-        getAdminPeriodAnalytics().catch(() => ({ periods: [], years: [] })),
-      ]);
-      setStats(dashboard.stats || {});
-      setAnalytics({
-        periods: periodData?.periods || [],
-        years: periodData?.years || [],
-      });
-    } catch (err) {
-      showToast(err.message || 'Unable to load the overview.', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast]);
+function useOverviewData(fetchData) {
+  const [result, setResult] = useState({ status: 'loading', data: null });
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let current = true;
+    fetchData().then(
+      (data) => { if (current) setResult({ status: 'ready', data }); },
+      () => { if (current) setResult({ status: 'error', data: null }); },
+    );
+    return () => { current = false; };
+  }, [fetchData, attempt]);
 
-  const students = stats?.totalStudents ?? 0;
-  const teachers = stats?.totalTeachers ?? 0;
-  const supervisors = stats?.totalSupervisors ?? 0;
-  const coordinators = stats?.totalCoordinators ?? 0;
+  function retry() {
+    setResult({ status: 'loading', data: null });
+    setAttempt((count) => count + 1);
+  }
+
+  return { ...result, retry };
+}
+
+function LoadError({ message, onRetry }) {
+  return (
+    <div className={styles.errorState}>
+      <span role="alert">{message}</span>
+      <button type="button" className={styles.toggleBtn} onClick={onRetry}>Retry</button>
+    </div>
+  );
+}
+
+function formatRate(rate, count) {
+  if (count == null) return 'Unavailable';
+  return rate == null ? 'No records' : `${rate}%`;
+}
+
+export default function AdminDashboardPage() {
+  const summary = useOverviewData(getAdminDashboard);
+  const analytics = useOverviewData(getAdminPeriodAnalytics);
+  const [groupBy, setGroupBy] = useState('period');
+  const [selectedYear, setSelectedYear] = useState(ALL_YEARS);
+  const stats = summary.data?.stats;
 
   const roleCards = [
-    { id: 'students', icon: GraduationCap, label: 'Students', value: students, tone: 'maroon' },
-    { id: 'teachers', icon: School, label: 'Teachers', value: teachers, tone: 'blue' },
-    { id: 'supervisors', icon: Briefcase, label: 'Supervisors', value: supervisors, tone: 'amber' },
-    { id: 'coordinators', icon: UserCog, label: 'Coordinators', value: coordinators, tone: 'green' },
+    { id: 'students', icon: GraduationCap, label: 'Students', value: stats?.totalStudents, tone: 'maroon' },
+    { id: 'teachers', icon: School, label: 'Teachers', value: stats?.totalTeachers, tone: 'blue' },
+    { id: 'supervisors', icon: Briefcase, label: 'Supervisors', value: stats?.totalSupervisors, tone: 'amber' },
+    { id: 'coordinators', icon: UserCog, label: 'Coordinators', value: stats?.totalCoordinators, tone: 'green' },
   ];
 
-  const periods = analytics.periods;
-  const years = analytics.years;
+  const periods = analytics.data?.periods ?? EMPTY_ROWS;
+  const years = analytics.data?.years ?? EMPTY_ROWS;
 
   // The year picker filters the analytics section only. The KPI cards above stay
   // on the all-time totals, matching the system-wide user counts.
@@ -125,7 +121,7 @@ export default function AdminDashboardPage() {
   );
 
   const rows = groupBy === 'period' ? filteredPeriods : filteredYears;
-  const hasAnalytics = filteredPeriods.length > 0;
+  const hasAnalytics = rows.length > 0;
 
   // Shared shape for every chart so the toggle only swaps the dataset.
   const participationData = useMemo(
@@ -154,35 +150,49 @@ export default function AdminDashboardPage() {
         <div className={styles.headerCopy}>
           <h1>Admin Dashboard</h1>
           <p className={styles.headerText}>
-            A quick look at the people registered in the Work Immersion System,
-            graphed for every work immersion period and academic year.
+            {stats?.activePeriod
+              ? <><strong>Active immersion period</strong> &middot; {stats.activePeriod.name} &middot; {stats.activePeriod.academicYear}</>
+              : stats && 'No active immersion period'}
+            {!stats && 'Work immersion overview'}
           </p>
+          {stats && (
+            <p className={styles.headerText}>
+              <strong>Needs attention</strong>
+              {' · '}<Link to="/dashboard/admin/coordinators">{stats.pendingCoordinators} pending coordinator approvals</Link>
+              {' · '}<Link to="/dashboard/admin/support-management?tab=account&status=open">{stats.openAccountReports} open account reports</Link>
+              {' · '}<Link to="/dashboard/admin/support-management?tab=tickets&status=open">{stats.openSupportTickets} open support tickets</Link>
+            </p>
+          )}
         </div>
       </section>
 
-      <section className={styles.statsGrid} aria-label="Users by role">
-        {loading && !stats
-          ? [...Array(4)].map((_, i) => (
-              <div key={i} className={styles.skeletonCard} aria-hidden="true" />
-            ))
-          : roleCards.map((card) => (
-              <RoleCard
-                key={card.id}
-                icon={card.icon}
-                label={card.label}
-                value={card.value}
-                tone={card.tone}
-              />
-            ))}
-      </section>
+      {summary.status === 'error' ? (
+        <LoadError message="Could not load the overview summary." onRetry={summary.retry} />
+      ) : (
+        <section className={styles.statsGrid} aria-label="Registered accounts by role" aria-busy={summary.status === 'loading'}>
+          {summary.status === 'loading'
+            ? [...Array(4)].map((_, i) => (
+                <div key={i} className={styles.skeletonCard} aria-hidden="true" />
+              ))
+            : roleCards.map((card) => (
+                <RoleCard
+                  key={card.id}
+                  icon={card.icon}
+                  label={`Registered ${card.label.toLowerCase()}`}
+                  value={card.value}
+                  tone={card.tone}
+                />
+              ))}
+        </section>
+      )}
 
-      <section className={styles.analyticsSection}>
+      <section className={styles.analyticsSection} aria-busy={analytics.status === 'loading'}>
         <div className={styles.sectionHeader}>
           <div>
             <p className={styles.cardEyebrow}>PERFORMANCE</p>
             <h2>Immersion Analytics</h2>
             <p className={styles.sectionSub}>
-              Participation, attendance and requirement completion for every
+              Participation, attendance and requirement approval for every
               {' '}{groupBy === 'period' ? 'work immersion period' : 'academic year'}
               {selectedYear === ALL_YEARS ? '.' : ` in ${selectedYear}.`}
             </p>
@@ -194,6 +204,7 @@ export default function AdminDashboardPage() {
               <select
                 className={styles.yearSelect}
                 value={selectedYear}
+                disabled={analytics.status !== 'ready'}
                 onChange={(e) => setSelectedYear(e.target.value)}
                 aria-label="Filter analytics by academic year"
               >
@@ -227,13 +238,18 @@ export default function AdminDashboardPage() {
           </div>
         </div>
 
-        {!hasAnalytics ? (
+        {analytics.status === 'loading' ? (
+          <div className={styles.emptyState} role="status">Loading immersion analytics&hellip;</div>
+        ) : analytics.status === 'error' ? (
+          <LoadError message="Could not load immersion analytics." onRetry={analytics.retry} />
+        ) : !hasAnalytics ? (
           <div className={styles.emptyState}>
             <BarChart3 size={30} strokeWidth={1.5} />
-            <h3>No work immersion periods yet</h3>
+            <h3>{selectedYear === ALL_YEARS ? 'No work immersion periods yet' : 'No periods in this academic year'}</h3>
             <p>
-              Charts appear once an immersion period is created in
-              {' '}System Settings and students are assigned to it.
+              {selectedYear === ALL_YEARS
+                ? 'Create an immersion period in System Settings to start tracking participation.'
+                : 'Select another academic year to view its periods.'}
             </p>
           </div>
         ) : (
@@ -241,7 +257,7 @@ export default function AdminDashboardPage() {
             <div className={styles.chartCard}>
               <h3 className={styles.chartTitle}>Participants</h3>
               <p className={styles.chartSub}>
-                Headcount per {groupBy === 'period' ? 'immersion period' : 'academic year'}
+                {groupBy === 'period' ? 'Headcount per immersion period' : 'Sum of period headcounts across each academic year'}
                 {selectedYear === ALL_YEARS ? '.' : ` · ${selectedYear}`}
               </p>
               <div className={styles.chart}>
@@ -263,7 +279,7 @@ export default function AdminDashboardPage() {
             <div className={styles.chartCard}>
               <h3 className={styles.chartTitle}>Attendance &amp; Completion</h3>
               <p className={styles.chartSub}>
-                Percentage of records that are present, and requirements finished.
+                Present out of recorded attendance, and approved out of submitted requirements.
               </p>
               <div className={styles.chart}>
                 <ResponsiveContainer width="100%" height={300}>
@@ -273,8 +289,8 @@ export default function AdminDashboardPage() {
                     <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} domain={[0, 100]} unit="%" />
                     <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: 'rgba(139,30,45,0.05)' }} formatter={(v) => `${v}%`} />
                     <Legend wrapperStyle={{ fontSize: '0.76rem', fontFamily: 'Lexend, Inter, sans-serif' }} />
-                    <Bar dataKey="attendanceRate" name="Attendance Rate" fill="#8b1e2d" radius={[4, 4, 0, 0]} maxBarSize={46} />
-                    <Bar dataKey="completionRate" name="Requirements Completion" fill="#be8c3f" radius={[4, 4, 0, 0]} maxBarSize={46} />
+                    <Bar dataKey="attendanceRate" name="Recorded Attendance Rate" fill="#8b1e2d" radius={[4, 4, 0, 0]} maxBarSize={46} />
+                    <Bar dataKey="completionRate" name="Requirement Approval Rate" fill="#be8c3f" radius={[4, 4, 0, 0]} maxBarSize={46} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -303,7 +319,7 @@ export default function AdminDashboardPage() {
                     <th>Coordinators</th>
                     <th>Batches</th>
                     <th>Attendance</th>
-                    <th>Completion</th>
+                    <th>Requirement approval</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -335,8 +351,23 @@ export default function AdminDashboardPage() {
                       <td>{r.supervisors}</td>
                       <td>{r.coordinators}</td>
                       <td>{r.batches}</td>
-                      <td>{r.attendanceRate}%</td>
-                      <td>{r.completionRate}%</td>
+                      <td>
+                        {formatRate(r.attendanceRate, r.attendanceRecords)}
+                        {r.attendanceRecords > 0 && (
+                          <span className={styles.tableSub}>{r.presentRecords} of {r.attendanceRecords} present</span>
+                        )}
+                        <span className={styles.tableSub}>
+                          {r.missingAttendanceRecords == null
+                            ? 'Missing record count unavailable'
+                            : `${r.missingAttendanceRecords} missing from past scheduled days`}
+                        </span>
+                      </td>
+                      <td>
+                        {formatRate(r.completionRate, r.requirementSubmissions)}
+                        {r.requirementSubmissions > 0 && (
+                          <span className={styles.tableSub}>{r.requirementsCompleted} of {r.requirementSubmissions} approved</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

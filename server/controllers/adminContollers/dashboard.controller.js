@@ -1,4 +1,4 @@
-const { getDashboardStats, getPeriodAnalytics } = require('../../services/admin.service');
+const { getDashboardStats, getPeriodAnalytics } = require('../../services/adminOverview.service');
 
 const dashboard = async (req, res) => {
   try {

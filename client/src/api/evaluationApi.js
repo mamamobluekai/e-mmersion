@@ -66,6 +66,8 @@ const feedbackPath = '/evaluation/immersion-feedback';
 
 export const getImmersionFeedbackForm = (signal) => apiFetch(`${feedbackPath}/form`, { signal });
 export const getImmersionFeedbackCriteria = (signal) => apiFetch(`${feedbackPath}/criteria`, { signal });
+export const getCoordinatorFeedbackSummary = (batchId, signal) =>
+  apiFetch(`${feedbackPath}/summary?batchId=${encodeURIComponent(batchId)}`, { signal });
 export const getInstitutionFeedbackRatings = () => apiFetch(`${feedbackPath}/institutions`);
 export const getMySupervisorFeedback = (signal) => apiFetch(`${feedbackPath}/supervisor`, { signal });
 

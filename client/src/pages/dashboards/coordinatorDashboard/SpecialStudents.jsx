@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { getSpecialNeedsStudents } from '../../../api/coordinatorApi';
+import { exportSpecialStudents, getSpecialNeedsStudents } from '../../../api/coordinatorApi';
+import CoordinatorExportButton from '../../../components/CoordinatorExportButton';
+import exportStyles from '../../../components/CoordinatorExportButton.module.css';
 import styles from './SpecialStudents.module.css';
 
 const studentName = (student) =>
@@ -52,9 +54,12 @@ function SpecialStudents() {
           <p>Students who answered Yes to the disability or special needs question.</p>
         </div>
         {!loading && !error && (
-          <div className={styles.count} aria-live="polite">
-            <strong>{students.length}</strong>
-            <span>{students.length === 1 ? 'student' : 'students'}</span>
+          <div className={exportStyles.actions}>
+            <CoordinatorExportButton onExport={(format) => exportSpecialStudents(search, format)} />
+            <div className={styles.count} aria-live="polite">
+              <strong>{students.length}</strong>
+              <span>{students.length === 1 ? 'student' : 'students'}</span>
+            </div>
           </div>
         )}
       </header>

@@ -148,7 +148,7 @@ const resetPassword = async (req, res) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [tokenRow.user_id]);
+      await client.query('SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE', [tokenRow.user_id]);
       const consumed = await client.query(`DELETE FROM password_reset_tokens
         WHERE token = $1 AND user_id = $2 AND expires_at > now() RETURNING user_id`, [token, tokenRow.user_id]);
       if (!consumed.rowCount) {

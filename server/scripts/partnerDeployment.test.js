@@ -23,6 +23,7 @@ const { loadExcludedDates } = require('../utils/immersionDays');
 const { initializeSocket, getIO } = require('../sockets');
 const { getPreImmersion } = require('../services/studentJourney.service');
 const { archivePeriod } = require('../services/periodArchive.service');
+const { getPeriodAnalytics } = require('../services/adminOverview.service');
 const { io: connectSocket } = require('../../client/node_modules/socket.io-client');
 const xlsx = require('xlsx');
 const mailer = require('../utils/mailer');
@@ -107,6 +108,59 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       studentsById.set(student.id, account);
     }
     const monitoringAdmin = await user('admin', 'monitoring-admin', period.id);
+    const exportNumber = '000013579246';
+    await query('UPDATE students SET student_number = $2, has_special_needs = true WHERE id = $1', [eligible[0], exportNumber]);
+    await query("UPDATE students SET student_number = $2, has_special_needs = true, track_strand = 'ABM' WHERE id = $1",
+      [eligible[2], '000013579247']);
+    await query("UPDATE coordinators SET strand = 'STEM' WHERE user_id = $1", [school.id]);
+    const exportPaths = ['/students/all/export', '/students/special/export', '/submissions/export'];
+    const files = [];
+    for (const path of exportPaths) {
+      await call(teacherAccount, path, 'GET', undefined, 403, 'coordinator');
+      const response = await fetch(`${base}/coordinator${path}?search=${exportNumber}`, {
+        headers: { Authorization: `Bearer ${generateAccessToken(school)}` },
+      });
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type'), /spreadsheetml\.sheet/);
+      assert.match(response.headers.get('content-disposition'), /attachment.*\.xlsx/);
+      assert.match(response.headers.get('cache-control'), /no-store/);
+      const book = xlsx.read(Buffer.from(await response.arrayBuffer()));
+      const sheet = book.Sheets[book.SheetNames[0]];
+      const rows = xlsx.utils.sheet_to_json(sheet);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]['Student ID'], exportNumber);
+      if (path === '/students/special/export') {
+        assert.deepEqual(xlsx.utils.sheet_to_json(sheet, { header: 1 })[0], ['Student', 'Student ID', 'Section', 'Strand']);
+      }
+      const csv = await fetch(`${base}/coordinator${path}?search=${exportNumber}&format=csv`, {
+        headers: { Authorization: `Bearer ${generateAccessToken(school)}` },
+      });
+      assert.equal(csv.status, 200);
+      assert.match(csv.headers.get('content-type'), /^text\/csv/);
+      assert.match(csv.headers.get('content-disposition'), /attachment.*\.csv/);
+      const csvBook = xlsx.read(await csv.text(), { type: 'string', raw: true });
+      const csvSheet = csvBook.Sheets[csvBook.SheetNames[0]];
+      const csvRows = xlsx.utils.sheet_to_json(csvSheet);
+      assert.equal(csvRows.length, 1);
+      assert.equal(csvRows[0]['Student ID'], exportNumber);
+      assert.deepEqual(xlsx.utils.sheet_to_json(csvSheet, { header: 1 })[0],
+        xlsx.utils.sheet_to_json(sheet, { header: 1 })[0]);
+      files.push(rows[0]);
+    }
+    assert.equal(files[0]['Requirements Completed'], 'Yes');
+    assert.equal(files[2].Status, 'Completed');
+    assert.equal(typeof files[2]['Requirements Submitted'], 'number');
+    for (const path of exportPaths.slice(1)) {
+      const response = await fetch(`${base}/coordinator${path}?search=000013579247`, {
+        headers: { Authorization: `Bearer ${generateAccessToken(school)}` },
+      });
+      assert.equal(response.status, 200);
+      const book = xlsx.read(Buffer.from(await response.arrayBuffer()));
+      assert.equal(xlsx.utils.sheet_to_json(book.Sheets[book.SheetNames[0]]).length, 0);
+    }
+    await query("UPDATE coordinators SET strand = NULL WHERE user_id = $1", [school.id]);
+    await query("UPDATE students SET student_number = NULL, has_special_needs = false, track_strand = 'STEM' WHERE id = ANY($1::int[])",
+      [[eligible[0], eligible[2]]]);
     const completedStudent = studentsById.get(eligible[0]);
     const pendingStudent = studentsById.get(eligible[2]);
     const directory = await call(monitoringAdmin, `/monitoring/student?search=${tag}`);
@@ -217,6 +271,11 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     assert.ok(cancelledHistory.requests.some(({ id }) => id === submittedRequest.id));
     assert.ok(cancelledHistory.requests.some(({ id }) => id === abandonedRequest.id));
     assert.ok(cancelledHistory.requests.every(({ status }) => status === 'cancelled'));
+    const closedPath = `${prefix}?requesting_stage=closed`;
+    const closedHistory = (await read(school, closedPath)).requests;
+    assert.ok(closedHistory.some(({ status, reason }) => status === 'rejected' && reason === 'Site unavailable'));
+    assert.ok(closedHistory.some(({ id, reason }) => id === submittedRequest.id && reason === 'School request withdrawn'));
+    assert.deepEqual((await read(outsideSchool, closedPath)).requests, []);
     const draft = await create({ draft: true, start: '', capacity: '', student_ids: [], worksite: 'Alternate address' });
     const draftRequest = (await read(school, draft)).request;
     assert.equal(draftRequest.status, 'draft');
@@ -657,6 +716,7 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     const { students_by_request: liveRoster } = await read(school, rosterUrl(secondBatch.id));
     assert.deepEqual(liveRoster[alternate.id].map(({ student_id }) => student_id), [eligible[2]]);
     assert.deepEqual(liveRoster[reviewed.request.id].map(({ student_id }) => student_id), [eligible[1], eligible[3]]);
+    assert.ok(monitored[0].deployments.every(({ ended_student_count }) => ended_student_count === 0));
     await call(outsideSchool, rosterUrl(secondBatch.id), 'GET', undefined, 404);
     await call(school, rosterUrl(backfilledBatch.id), 'GET', undefined, 404);
     assert.equal((await read(school, next)).roster.length, 2);
@@ -928,6 +988,19 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     }
     const trail = (await read(school, draft)).history;
     assert.ok(trail.some(({ action, after_state }) => action === 'counterproposal_accepted' && after_state.agreement.supervisor_id === host.id));
+    const scheduled = await query('SELECT confirmed_schedule FROM deployment_requests WHERE id = $1', [regrouped.id]);
+    const completedOn = dateAfter(today, -1);
+    try {
+      await query(`UPDATE deployment_requests
+        SET confirmed_schedule = confirmed_schedule || jsonb_build_object('start', $2::text, 'end', $3::text)
+        WHERE id = $1`, [regrouped.id, historicalDays[0], completedOn]);
+      const completed = (await read(school, closedPath)).requests.find(({ id }) => id === regrouped.id);
+      assert.equal(completed?.status, 'completed');
+      assert.equal(completed.closed_at, completedOn);
+    } finally {
+      await query('UPDATE deployment_requests SET confirmed_schedule = $2 WHERE id = $1',
+        [regrouped.id, scheduled.confirmed_schedule]);
+    }
     await call(school, '/deployment-requests/me', 'GET', undefined, 404);
 
     const previousSendMail = mailer.sendMail;
@@ -1043,13 +1116,29 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       const { request } = await read(school, open);
       await amend(school, open, 'cancel', { revision: request.revision, reason: 'Close test deployment' });
     }
+    await query('UPDATE immersion_periods SET start_date = $2, end_date = $3 WHERE id = $1',
+      [period.id, dateAfter(today, -90), dateAfter(today, -1)]);
+    const beforeArchive = (await getPeriodAnalytics()).periods.find(({ id }) => id === period.id);
+    assert.ok(beforeArchive.students > 0);
+    assert.ok(beforeArchive.attendanceRecords > 0);
+    assert.ok(beforeArchive.requirementSubmissions > 0);
+
     const archive = await archivePeriod(period.id, school.id);
+
+    const afterArchive = (await getPeriodAnalytics()).periods.find(({ id }) => id === period.id);
+    assert.deepEqual(afterArchive, { ...beforeArchive, status: 'archived' });
     assert.ok(await query('SELECT 1 FROM archive_deployment_requests WHERE archive_period_id = $1 AND original_request_id = $2', [archive.archiveId, result.request.id]));
     assert.ok(await query('SELECT 1 FROM users WHERE id = $1', [host.id]));
     const archivedBatches = (await read(school, prefix + '/batches')).batches;
     assert.equal(archivedBatches.length, 2);
     assert.ok(archivedBatches.every(({ deployments }) => deployments.every(({ archived }) => archived)));
     const { students_by_request: archivedRoster } = await read(school, rosterUrl(secondBatch.id));
+    const archivedSecondBatch = archivedBatches.find(({ id }) => id === secondBatch.id);
+    for (const deployment of archivedSecondBatch.deployments) {
+      const students = archivedRoster[deployment.request_id];
+      assert.equal(deployment.student_count, students.length);
+      assert.equal(deployment.ended_student_count, students.filter(({ deployment_ended_on }) => deployment_ended_on).length);
+    }
     assert.deepEqual(archivedRoster[reviewed.request.id].map(({ student_id }) => student_id), [eligible[1], eligible[3]]);
     assert.ok(archivedRoster[alternate.id][0].deployment_ended_on);
     assert.equal(archivedRoster[alternate.id][0].email, undefined);

@@ -4,21 +4,30 @@ const router = express.Router();
 const supervisor = require('../controllers/supervisorControllers/supervisor.controller');
 const supervisorDashboard = require('../controllers/supervisorControllers/dashboard.controller');
 const immersionExclusions = require('../controllers/supervisorControllers/immersionExclusions.controller');
-const partnerDeployment = require('../controllers/coordinatorControllers/partnerDeployment.controller');
+const {
+  list, studentAssignments, reviewStudentAssignments, options, detail, review,
+  proposeAmendment, decideAmendment, listReassignmentRequests, listStudentHoursAdjustments,
+  adjustStudentHours,
+} = require('../controllers/coordinatorControllers/partnerDeployment.controller');
 const authenticate = require('../middleware/verifyToken');
 const authorize = require('../middleware/authorizeRole');
 
 router.use(authenticate);
 
 router.get('/dashboard', authorize('supervisor'), supervisorDashboard.getSupervisorDashboard);
-router.get('/partner-deployments', authorize('supervisor'), partnerDeployment.list);
-router.get('/partner-deployments/student-approvals', authorize('supervisor'), partnerDeployment.studentAssignments);
-router.put('/partner-deployments/:id/review-students', authorize('supervisor'), partnerDeployment.reviewStudentAssignments);
-router.get('/partner-deployments/:id/review-options', authorize('supervisor'), partnerDeployment.options);
-router.get('/partner-deployments/:id', authorize('supervisor'), partnerDeployment.detail);
-router.put('/partner-deployments/:id/review', authorize('supervisor'), partnerDeployment.review);
-router.put('/partner-deployments/:id/amendment', authorize('supervisor'), partnerDeployment.proposeAmendment);
-router.put('/partner-deployments/:id/amendment-decision', authorize('supervisor'), partnerDeployment.decideAmendment);
+router.get('/partner-deployments', authorize('supervisor'), list);
+router.get('/partner-deployments/student-approvals', authorize('supervisor'), studentAssignments);
+router.put('/partner-deployments/:id/review-students', authorize('supervisor'), reviewStudentAssignments);
+router.get('/partner-deployments/:id/review-options', authorize('supervisor'), options);
+router.get('/partner-deployments/:id', authorize('supervisor'), detail);
+router.put('/partner-deployments/:id/review', authorize('supervisor'), review);
+router.put('/partner-deployments/:id/amendment', authorize('supervisor'), proposeAmendment);
+router.put('/partner-deployments/:id/amendment-decision', authorize('supervisor'), decideAmendment);
+
+// Student reassignment and hours adjustment routes (read-only for supervisors)
+router.get('/partner-deployments/reassignments', authorize('supervisor'), listReassignmentRequests);
+router.get('/partner-deployments/hours-adjustments', authorize('supervisor'), listStudentHoursAdjustments);
+router.put('/partner-deployments/:id/adjust-hours', authorize('supervisor'), adjustStudentHours);
 
 // Supervisor: their partner institutions and the students assigned to each.
 router.get('/partner-institutions', authorize('supervisor'), supervisor.getSupervisorPartnerInstitutions);
@@ -27,6 +36,7 @@ router.get('/partner-institutions/:institutionId/students', authorize('superviso
 // Legacy batch endpoints
 router.get('/batches', authorize('supervisor'), supervisor.getSupervisorBatchStudents);
 router.get('/batches/:requestId/attendance', authorize('supervisor'), supervisor.getBatchAttendance);
+router.put('/batches/:requestId/attendance-windows', authorize('supervisor'), supervisor.updateBatchAttendanceWindows);
 
 // Per-student progress (requirements, attendance, daily documentation).
 // The controller scopes the student to the calling supervisor.

@@ -145,7 +145,7 @@
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
 
 @media (max-width: 600px) {
-  .header { align-items: flex-start; }
+  .header { flex-wrap: wrap; align-items: flex-start; }
   .count { min-width: 70px; padding: 7px 10px; }
   .studentGrid { grid-template-columns: minmax(0, 1fr); }
 }

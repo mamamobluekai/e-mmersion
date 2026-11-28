@@ -2,7 +2,8 @@
 // its associated data from the live tables. All work is done in a single
 // transaction so the live data and archive snapshot stay consistent.
 const pool = require('../db');
-const { nowInManilaDateOnly } = require('../utils/manilaDate');
+const { getPeriodMetricsForArchive } = require('./adminOverview.service');
+const { nowInManilaDateOnly, computePeriodStatus } = require('../utils/manilaDate');
 
 function safeJSON(value) {
   return value == null ? null : JSON.stringify(value);
@@ -12,7 +13,7 @@ async function loadPeriod(periodId, client) {
   const db = client || pool;
   const r = await db.query(
     `SELECT id, period_name, academic_year, semester, start_date, end_date, status
-     FROM immersion_periods WHERE id = $1`,
+     FROM immersion_periods WHERE id = $1` + (client ? ' FOR UPDATE' : ''),
     [periodId]
   );
   return r.rows[0] || null;
@@ -21,7 +22,7 @@ async function loadPeriod(periodId, client) {
 async function loadUsersForPeriod(periodId, role, client) {
   const db = client || pool;
   const r = await db.query(
-    `SELECT DISTINCT u.id, u.email, u.role, u.status, u.phone, u.created_at, u.updated_at,
+    `SELECT DISTINCT u.id, u.email, u.role, u.status, u.phone, u.immersion_period_id, u.created_at, u.updated_at,
             s.id AS student_pk, s.student_number, s.first_name, s.middle_name, s.last_name,
             s.suffix, s.gender, s.birthdate, s.age, s.contact_number, s.email AS student_email,
             s.home_address, s.grade_level, s.section, s.track_strand, s.school,
@@ -52,15 +53,17 @@ async function loadUsersForPeriod(periodId, role, client) {
             (u.role = 'supervisor' AND tb.supervisor_id = u.id) OR
             (u.role = 'coordinator' AND tb.coordinator_id = c.id)
           )
-     LEFT JOIN teacher_batch_students tbs2 ON tbs2.teacher_batch_id = tb.id
-     LEFT JOIN students s2 ON s2.id = tbs2.student_id
      WHERE u.role = $2
        AND (
          u.immersion_period_id = $1
          OR (u.role = 'teacher' AND tb.id IS NOT NULL)
          OR (u.role = 'supervisor' AND tb.id IS NOT NULL)
          OR (u.role = 'coordinator' AND tb.id IS NOT NULL)
-         OR (u.role = 'student' AND s2.user_id = u.id)
+         OR (u.role = 'student' AND EXISTS (
+           SELECT 1 FROM teacher_batch_students member
+           JOIN teacher_batches batch ON batch.id = member.teacher_batch_id
+           WHERE member.student_id = s.id AND batch.immersion_period_id = $1
+         ))
        )`,
     [periodId, role]
   );
@@ -157,6 +160,71 @@ function profileFor(role, row) {
   return {};
 }
 
+async function getArchivePlan(period, db) {
+  const periodId = period.id;
+  const existing = await db.query(
+    'SELECT id, archived_at FROM archive_periods WHERE immersion_period_id = $1', [periodId],
+  );
+  const alreadyArchived = existing.rows[0] || null;
+  const students = await loadUsersForPeriod(periodId, 'student', db);
+  const teachers = await loadUsersForPeriod(periodId, 'teacher', db);
+  const supervisors = await loadUsersForPeriod(periodId, 'supervisor', db);
+  const coordinators = await loadUsersForPeriod(periodId, 'coordinator', db);
+  const batches = await loadBatchesForPeriod(periodId, db);
+  const today = nowInManilaDateOnly();
+
+  // Student accounts are removed only if the account belongs to this period and
+  // the student has no batch or request outside the archive. Staff accounts stay available.
+  const candidates = students.filter((student) => student.immersion_period_id === periodId && student.student_pk);
+  if (db !== pool && candidates.length) {
+    await db.query('SELECT id FROM users WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE', [candidates.map(({ id }) => id)]);
+    await db.query('SELECT id FROM students WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE', [candidates.map(({ student_pk }) => student_pk)]);
+  }
+  const { rows: shared } = await db.query(`
+    SELECT s.id
+    FROM students s
+    WHERE s.id = ANY($2::int[])
+      AND (
+        EXISTS (
+          SELECT 1 FROM teacher_batches b
+          WHERE b.immersion_period_id IS DISTINCT FROM $1 AND (
+            EXISTS (SELECT 1 FROM teacher_batch_students m WHERE m.teacher_batch_id = b.id AND m.student_id = s.id)
+            OR EXISTS (SELECT 1 FROM student_attendance a WHERE a.teacher_batch_id = b.id AND a.student_id = s.id)
+            OR EXISTS (SELECT 1 FROM student_daily_documentation d WHERE d.teacher_batch_id = b.id AND d.student_id = s.id)
+            OR EXISTS (SELECT 1 FROM student_evaluations e WHERE e.batch_id = b.id AND e.student_id = s.id)
+          )
+        ) OR EXISTS (
+          SELECT 1 FROM deployment_requests dr JOIN users cu ON cu.id = dr.coordinator_id
+          WHERE dr.immersion_period_id IS DISTINCT FROM $1
+            AND (dr.workflow_version <> 1 OR cu.immersion_period_id IS DISTINCT FROM $1)
+            AND (
+              EXISTS (SELECT 1 FROM deployment_request_students drs
+                      WHERE drs.deployment_request_id = dr.id AND drs.student_id = s.user_id)
+              OR EXISTS (SELECT 1 FROM partner_student_assignments psa
+                         WHERE psa.deployment_request_id = dr.id AND psa.student_id = s.id)
+            )
+        )
+      )`, [periodId, candidates.map(({ student_pk }) => student_pk)]);
+  const sharedIds = new Set(shared.map(({ id }) => id));
+  const removableStudents = candidates.filter(({ student_pk }) => !sharedIds.has(student_pk));
+
+  let blocker = null;
+  if (alreadyArchived) {
+    blocker = 'This period has already been archived.';
+  } else if (period.start_date > period.end_date || period.end_date >= today) {
+    blocker = 'Only periods with a valid date range that have ended can be archived.';
+  } else {
+    const { rows } = await db.query(`
+      SELECT 1 FROM deployment_requests WHERE workflow_version = 2 AND immersion_period_id = $1
+        AND status IN ('draft', 'pending', 'approved', 'ongoing', 'changes_requested', 'pending_coordinator_agreement')
+        AND (NULLIF(confirmed_schedule->>'end', '') IS NULL OR confirmed_schedule->>'end' >= $2)
+      LIMIT 1`, [periodId, today]);
+    if (rows.length) blocker = 'Resolve open partner deployments before archiving this period.';
+  }
+
+  return { students, teachers, supervisors, coordinators, batches, removableStudents, blocker, alreadyArchived, today };
+}
+
 async function archivePeriod(periodId, archivedBy) {
   const client = await pool.connect();
   try {
@@ -167,51 +235,27 @@ async function archivePeriod(periodId, archivedBy) {
       throw new Error('Immersion period not found.');
     }
 
-    const existing = await client.query(
-      'SELECT id FROM archive_periods WHERE immersion_period_id = $1',
-      [periodId]
-    );
-    if (existing.rows.length) {
-      throw new Error('This period has already been archived.');
-    }
+    const { students, teachers, supervisors, coordinators, batches, removableStudents, blocker, today } =
+      await getArchivePlan(period, client);
+    if (blocker) throw Object.assign(new Error(blocker), { status: 409 });
 
-    const students = await loadUsersForPeriod(periodId, 'student', client);
-    const teachers = await loadUsersForPeriod(periodId, 'teacher', client);
-    const supervisors = await loadUsersForPeriod(periodId, 'supervisor', client);
-    const coordinators = await loadUsersForPeriod(periodId, 'coordinator', client);
+    const studentPks = removableStudents.map(({ student_pk }) => student_pk);
+    const allUserIds = removableStudents.map(({ id }) => id);
+    const batchIds = batches.map(({ id }) => id);
 
-    const studentUserIds = students.map((s) => s.id);
-    const studentPks = students.map((s) => s.student_pk).filter(Boolean);
-    const batches = await loadBatchesForPeriod(periodId, client);
-    const batchIds = batches.map((b) => b.id);
-    const managed = await client.query(`
-      SELECT status, confirmed_schedule->>'end' AS end_date
-      FROM deployment_requests WHERE workflow_version = 2 AND immersion_period_id = $1`, [periodId]);
-    const today = nowInManilaDateOnly();
-    if (managed.rows.some((row) => ['draft', 'pending', 'approved', 'changes_requested', 'pending_coordinator_agreement'].includes(row.status) &&
-        (!row.end_date || row.end_date >= today))) {
-      throw Object.assign(new Error('Resolve open partner deployments before archiving this period.'), { status: 409 });
-    }
-    // Partner deployments can share staff and supervisor affiliations across cohorts.
-    const keepStaff = managed.rowCount > 0;
-
-    const allUserIds = [
-      ...studentUserIds,
-      ...(keepStaff ? [] : [...teachers, ...supervisors, ...coordinators].map((user) => user.id)),
-    ];
-
+    const overviewMetrics = await getPeriodMetricsForArchive(client, periodId, today);
     const archiveRes = await client.query(
       `INSERT INTO archive_periods
         (immersion_period_id, period_name, academic_year, semester, start_date, end_date,
          student_count, teacher_count, supervisor_count, coordinator_count, batch_count,
-         attendance_record_count, archived_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+         attendance_record_count, archived_by, overview_metrics)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        RETURNING id`,
       [
         period.id, period.period_name, period.academic_year, period.semester,
         period.start_date, period.end_date,
         students.length, teachers.length, supervisors.length, coordinators.length,
-        batches.length, 0, archivedBy || null,
+        batches.length, 0, archivedBy || null, overviewMetrics,
       ]
     );
     const archiveId = archiveRes.rows[0].id;
@@ -431,11 +475,11 @@ async function archivePeriod(periodId, archivedBy) {
         `DELETE FROM certificates WHERE student_id = ANY($1::int[])`,
         [studentPks]
       );
-      await client.query(
-        `DELETE FROM student_evaluations WHERE student_id = ANY($1::int[]) OR batch_id = ANY($2::int[])`,
-        [studentPks, batchIds]
-      );
     }
+    await client.query(
+      `DELETE FROM student_evaluations WHERE student_id = ANY($1::int[]) OR batch_id = ANY($2::int[])`,
+      [studentPks, batchIds]
+    );
 
     if (allUserIds.length) {
       await client.query(
@@ -456,34 +500,9 @@ async function archivePeriod(periodId, archivedBy) {
       );
     }
 
-    if (studentUserIds.length) {
-      await client.query(
-        `DELETE FROM deployment_request_students WHERE student_id = ANY($1::int[])`,
-        [studentUserIds]
-      );
-    }
     await client.query(
-      `DELETE FROM deployment_requests
-       WHERE id = ANY($2::int[]) OR coordinator_id = ANY($1::int[]) OR supervisor_id = ANY($1::int[])`,
-      [allUserIds, deploymentsRes.rows.map((row) => row.id)]
-    );
-
-    await client.query(
-      `DELETE FROM attendance_appeals
-       WHERE student_id = ANY($1::int[]) OR teacher_id = ANY($1::int[])`,
-      [allUserIds]
-    );
-    await client.query(
-      `DELETE FROM gps_logs WHERE student_id = ANY($1::int[])`,
-      [studentUserIds]
-    );
-    await client.query(
-      `DELETE FROM student_locations WHERE student_id = ANY($1::int[])`,
-      [studentUserIds]
-    );
-    await client.query(
-      `DELETE FROM student_attendance WHERE student_id = ANY($1::int[])`,
-      [studentUserIds]
+      'DELETE FROM deployment_requests WHERE id = ANY($1::int[])',
+      [deploymentsRes.rows.map(({ id }) => id)]
     );
 
     if (studentPks.length) {
@@ -493,19 +512,6 @@ async function archivePeriod(periodId, archivedBy) {
       }
       await client.query(`DELETE FROM students WHERE id = ANY($1::int[])`, [studentPks]);
     }
-    const teacherPks = teachers.map((t) => t.teacher_pk).filter(Boolean);
-    const supervisorPks = supervisors.map((s) => s.supervisor_pk).filter(Boolean);
-    const coordinatorPks = coordinators.map((c) => c.coordinator_pk).filter(Boolean);
-    if (!keepStaff && teacherPks.length) {
-      await client.query(`DELETE FROM teachers WHERE id = ANY($1::int[])`, [teacherPks]);
-    }
-    if (!keepStaff && supervisorPks.length) {
-      await client.query(`DELETE FROM supervisors WHERE id = ANY($1::int[])`, [supervisorPks]);
-    }
-    if (!keepStaff && coordinatorPks.length) {
-      await client.query(`DELETE FROM coordinators WHERE id = ANY($1::int[])`, [coordinatorPks]);
-    }
-
     await client.query(`DELETE FROM users WHERE id = ANY($1::int[])`, [allUserIds]);
 
     await client.query(
@@ -513,9 +519,7 @@ async function archivePeriod(periodId, archivedBy) {
       [batchIds]
     );
 
-    if (keepStaff) {
-      await client.query('UPDATE users SET immersion_period_id = NULL WHERE immersion_period_id = $1', [periodId]);
-    }
+    await client.query('UPDATE users SET immersion_period_id = NULL WHERE immersion_period_id = $1', [periodId]);
     await client.query("UPDATE immersion_periods SET is_active = false, status = 'completed', updated_at = now() WHERE id = $1", [periodId]);
 
     await client.query('COMMIT');
@@ -569,59 +573,21 @@ async function previewPeriodArchive(periodId) {
   const period = await loadPeriod(periodId);
   if (!period) return null;
 
-  const [studentCount, teacherCount, supervisorCount, coordinatorCount, batchCount] = await Promise.all([
-    pool.query(
-      `SELECT COUNT(DISTINCT u.id)::int AS c
-       FROM users u
-       LEFT JOIN students s ON s.user_id = u.id
-       LEFT JOIN teacher_batches tb ON tb.immersion_period_id = $1
-       LEFT JOIN teacher_batch_students tbs ON tbs.teacher_batch_id = tb.id AND tbs.student_id = s.id
-       WHERE u.role = 'student'
-         AND (u.immersion_period_id = $1 OR tbs.id IS NOT NULL)`,
-      [periodId]
-    ).then((r) => r.rows[0].c),
-    pool.query(
-      `SELECT COUNT(DISTINCT u.id)::int AS c
-       FROM users u
-       JOIN teachers t ON t.user_id = u.id
-       LEFT JOIN teacher_batches tb ON tb.immersion_period_id = $1 AND tb.teacher_id = t.id
-       WHERE u.role = 'teacher' AND (u.immersion_period_id = $1 OR tb.id IS NOT NULL)`,
-      [periodId]
-    ).then((r) => r.rows[0].c),
-    pool.query(
-      `SELECT COUNT(DISTINCT u.id)::int AS c
-       FROM users u
-       JOIN supervisors sup ON sup.user_id = u.id
-       LEFT JOIN teacher_batches tb ON tb.immersion_period_id = $1 AND tb.supervisor_id = sup.id
-       WHERE u.role = 'supervisor' AND (u.immersion_period_id = $1 OR tb.id IS NOT NULL)`,
-      [periodId]
-    ).then((r) => r.rows[0].c),
-    pool.query(
-      `SELECT COUNT(DISTINCT u.id)::int AS c
-       FROM users u
-       JOIN coordinators c ON c.user_id = u.id
-       LEFT JOIN teacher_batches tb ON tb.immersion_period_id = $1 AND tb.coordinator_id = c.id
-       WHERE u.role = 'coordinator' AND (u.immersion_period_id = $1 OR tb.id IS NOT NULL)`,
-      [periodId]
-    ).then((r) => r.rows[0].c),
-    pool.query(`SELECT COUNT(*)::int AS c FROM teacher_batches WHERE immersion_period_id = $1`, [periodId]).then((r) => r.rows[0].c),
-  ]);
-
-  const already = await pool.query(
-    `SELECT id, archived_at FROM archive_periods WHERE immersion_period_id = $1`,
-    [periodId]
-  );
-
+  const plan = await getArchivePlan(period, pool);
   return {
-    period,
+    period: { ...period, status: computePeriodStatus(period.start_date, period.end_date, plan.today) },
     counts: {
-      students: studentCount,
-      teachers: teacherCount,
-      supervisors: supervisorCount,
-      coordinators: coordinatorCount,
-      batches: batchCount,
+      students: plan.students.length,
+      teachers: plan.teachers.length,
+      supervisors: plan.supervisors.length,
+      coordinators: plan.coordinators.length,
+      batches: plan.batches.length,
     },
-    alreadyArchived: already.rows[0] || null,
+    removedAccounts: plan.removableStudents.length,
+    retainedAccounts: plan.students.length - plan.removableStudents.length +
+      plan.teachers.length + plan.supervisors.length + plan.coordinators.length,
+    blocker: plan.blocker,
+    alreadyArchived: plan.alreadyArchived,
   };
 }
 

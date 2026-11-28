@@ -283,13 +283,15 @@ function PendingRequestNotice({ card = false, onCancel }) {
   </div>;
 }
 
-function PartnerCard({ partner, stage, onOpen, onCreate, onCancelRequest, onEditRequest, onAssignStudents, onViewStudents,
+function PartnerCard({ partner, stage, onOpen, onCreate, onCancelRequest, onEditRequest, onReviewCounterproposal, onAssignStudents, onViewStudents,
   deploymentSelection, revision, busy }) {
   const headingId = useId();
   const openRequestId = partner.open_request_id ??
     (openRequestStatuses.includes(partner.status) ? partner.latest_request_id : null);
   const canCancel = onCancelRequest && openRequestId;
-  const canEdit = onEditRequest && openRequestId;
+  const needsDecision = partner.status === 'pending_coordinator_agreement';
+  const canReview = needsDecision && onReviewCounterproposal && openRequestId;
+  const canEdit = !needsDecision && onEditRequest && openRequestId;
   const canStartRequest = onCreate && partner.is_active && !partner.active_request_id;
   const location = partner.address?.trim() || 'Location not set';
   const partnerInfo = [partner.industry?.trim(), location].filter(Boolean).join(' · ');
@@ -343,10 +345,12 @@ function PartnerCard({ partner, stage, onOpen, onCreate, onCancelRequest, onEdit
         {requestLabel && <Badge value={requestState} label={requestLabel} />}
         {scheduleLabel && <Badge value={partner.schedule_status} label={scheduleLabel} />}
       </div>}
-      {canEdit && <>
+      {(canEdit || canReview) && <>
         <RequestChangesSummary proposal={{ ...partner.proposal, teacher_name: partner.teacher_name }} changes={partner.requested_changes} />
         <button className={`${styles.primary} ${styles.cardAction}`} type="button" disabled={busy}
-          aria-haspopup="dialog" onClick={() => onEditRequest(openRequestId)}>Edit Proposal</button>
+          aria-haspopup="dialog" onClick={() => (canReview ? onReviewCounterproposal : onEditRequest)(openRequestId)}>
+          {canReview ? 'Review Counterproposal' : 'Edit Proposal'}
+        </button>
       </>}
       {onAssignStudents && partner.active_request_id && remaining > 0 &&
         <button type="button" className={`${styles.primary} ${styles.cardAction}`} disabled={busy}
@@ -393,7 +397,7 @@ function PartnerLoading() {
   </>;
 }
 
-function Partners({ result, filters, setFilter, stage, supervisors, onOpen, onCreate, onCancelRequest, onEditRequest, onAssignStudents, revision, busy }) {
+function Partners({ result, filters, setFilter, stage, supervisors, onOpen, onCreate, onCancelRequest, onEditRequest, onReviewCounterproposal, onAssignStudents, revision, busy }) {
   const hasFilters = filters.search?.trim() || filters.teacher || filters.supervisor || filters.status;
   const activity = filters.active === 'all' ? '' : filters.active === 'inactive' ? ' inactive' : ' active';
   return <>
@@ -416,10 +420,11 @@ function Partners({ result, filters, setFilter, stage, supervisors, onOpen, onCr
       {partners.length ? <div className={styles.cards}>
         {partners.map((partner) => <PartnerCard key={partner.id} partner={partner} stage={stage} onOpen={onOpen}
           onCreate={onCreate} onCancelRequest={onCancelRequest} onEditRequest={onEditRequest}
+          onReviewCounterproposal={onReviewCounterproposal}
           onAssignStudents={onAssignStudents} revision={revision} busy={busy} />)}
       </div> : <section className={styles.partnerEmpty}>
         <span className={styles.partnerIcon}><Building2 size={21} aria-hidden="true" /></span>
-        <h2>{stage ? 'No partners in this stage' : hasFilters ? 'No matching partner establishments' : `No${activity} partner establishments`}</h2>
+        <h2>{hasFilters ? 'No matching partner establishments' : stage ? 'No partners in this stage' : `No${activity} partner establishments`}</h2>
         {!stage && (hasFilters || activity) && <p>{hasFilters ? 'Try a different search or change the filters.' :
           'Choose All partners to see establishments with any activity status.'}</p>}
       </section>}
@@ -473,7 +478,7 @@ function BatchCreationDialog({ partners, onClose, onCreated }) {
   </DeploymentDialog>;
 }
 
-function ReadyDeploymentPartners({ result, studentApprovals }) {
+function ReadyDeploymentPartners({ result, studentApprovals, searching }) {
   const navigate = useNavigate();
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [rosterPartner, setRosterPartner] = useState(null);
@@ -513,7 +518,7 @@ function ReadyDeploymentPartners({ result, studentApprovals }) {
           onViewStudents={() => setRosterPartner(partner)} />)}
       </div> : <section className={styles.partnerEmpty}>
         <span className={styles.partnerIcon}><Building2 size={21} aria-hidden="true" /></span>
-        <h2>No partner institutions ready for deployment</h2>
+        <h2>{searching ? 'No matching partner establishments' : 'No partner institutions ready for deployment'}</h2>
       </section>}</LoadState>}
     {rosterPartner && <AcceptedStudentsDialog partner={rosterPartner} result={studentApprovals}
       onClose={() => setRosterPartner(null)} />}
@@ -808,14 +813,28 @@ function SupervisorChangesForm({ request, options, onSave, busy }) {
 function AgreementRosterForm({ detail, schedule, action, busy, close, save, refresh }) {
   const [students, setStudents] = useState(detail.proposed_students || []);
   const finalizing = action === 'finalize';
+  const overCapacity = students.length > schedule.capacity;
   return <form className={styles.form} onSubmit={(event) => {
     event.preventDefault();
-    save(action, { decision: 'accept', student_ids: finalizing ? students.map(({ id }) => id) : [] });
+    if (!busy && !overCapacity && (!finalizing || students.length)) {
+      save(action, { decision: 'accept', student_ids: students.map(({ id }) => id) });
+    }
   }}>
     {finalizing && <StudentSelection start={schedule.start}
       seats={schedule.capacity} strands={schedule.strands} students={students} setStudents={setStudents} refresh={refresh} />}
+    {!finalizing && detail.proposed_students?.length > 0 && <fieldset className={styles.form}>
+      <legend>Keep proposed students</legend>
+      <p className={styles.hint}>{students.length} selected of {schedule.capacity} places.</p>
+      {overCapacity && <p className={styles.error} role="alert">Remove students to fit the counterproposal capacity.</p>}
+      {detail.proposed_students.map((student) => <label className={styles.deploymentSelection} key={student.id}>
+        <input type="checkbox" checked={students.some(({ id }) => id === student.id)} disabled={busy}
+          onChange={(event) => setStudents((current) => event.target.checked ?
+            [...current, student] : current.filter(({ id }) => id !== student.id))} />
+        {person(student)}
+      </label>)}
+    </fieldset>}
     <div className={styles.actions}>
-      <button className={styles.primary} disabled={busy || (finalizing && (students.length > schedule.capacity || students.length === 0))}>
+      <button className={styles.primary} disabled={busy || overCapacity || (finalizing && students.length === 0)}>
         {busy ? 'Saving…' : finalizing ? 'Finalize deployment' : 'Accept changes'}
       </button>
       <button className={styles.secondary} type="button" onClick={close}>Close form</button>
@@ -968,6 +987,7 @@ function HistoryEntries({ history }) {
 
 export function DeploymentDialog({ title, children, settings, busy, onClose, cancelLabel = 'Close', confirmButton, className = '' }) {
   const dialogRef = useRef(null);
+  const titleId = useId();
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -980,10 +1000,10 @@ export function DeploymentDialog({ title, children, settings, busy, onClose, can
     onClose();
   }
 
-  return <dialog className={`${styles.proposalDialog} ${className}`} ref={dialogRef} aria-labelledby="deployment-dialog-title"
+  return <dialog className={`${styles.proposalDialog} ${className}`} ref={dialogRef} aria-labelledby={titleId}
     onCancel={(event) => { event.preventDefault(); close(); }}>
     <header className={styles.proposalDialogHeader}>
-      <h2 id="deployment-dialog-title">{title}</h2>
+      <h2 id={titleId}>{title}</h2>
       {settings}
     </header>
     <div className={styles.proposalDialogBody}>{children}</div>
@@ -1168,15 +1188,18 @@ export function SupervisorApprovedDeployments({ search = '' }) {
   </section>;
 }
 
-function CancelledRequestHistory({ refresh, onClose }) {
-  const result = useDeploymentData('coordinator', '?status=cancelled', refresh);
+function ClosedRequestHistory({ refresh, onClose, onOpen }) {
+  const result = useDeploymentData('coordinator', '?requesting_stage=closed', refresh);
   return <DeploymentDialog title="Request history" onClose={onClose}>
     <LoadState result={result}>{({ requests }) => requests.length ? <ul className={styles.roster}>
-      {[...requests].sort((first, second) => Date.parse(second.updated_at) - Date.parse(first.updated_at)).map((request) => <li key={request.id}>
-        <span><strong>{request.partner_name}</strong><small>{request.reference}</small></span>
-        <span><Badge value="cancelled" /><small><time dateTime={request.updated_at}>{formatDate(request.updated_at)}</time></small></span>
+      {requests.map((request) => <li key={request.id}>
+        <span><strong>{request.partner_name}</strong><small>{request.reference}</small>
+          {request.reason && <small>{request.reason}</small>}</span>
+        <span><Badge value={request.status} /><small><time dateTime={request.closed_at}>{formatDate(request.closed_at)}</time></small>
+          <button className={styles.secondary} type="button" onClick={() => onOpen(request.id)}
+            aria-label={`View request ${request.reference}`}>View request</button></span>
       </li>)}
-    </ul> : <p>No cancelled requests yet.</p>}</LoadState>
+    </ul> : <p>No cancelled, rejected, or completed requests yet.</p>}</LoadState>
   </DeploymentDialog>;
 }
 
@@ -1184,7 +1207,8 @@ function RequestDetail({ role, detail, refresh, mutate, busy, goBack }) {
   const { request, strands } = detail;
   const school = role !== 'supervisor';
   const coordinator = role === 'coordinator';
-  const negotiating = coordinator && request.status === 'pending_coordinator_agreement';
+  const negotiating = coordinator && request.status === 'pending_coordinator_agreement' && Boolean(request.counterproposal);
+  const terminal = ['cancelled', 'rejected', 'completed'].includes(request.status);
   const agreed = ['approved', 'ongoing'].includes(request.status);
   const amendment = request.schedule_amendment;
   const canProposeAmendment = agreed && !amendment && (coordinator || (!school && !request.has_created_batch));
@@ -1192,7 +1216,7 @@ function RequestDetail({ role, detail, refresh, mutate, busy, goBack }) {
   const [form, setForm] = useState('');
   const decidingAmendment = agreed && amendment && (!school || coordinator) &&
     amendment.proposed_by !== (coordinator ? request.coordinator_id : request.supervisor_id);
-  const cancellable = coordinator && !['rejected', 'cancelled', 'completed'].includes(request.status);
+  const cancellable = coordinator && !terminal;
   const save = async (action, data) => {
     const success = await mutate(`/${request.id}/${action}`, { ...data, revision: request.revision });
     if (success) setForm('');
@@ -1222,6 +1246,7 @@ function RequestDetail({ role, detail, refresh, mutate, busy, goBack }) {
         <div><dt>Created</dt><dd>{formatDate(request.created_at)}</dd></div>
       </dl>
       {agreed && !request.teacher_batch_id && <p className={styles.notice}>Waiting for the coordinator to finalize student assignments.</p>}
+      {negotiating && <RequestChangesSummary proposal={request.proposal} changes={request.counterproposal} />}
       <div className={styles.actions}>
         {negotiating && <>
           <button className={styles.primary} type="button" onClick={() => setForm('accept-counter')}>Accept changes</button>
@@ -1239,8 +1264,8 @@ function RequestDetail({ role, detail, refresh, mutate, busy, goBack }) {
         {cancellable && <button className={styles.secondary} type="button" onClick={() => setForm('cancel')}>Cancel deployment</button>}
       </div>
       {form === 'resubmit' && <ProposalForm partner={partner} initial={request} revision={refresh} onSave={(data) => save('resubmit', data)} onCancel={close} busy={busy} />}
-      {form === 'accept-counter' && <AgreementRosterForm detail={detail} schedule={request.counterproposal} action="counterproposal-decision" busy={busy} close={close} save={save} refresh={refresh} />}
-      {form === 'reject-counter' && <ReasonForm title="Reject changes" onSave={(reason) => save('counterproposal-decision', { decision: 'reject', reason })} busy={busy} close={close} />}
+      {negotiating && form === 'accept-counter' && <AgreementRosterForm detail={detail} schedule={request.counterproposal} action="counterproposal-decision" busy={busy} close={close} save={save} refresh={refresh} />}
+      {negotiating && form === 'reject-counter' && <ReasonForm title="Reject changes" onSave={(reason) => save('counterproposal-decision', { decision: 'reject', reason })} busy={busy} close={close} />}
       {finalizeForm}
       {form === 'amendment' && canProposeAmendment && <AmendmentForm request={request} strands={strands} busy={busy} onSave={(data) => save('amendment', data)} onCancel={close} />}
       {form === 'reject-amendment' && <ReasonForm title="Reject amendment" onSave={(reason) => save('amendment-decision', { decision: 'reject', reason })} busy={busy} close={close} />}
@@ -1256,7 +1281,11 @@ function RequestDetail({ role, detail, refresh, mutate, busy, goBack }) {
       <h3>Proposed students</h3>
       <ul className={styles.roster}>{detail.proposed_students.map((student) => <li key={student.id}>{person(student)}</li>)}</ul>
     </section>}
-    {request.teacher_batch_id && <Roster detail={detail} busy={busy} save={save} refresh={refresh} editable={coordinator} />}
+    {request.teacher_batch_id && <Roster detail={detail} busy={busy} save={save} refresh={refresh} editable={coordinator && !terminal} />}
+    {coordinator && detail.history?.length > 0 && <details className={styles.historyPanel} open={terminal}>
+      <summary>Request activity</summary>
+      <HistoryEntries history={detail.history} />
+    </details>}
   </>;
 }
 
@@ -1313,12 +1342,14 @@ export default function PartnerDeployments({ role = 'coordinator' }) {
   const school = role !== 'supervisor';
   const coordinator = role === 'coordinator';
   const linkedStudentReview = !school && params.get('students') === '1';
-  const routeRequestId = coordinator || linkedStudentReview ? null : params.get('request');
+  const routeRequestId = linkedStudentReview ? null : params.get('request');
+  const linkedStage = params.get('stage');
   const partnerId = coordinator ? null : params.get('partner');
   const schoolIndex = school && !coordinator && !routeRequestId && !partnerId;
   const browse = coordinator || (schoolIndex && section === 'partners');
   const monitor = schoolIndex && section === 'monitor';
   const stage = coordinator ? filters.stage || deploymentStages[0][0] : null;
+  const search = filters.search?.trim() || '';
   const requesting = stage === 'requesting';
   const studentDeployment = stage === 'students_submitted' || stage === 'students_rejected';
   const topLevelStage = studentDeployment ? 'students_submitted' : stage;
@@ -1328,7 +1359,7 @@ export default function PartnerDeployments({ role = 'coordinator' }) {
   const requestId = showMonitoredRequest ? monitoredRequestId : routeRequestId;
   const options = useDeploymentData(role, browse && !coordinator ? '/options' : null, refresh);
   const partnerQuery = stage ? {
-    stage, active: 'all', page: filters.page, requesting_stage: requesting ? requestingStage : null,
+    stage, active: 'all', search, page: filters.page, requesting_stage: requesting ? requestingStage : null,
   } : filters;
   const partners = useDeploymentData(role, browsePartners ? `/partners?${query(partnerQuery)}` : null, refresh);
   const studentApprovals = useDeploymentData(role, !school || assignmentMode || stage === 'completed' ? '/student-approvals' : null, refresh);
@@ -1343,16 +1374,14 @@ export default function PartnerDeployments({ role = 'coordinator' }) {
   }, [linkedStudentReview, params, setRefresh]);
   useEffect(() => {
     if (!coordinator) return;
-    const linkedStage = params.get('stage');
     if (linkedStage === 'changes_requested') {
       setFilters((previous) => ({ ...previous, page: 1, stage: 'requesting' }));
       setRequestingStage('changes_requested');
     }
-    if (linkedStage === 'approved') setFilters((previous) => ({ ...previous, page: 1, stage: 'approved' }));
-    if (['students_submitted', 'students_rejected', 'completed'].includes(linkedStage)) {
+    if (['no_request', 'requesting', 'approved', 'students_submitted', 'students_rejected', 'completed'].includes(linkedStage)) {
       setFilters((previous) => ({ ...previous, page: 1, stage: linkedStage }));
     }
-  }, [coordinator, params]);
+  }, [coordinator, linkedStage]);
   const changeFilter = (key, value) => setFilters((previous) => ({ ...previous, page: 1, [key]: value }));
   const selectRequestingStage = (value) => {
     setRequestingStage(value);
@@ -1360,10 +1389,28 @@ export default function PartnerDeployments({ role = 'coordinator' }) {
   };
   const openRequest = (id) => {
     clearAction();
+    if (coordinator) {
+      setShowRequestHistory(false);
+      setParams((current) => {
+        const next = new URLSearchParams(current);
+        next.set('request', id);
+        return next;
+      });
+      return;
+    }
+    setViewPartnerId(null);
     setParams(partnerId ? { partner: partnerId, request: id } : { request: id });
   };
   const back = () => {
     clearAction();
+    if (coordinator) {
+      setParams((current) => {
+        const next = new URLSearchParams(current);
+        next.delete('request');
+        return next;
+      }, { replace: true });
+      return;
+    }
     setParams(requestId && partnerId ? { partner: partnerId } : {});
   };
   const selectMonitoredRequest = (id) => {
@@ -1379,7 +1426,7 @@ export default function PartnerDeployments({ role = 'coordinator' }) {
     return true;
   } : undefined;
   const selectedDetail = requestId && <LoadState result={detail}>{(data) => <RequestDetail key={requestId} role={role} detail={data}
-    refresh={refresh} mutate={mutate} busy={action.busy} goBack={showMonitoredRequest ? undefined : back} />}</LoadState>;
+    refresh={refresh} mutate={mutate} busy={action.busy} goBack={showMonitoredRequest || coordinator ? undefined : back} />}</LoadState>;
   const selectedPartner = partnerId && !requestId && school &&
     <PartnerDetail key={partnerId} id={partnerId} refresh={refresh} openRequest={openRequest} back={back} />;
   const settings = <DeploymentSettings key={requestId} role={role} schedule={options.data?.standard_schedule}
@@ -1403,7 +1450,7 @@ export default function PartnerDeployments({ role = 'coordinator' }) {
       </div>
       {settings}
     </header>}
-    {!showMonitoredRequest && actionFeedback}
+    {!showMonitoredRequest && !(coordinator && requestId) && actionFeedback}
     {!school && detail.error && <p className={styles.error} role="alert">{detail.error}</p>}
     {schoolIndex && <nav className={styles.tabs} aria-label="Deployment sections">
       <div className={styles.tabGroup}>
@@ -1429,20 +1476,25 @@ export default function PartnerDeployments({ role = 'coordinator' }) {
           aria-pressed={requestingStage === value}
           onClick={() => selectRequestingStage(value)}>{label}</button>)}
       </nav>
+    </div>}
+    {coordinator && <div className={styles.requestingNavigation}>
+      <Field label="Search partner name" type="search" value={filters.search || ''} maxLength={255}
+        onChange={(event) => changeFilter('search', event.target.value)} />
       <button className={styles.secondary} type="button" disabled={action.busy}
         aria-haspopup="dialog" onClick={() => setShowRequestHistory(true)}>
         <History size={16} aria-hidden="true" /> Request history
       </button>
     </div>}
-    {showRequestHistory && <CancelledRequestHistory refresh={refresh} onClose={() => setShowRequestHistory(false)} />}
-    {browsePartners && (stage === 'completed' ? <ReadyDeploymentPartners result={partners} studentApprovals={studentApprovals} /> :
+    {showRequestHistory && <ClosedRequestHistory refresh={refresh} onClose={() => setShowRequestHistory(false)} onOpen={openRequest} />}
+    {browsePartners && (stage === 'completed' ? <ReadyDeploymentPartners key={search} result={partners} studentApprovals={studentApprovals} searching={Boolean(search)} /> :
       <Partners key={stage} result={partners} filters={filters} setFilter={changeFilter} stage={stage}
       supervisors={options.data?.supervisors || []} onOpen={coordinator ? undefined : setViewPartnerId}
       onCreate={createRequest} onCancelRequest={requesting ? setCancellationRequestId : undefined}
       onEditRequest={requesting && requestingStage === 'changes_requested' ? setEditingRequestId : undefined}
+      onReviewCounterproposal={requesting && requestingStage === 'changes_requested' ? openRequest : undefined}
       onAssignStudents={stage === 'approved' ? setAssignmentPartner : undefined}
       revision={refresh} busy={action.busy} />)}
-    {assignmentMode && <StudentApprovalPanel key={assignmentMode} result={studentApprovals} mode={assignmentMode}
+    {assignmentMode && <StudentApprovalPanel key={assignmentMode} result={studentApprovals} mode={assignmentMode} partnerSearch={search}
       renderPendingCard={(partner, onViewStudents) => <PartnerCard partner={partner} stage={stage} onViewStudents={onViewStudents} />}
       onChanged={(submitted) => {
         setRefresh((value) => value + 1);
@@ -1492,7 +1544,10 @@ export default function PartnerDeployments({ role = 'coordinator' }) {
     {viewPartnerId && <DeploymentDialog title="View Partner" onClose={() => setViewPartnerId(null)}>
       <PartnerDetailDialog role={role} id={viewPartnerId} refresh={refresh} openRequest={openRequest} />
     </DeploymentDialog>}
-    {showMonitoredRequest ? <DeploymentDialog title="Deployment request" settings={settings} busy={action.busy} onClose={() => selectMonitoredRequest(null)}>
+    {coordinator && requestId ? <DeploymentDialog key={requestId} title="Deployment request" busy={action.busy} onClose={back}>
+      {actionFeedback}
+      {selectedDetail}
+    </DeploymentDialog> : showMonitoredRequest ? <DeploymentDialog title="Deployment request" settings={settings} busy={action.busy} onClose={() => selectMonitoredRequest(null)}>
       {actionFeedback}
       {selectedDetail}
     </DeploymentDialog> : school && (selectedDetail || selectedPartner)}

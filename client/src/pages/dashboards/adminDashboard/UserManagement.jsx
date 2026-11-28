@@ -1,6 +1,6 @@
 // User management.
 // Design system: Lexend + the RequirementsReview maroon palette.
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -14,6 +14,7 @@ import {
   PowerOff,
   School,
   Search,
+  Send,
   Trash2,
   UserCog,
   Users,
@@ -22,28 +23,36 @@ import {
 } from 'lucide-react';
 import {
   getAllUsers,
+  getUserDirectorySummary,
+  resendApprovalEmail,
   deleteUser,
   updateUserStatus,
 } from '../../../api/adminApi';
+import Pagination from '../../../components/admin/Pagination';
 import ConfirmModal from '../../../components/admin/ConfirmModal';
 import UserProfileModal from '../../../components/admin/UserProfileModal';
 import styles from './UserManagement.module.css';
 import { useToast } from '../../../components/admin/toastContext';
 
-// The role modal lists every member in one scrollable list, so the API is asked
-// for a large page instead of a small paginated one.
-const ROLE_USER_LIMIT = 500;
+const PAGE_SIZE = 25;
 
-// Status chips above the role modal's table. Values match the user status column.
 const STATUS_FILTERS = [
   { value: 'all', label: 'All' },
-  { value: 'approved', label: 'Active' },
+  { value: 'active', label: 'Active' },
   { value: 'pending', label: 'Pending' },
-  { value: 'disapproved', label: 'Inactive' },
+  { value: 'inactive', label: 'Inactive' },
 ];
 
-// The four role shortcuts shown as buttons. Clicking one opens a modal listing
-// every account holding that role, paginated straight from the API.
+const STATUS_GROUPS = {
+  approved: 'active',
+  active: 'active',
+  pending: 'pending',
+  pending_activation: 'pending',
+  disapproved: 'inactive',
+};
+
+const fullName = (row) => `${row.first_name || ''} ${row.last_name || ''}`.trim() || row.email;
+
 const ROLE_SHORTCUTS = [
   { key: 'supervisor', label: 'Supervisors', icon: Briefcase, color: '#b45309' },
   { key: 'coordinator', label: 'Coordinators', icon: UserCog, color: '#be8c3f' },
@@ -54,15 +63,14 @@ const ROLE_SHORTCUTS = [
 export default function UserManagement() {
   const { showToast } = useToast();
   const navigate = useNavigate();
-  // The directory table was removed; this fetch now only feeds the summary cards
-  // at the top of the page.
-  const [users, setUsers] = useState([]);
-  const [pagination, setPagination] = useState({ page: 1, limit: 200, total: 0 });
+  const [summary, setSummary] = useState(null);
+  const [summaryError, setSummaryError] = useState('');
+  const [revision, setRevision] = useState(0);
   const [deleteModal, setDeleteModal] = useState({ open: false, id: null, name: '' });
   const [statusModal, setStatusModal] = useState({ open: false, id: null, name: '', next: '' });
   // Bulk confirmations carry the whole selected id list instead of one id.
-  const [bulkStatusModal, setBulkStatusModal] = useState({ open: false, ids: [], next: '' });
-  const [bulkDeleteModal, setBulkDeleteModal] = useState({ open: false, ids: [] });
+  const [bulkStatusModal, setBulkStatusModal] = useState(null);
+  const [bulkDeleteModal, setBulkDeleteModal] = useState(null);
   const [profile, setProfile] = useState(null);
   // Which row action is in flight, as { kind, id }. Activation has to wait on a
   // real Gmail round trip and deletion on its cascade, so the affected buttons
@@ -72,99 +80,44 @@ export default function UserManagement() {
   // Bulk runs also report their own progress: n of m done.
   const [bulkProgress, setBulkProgress] = useState(null);
 
-  // Role shortcut modal: which role is open, its rows, and its own pagination.
-  const [roleCounts, setRoleCounts] = useState({});
-  const [roleModal, setRoleModal] = useState({ open: false, key: '', label: '', color: '', icon: null });
-  const [roleUsers, setRoleUsers] = useState([]);
-  const [roleTotal, setRoleTotal] = useState(0);
-  const [roleLoading, setRoleLoading] = useState(false);
-
-  // Loads every account once so the summary cards can count roles and statuses.
-  // The server passes `limit` straight into SQL with no cap, and 200 is well
-  // above any realistic account count for a single school.
-  const fetchUsers = useCallback(async () => {
-    try {
-      const data = await getAllUsers({ page: 1, limit: pagination.limit });
-      setUsers(data.users || []);
-      setPagination((p) => ({
-        ...p,
-        total: Number(data.pagination?.total) || 0,
-      }));
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  }, [pagination.limit, showToast]);
+  const [roleModal, setRoleModal] = useState(null);
+  const [bulkResult, setBulkResult] = useState(null);
+  const [selected, setSelected] = useState(new Map());
 
   useEffect(() => {
-    fetchUsers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    let current = true;
+    getUserDirectorySummary().then(
+      ({ summary }) => {
+        if (!current) return;
+        setSummary(summary);
+        setSummaryError('');
+      },
+      () => {
+        if (!current) return;
+        setSummary(null);
+        setSummaryError('Could not load account totals.');
+      },
+    );
+    return () => { current = false; };
+  }, [revision]);
 
-  // Badge counts for the four role buttons. The summary cards above are fed by the
-  // full account list, but these totals come straight from the server so they stay
-  // correct regardless of the list's page size. limit:1 fetches only the count.
-  const fetchRoleCounts = useCallback(async () => {
-    try {
-      const results = await Promise.all(
-        ROLE_SHORTCUTS.map((role) => getAllUsers({ role: role.key, page: 1, limit: 1 })),
-      );
-      const counts = {};
-      ROLE_SHORTCUTS.forEach((role, i) => {
-        counts[role.key] = Number(results[i]?.pagination?.total) || 0;
-      });
-      setRoleCounts(counts);
-    } catch {
-      // Badge counts are decorative; leave them blank rather than erroring.
-    }
-  }, []);
+  function refreshDirectory() {
+    setRevision((current) => current + 1);
+  }
 
-  useEffect(() => {
-    fetchRoleCounts();
-  }, [fetchRoleCounts]);
-
-  // Loads every member of a role in one request; the modal scrolls instead of paginating.
-  const fetchRoleUsers = useCallback(async (role) => {
-    setRoleLoading(true);
-    try {
-      const data = await getAllUsers({ role, page: 1, limit: ROLE_USER_LIMIT });
-      setRoleUsers(data.users || []);
-      setRoleTotal(Number(data.pagination?.total) || (data.users || []).length);
-    } catch (err) {
-      showToast(err.message, 'error');
-    } finally {
-      setRoleLoading(false);
-    }
-  }, [showToast]);
-
-  const openRoleModal = (role) => {
-    setRoleModal({
-      open: true,
-      key: role.key,
-      label: role.label,
-      color: role.color,
-      icon: role.icon,
-    });
-    setRoleTotal(0);
-    fetchRoleUsers(role.key);
-  };
+  function openRoleModal(role) {
+    setSelected(new Map());
+    setBulkResult(null);
+    setRoleModal(role);
+  }
 
   const handleStatusChange = async (id, status) => {
     setBusyAction({ kind: 'status', id });
     try {
-      const data = await updateUserStatus(id, status);
-      // Approving mails a one-time set-password link. When that mail fails the
-      // account is still active but the owner cannot sign in, so report the
-      // failure and point at the resend action rather than a bare success.
-      const emailFailed = status === 'approved' && data?.emailSent === false;
-      showToast(
-        data?.message || `User status updated to ${status}.`,
-        emailFailed ? 'error' : 'success',
-        emailFailed ? 8000 : undefined,
-      );
-      // Refresh the summary cards, the role badges, and the open role modal.
-      fetchUsers();
-      fetchRoleCounts();
-      if (roleModal.open) fetchRoleUsers(roleModal.key);
+      const data = status === 'resend' ? await resendApprovalEmail(id, true) : await updateUserStatus(id, status);
+      const emailFailed = data.emailSent === false;
+      showToast(data.message, emailFailed ? 'error' : 'success', emailFailed ? 8000 : undefined);
+      refreshUser(data.user);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -184,12 +137,10 @@ export default function UserManagement() {
     setBusyAction({ kind: 'delete', id });
     try {
       await deleteUser(id);
+      clearProcessedAccounts([id]);
       showToast('User deleted.', 'success');
       setDeleteModal({ open: false, id: null, name: '' });
-      fetchUsers();
-      fetchRoleCounts();
-      // The deleted row may have been the only one on the last page.
-      if (roleModal.open) fetchRoleUsers(roleModal.key);
+      refreshDirectory();
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -197,91 +148,67 @@ export default function UserManagement() {
     }
   };
 
-  // Refreshes everything a write to the directory can change.
-  const refreshAll = useCallback(() => {
-    fetchUsers();
-    fetchRoleCounts();
-    if (roleModal.open) fetchRoleUsers(roleModal.key);
-  }, [fetchUsers, fetchRoleCounts, fetchRoleUsers, roleModal]);
+  function refreshUser(user) {
+    if (user) {
+      setSelected((previous) => previous.has(user.id)
+        ? new Map(previous).set(user.id, { ...previous.get(user.id), ...user })
+        : previous);
+    }
+    refreshDirectory();
+  }
 
-  // Bulk runs go one row at a time. There is no admin bulk endpoint, and the
-  // per-account routes are the ones that also fire the approval mail, so
-  // reusing them keeps a bulk approve from behaving differently from a single
-  // one. Sequentially, because each approval mails its own recipient and a
-  // burst of parallel sends is what gets Gmail to throttle the account.
-  const runBulk = async (ids, run) => {
-    const failures = [];
-    for (const id of ids) {
+  function clearProcessedAccounts(ids) {
+    setSelected((previous) => {
+      const next = new Map(previous);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  }
+
+  // Run requests sequentially to respect the mail provider's sending limits.
+  async function runBulk(selection, status) {
+    const { accounts } = selection;
+    const results = [];
+    setBulkResult(null);
+    setBulkProgress({ done: 0, total: accounts.length });
+    for (const [id, name] of accounts) {
       try {
-        // eslint-disable-next-line no-await-in-loop
-        await run(id);
-      } catch {
-        failures.push(id);
+        const result = status === 'delete' ? await deleteUser(id) : await updateUserStatus(id, status);
+        results.push({
+          id, name,
+          status: status === 'delete' ? 'Deleted'
+            : result.user?.status === 'pending_activation' ? 'Awaiting activation'
+            : status === 'approved' ? 'Active' : 'Inactive',
+          emailError: result?.emailSent === false ? result.emailError || 'Email could not be sent.' : '',
+        });
+      } catch (error) {
+        results.push({ id, name, error: error.message || 'Request failed.' });
       }
-      // Re-render after each row so the counter advances while the run is
-      // still going rather than only at the end.
-      setBulkProgress({ done: ids.indexOf(id) + 1, total: ids.length });
+      setBulkProgress({ done: results.length, total: accounts.length });
     }
-    refreshAll();
-    return failures;
-  };
-
-  const handleBulkStatus = async (ids, status) => {
-    if (ids.length === 0) return;
-    setBulkProgress({ done: 0, total: ids.length });
-    const failures = await runBulk(ids, (id) => updateUserStatus(id, status));
-    setBulkStatusModal({ open: false, ids: [], next: '' });
+    clearProcessedAccounts(results.filter((result) => !result.error).map(({ id }) => id));
+    setBulkResult(results);
     setBulkProgress(null);
-    if (failures.length > 0) {
-      showToast(
-        `${status === 'approved' ? 'Activated' : 'Deactivated'} ${ids.length - failures.length} of ${ids.length}. ${failures.length} failed - open each row to retry.`,
-        'error',
-        8000,
-      );
-      return;
-    }
-    showToast(
-      `${ids.length} account${ids.length === 1 ? '' : 's'} ${status === 'approved' ? 'activated' : 'deactivated'}.`,
-      'success',
-    );
+    refreshDirectory();
+  }
+
+  const hasBulkWork = Boolean(bulkProgress);
+  const totalUsers = summary?.total;
+  const closeRoleModal = () => {
+    if (!hasBulkWork) setRoleModal(null);
   };
 
-  const handleBulkDelete = async () => {
-    const { ids } = bulkDeleteModal;
-    if (ids.length === 0) return;
-    setBulkProgress({ done: 0, total: ids.length });
-    const failures = await runBulk(ids, (id) => deleteUser(id));
-    setBulkDeleteModal({ open: false, ids: [] });
-    setBulkProgress(null);
-    if (failures.length > 0) {
-      showToast(
-        `Deleted ${ids.length - failures.length} of ${ids.length}. ${failures.length} failed - try again one by one.`,
-        'error',
-        8000,
-      );
-      return;
-    }
-    showToast(`${ids.length} account${ids.length === 1 ? '' : 's'} deleted.`, 'success');
-  };
-
-  const totalUsers = pagination.total;
-  const activeCount = users.filter((u) => ['approved', 'active'].includes(u.status)).length;
-  const pendingCount = users.filter((u) => ['pending', 'pending_activation'].includes(u.status)).length;
-  const inactiveCount = users.filter((u) => u.status === 'disapproved').length;
-
-  const fullName = (row) => `${row.first_name || ''} ${row.last_name || ''}`.trim() || row.email;
-
-  // Four always-visible actions per row. Each opens its own modal so the
-  // outcome is confirmed before anything is written.
   const actions = (row) => {
-    const isActive = ['approved', 'active', 'pending_activation'].includes(row.status);
-    const nextStatus = isActive ? 'disapproved' : 'approved';
+    const awaitingActivation = row.role === 'student' && row.status === 'pending_activation';
+    const canDeactivate = STATUS_GROUPS[row.status] === 'active' || row.status === 'pending_activation';
+    const nextStatus = canDeactivate ? 'disapproved' : 'approved';
     // While this row's action is in flight its own button spins; while any row
     // is busy every other row is disabled so a second mail cannot be queued by
     // accident.
     const statusBusy = busyAction?.kind === 'status' && busyAction.id === row.id;
+    const resending = statusBusy && statusModal.next === 'resend';
     const deleteBusy = busyAction?.kind === 'delete' && busyAction.id === row.id;
-    const otherBusy = Boolean(busyAction) && !statusBusy && !deleteBusy;
+    const controlsBusy = Boolean(busyAction) || hasBulkWork;
 
     return (
       <div className={styles.rowActions}>
@@ -291,28 +218,42 @@ export default function UserManagement() {
           onClick={() => setProfile(row)}
           title="View details"
           aria-label={`View details for ${fullName(row)}`}
-          disabled={Boolean(busyAction)}
+          disabled={controlsBusy}
         >
           <Eye size={16} strokeWidth={1.9} />
         </button>
 
         <button
           type="button"
-          className={isActive ? styles.rowActionWarn : styles.rowActionGood}
+          className={canDeactivate ? styles.rowActionWarn : styles.rowActionGood}
           onClick={() => setStatusModal({ open: true, id: row.id, name: fullName(row), next: nextStatus })}
-          title={isActive ? 'Deactivate account' : 'Activate account'}
-          aria-label={`${isActive ? 'Deactivate' : 'Activate'} account for ${fullName(row)}`}
-          disabled={otherBusy}
-          aria-busy={statusBusy}
+          title={canDeactivate ? 'Deactivate account' : 'Activate account'}
+          aria-label={`${canDeactivate ? 'Deactivate' : 'Activate'} account for ${fullName(row)}`}
+          disabled={controlsBusy}
+          aria-busy={statusBusy && !resending}
         >
-          {statusBusy ? (
+          {statusBusy && !resending ? (
             <span className={styles.rowSpinner} aria-hidden="true" />
-          ) : isActive ? (
+          ) : canDeactivate ? (
             <PowerOff size={16} strokeWidth={1.9} />
           ) : (
             <Power size={16} strokeWidth={1.9} />
           )}
         </button>
+
+        {awaitingActivation && (
+          <button
+            type="button"
+            className={`${styles.rowAction} ${styles.rowActionGood}`}
+            onClick={() => setStatusModal({ open: true, id: row.id, name: fullName(row), next: 'resend' })}
+            title="Resend credentials"
+            aria-label={`Resend credentials for ${fullName(row)}`}
+            disabled={controlsBusy}
+            aria-busy={resending}
+          >
+            {resending ? <span className={styles.rowSpinner} aria-hidden="true" /> : <Send size={16} strokeWidth={1.9} />}
+          </button>
+        )}
 
         <button
           type="button"
@@ -320,7 +261,7 @@ export default function UserManagement() {
           onClick={() => setDeleteModal({ open: true, id: row.id, name: fullName(row) })}
           title="Delete account"
           aria-label={`Delete account for ${fullName(row)}`}
-          disabled={otherBusy}
+          disabled={controlsBusy}
           aria-busy={deleteBusy}
         >
           {deleteBusy ? (
@@ -335,14 +276,15 @@ export default function UserManagement() {
 
   const statCards = [
     { id: 'total', icon: Users, label: 'Total Users', value: totalUsers, tone: 'maroon' },
-    { id: 'active', icon: CircleCheck, label: 'Active', value: activeCount, tone: 'green' },
-    { id: 'pending', icon: Clock3, label: 'Pending', value: pendingCount, tone: 'amber' },
-    { id: 'inactive', icon: Ban, label: 'Inactive', value: inactiveCount, tone: 'blue' },
+    { id: 'active', icon: CircleCheck, label: 'Active', value: summary?.active, tone: 'green' },
+    { id: 'pending', icon: Clock3, label: 'Pending', value: summary?.pending, tone: 'amber' },
+    { id: 'inactive', icon: Ban, label: 'Inactive', value: summary?.inactive, tone: 'blue' },
   ];
 
-  // Counts derived from the full account list, so they reflect every account
-  // rather than a single page. The role shortcut badges use the server-side
-  // `roleCounts` state instead.
+  const resendCredentials = statusModal.next === 'resend';
+  const activate = statusModal.next === 'approved';
+  const statusAction = resendCredentials ? 'Resend credentials' : activate ? 'Activate account' : 'Deactivate account';
+
   return (
     <div className={styles.page}>
       <section className={styles.pageHeader}>
@@ -370,23 +312,27 @@ export default function UserManagement() {
             key={card.id}
             icon={card.icon}
             label={card.label}
-            value={card.value}
+            value={card.value ?? '—'}
             tone={card.tone}
           />
         ))}
       </section>
+      {summaryError && (
+        <p className={styles.cardText} role="alert">
+          {summaryError}{' '}
+          <button type="button" className={styles.bulkButton} onClick={refreshDirectory}>Retry</button>
+        </p>
+      )}
 
       <section className={styles.card}>
         <div className={styles.cardHeader}>
           <div>
-            <h2>User</h2>
+            <h2>Users by role</h2>
             <p className={styles.cardText}>
-              Review every account on the system by role. Pick a role below to open a paginated
-              list of its members, check their status and details, and act on the account without
-              leaving this page.
+              Choose a role to search and manage its accounts.
             </p>
           </div>
-          <span className={styles.totalBadge}>{totalUsers} total</span>
+          <span className={styles.totalBadge}>{totalUsers == null ? '—' : `${totalUsers} total`}</span>
         </div>
 
         <div className={styles.roleGrid}>
@@ -407,7 +353,7 @@ export default function UserManagement() {
                 <span className={styles.roleButtonCopy}>
                   <span className={styles.roleButtonLabel}>{role.label}</span>
                   <strong className={styles.roleButtonCount}>
-                    {roleCounts[role.key] ?? '—'}
+                    {summary ? summary.roles[role.key] ?? 0 : '—'}
                   </strong>
                 </span>
                 <ArrowRight size={16} strokeWidth={2} className={styles.roleButtonArrow} />
@@ -427,147 +373,149 @@ export default function UserManagement() {
         onConfirm={handleDelete}
         onClose={() => setDeleteModal({ open: false, id: null, name: '' })}
       />
-      <RoleUsersModal
-        isOpen={roleModal.open}
-        role={roleModal}
-        users={roleUsers}
-        total={roleTotal}
-        loading={roleLoading}
-        actions={actions}
-        busyAction={busyAction}
-        bulkProgress={bulkProgress}
-        onBulkStatus={(ids, status) => setBulkStatusModal({ open: true, ids, next: status })}
-        onBulkDelete={(ids) => setBulkDeleteModal({ open: true, ids })}
-        onClose={() => setRoleModal((m) => ({ ...m, open: false }))}
-      />
+      {roleModal && (
+        <RoleUsersModal
+          role={roleModal}
+          selected={selected}
+          setSelected={setSelected}
+          revision={revision}
+          actions={actions}
+          busy={Boolean(busyAction) || hasBulkWork}
+          bulkProgress={bulkProgress}
+          bulkResult={bulkResult}
+          onBulkStatus={(selection, status) => setBulkStatusModal({ ...selection, status })}
+          onBulkDelete={setBulkDeleteModal}
+          onClose={closeRoleModal}
+        />
+      )}
       <ConfirmModal
         isOpen={statusModal.open}
-        title={statusModal.next === 'approved' ? 'Activate Account' : 'Deactivate Account'}
-        message={
-          statusModal.next === 'approved'
-            ? `Activate "${statusModal.name}"? The user will be able to sign in and use the system, and an approval email will be sent to their address.`
-            : `Deactivate "${statusModal.name}"? The user will no longer be able to sign in.`
-        }
-        confirmLabel={statusModal.next === 'approved' ? 'Activate' : 'Deactivate'}
-        // Activation only answers once Gmail has accepted the message, so the
-        // dialog stays open with a spinner instead of vanishing straight away.
-        loadingLabel={
-          statusModal.next === 'approved' ? 'Activating, sending email...' : 'Deactivating...'
-        }
-        isDestructive={statusModal.next !== 'approved'}
+        title={statusAction}
+        message={resendCredentials
+          ? `Send new temporary credentials to "${statusModal.name}"? This replaces the previous temporary password.`
+          : activate
+            ? `Activate "${statusModal.name}" and send an approval email? Some students will still need to complete activation.`
+            : `Deactivate "${statusModal.name}"? The user will no longer be able to sign in.`}
+        confirmLabel={statusAction}
+        loadingLabel={resendCredentials || activate ? 'Sending email...' : 'Deactivating...'}
+        isDestructive={!resendCredentials && !activate}
         onConfirm={confirmStatusChange}
         onClose={() => setStatusModal({ open: false, id: null, name: '', next: '' })}
       />
       {profile ? (
-        <UserProfileModal user={profile} onClose={() => setProfile(null)} onUpdated={() => {
-          fetchUsers();
-          // A profile edit can change the name, email, or role shown in the modal.
-          fetchRoleCounts();
-          if (roleModal.open) fetchRoleUsers(roleModal.key);
-        }} />
+        <UserProfileModal user={profile} onClose={() => setProfile(null)} onUpdated={refreshUser} />
       ) : null}
-      <ConfirmModal
-        isOpen={bulkStatusModal.open}
-        title={bulkStatusModal.next === 'approved' ? 'Activate Accounts' : 'Deactivate Accounts'}
-        message={
-          bulkStatusModal.next === 'approved'
-            ? `Activate ${bulkStatusModal.ids.length} selected account(s)? Each one will be able to sign in and use the system, and an approval email is sent to every one of them.`
-            : `Deactivate ${bulkStatusModal.ids.length} selected account(s)? They will no longer be able to sign in.`
-        }
-        confirmLabel={bulkStatusModal.next === 'approved' ? 'Activate All' : 'Deactivate All'}
-        loadingLabel={
-          bulkProgress
-            ? `Activating ${bulkProgress.done} of ${bulkProgress.total}, sending email...`
-            : undefined
-        }
-        isDestructive={bulkStatusModal.next !== 'approved'}
-        onConfirm={() => handleBulkStatus(bulkStatusModal.ids, bulkStatusModal.next)}
-        onClose={() => setBulkStatusModal({ open: false, ids: [], next: '' })}
-      />
-      <ConfirmModal
-        isOpen={bulkDeleteModal.open}
-        title="Delete Accounts"
-        message={`Are you sure you want to delete ${bulkDeleteModal.ids.length} selected account(s)? This action cannot be undone.`}
-        confirmLabel="Delete All"
-        loadingLabel={
-          bulkProgress
-            ? `Deleting ${bulkProgress.done} of ${bulkProgress.total}...`
-            : undefined
-        }
-        isDestructive
-        onConfirm={handleBulkDelete}
-        onClose={() => setBulkDeleteModal({ open: false, ids: [] })}
-      />
+      {bulkStatusModal && (
+        <ConfirmModal
+          isOpen
+          title={bulkStatusModal.status === 'approved' ? 'Activate Accounts' : 'Deactivate Accounts'}
+          message={`${bulkStatusModal.status === 'approved' ? 'Activate' : 'Deactivate'} ${bulkStatusModal.accounts.length} selected accounts?${selectionNote(bulkStatusModal)}`}
+          confirmLabel={bulkStatusModal.status === 'approved' ? 'Activate Selected' : 'Deactivate Selected'}
+          loadingLabel={bulkProgress ? `Processed ${bulkProgress.done} of ${bulkProgress.total}...` : undefined}
+          isDestructive={bulkStatusModal.status !== 'approved'}
+          onConfirm={() => runBulk(bulkStatusModal, bulkStatusModal.status)}
+          onClose={() => setBulkStatusModal(null)}
+        />
+      )}
+      {bulkDeleteModal && (
+        <ConfirmModal
+          isOpen
+          title="Delete Accounts"
+          message={`Permanently delete ${bulkDeleteModal.accounts.length} selected accounts?${selectionNote(bulkDeleteModal)}`}
+          confirmLabel="Delete Selected"
+          loadingLabel={bulkProgress ? `Processed ${bulkProgress.done} of ${bulkProgress.total}...` : undefined}
+          isDestructive
+          onConfirm={() => runBulk(bulkDeleteModal, 'delete')}
+          onClose={() => setBulkDeleteModal(null)}
+        />
+      )}
     </div>
   );
 }
 
-// Lists every account holding one role in a single scrollable list. Rows carry
-// the four action buttons, so an admin can manage a user without closing the modal.
+function selectionNote({ offPage, offFilter }) {
+  const parts = [];
+  if (offFilter) parts.push(`${offFilter} selected outside the current filters.`);
+  if (offPage) parts.push(`${offPage} selected on other pages.`);
+  return parts.length ? ` ${parts.join(' ')}` : '';
+}
+
 function RoleUsersModal({
-  isOpen,
-  role,
-  users,
-  total,
-  loading,
-  actions,
-  busyAction,
-  bulkProgress,
-  onBulkStatus,
-  onBulkDelete,
-  onClose,
+  role, selected, setSelected, revision, actions, busy, bulkProgress, bulkResult,
+  onBulkStatus, onBulkDelete, onClose,
 }) {
-  // Filters are local to the dialog and reset whenever a new role is opened.
-  const [searchInput, setSearchInput] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  // Checked row ids. Held here rather than in the page so the set survives the
-  // status/search filter changes without the parent re-rendering on each click.
-  const [selected, setSelected] = useState([]);
+  const [search, setSearch] = useState('');
+  const [statusGroup, setStatusGroup] = useState('all');
+  const [page, setPage] = useState(1);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState(null);
+  const searchTerm = search.trim();
+  const selectionSearch = searchTerm.toLowerCase();
+  const filterKey = JSON.stringify([searchTerm, statusGroup]);
+  const requestKey = JSON.stringify([filterKey, page, revision, attempt]);
+  const current = result?.key === requestKey ? result : null;
+  const loading = !current;
+  const bulkActionsDisabled = busy || loading || Boolean(current?.error);
+  const users = current?.data?.users || [];
+  const total = current?.data?.pagination.total;
+  const visibleIds = new Set(users.map(({ id }) => id));
+  const allVisibleSelected = users.length > 0 && users.every(({ id }) => selected.has(id));
+  const selection = { accounts: [], offPage: 0, offFilter: 0 };
+
+  for (const [id, account] of selected) {
+    selection.accounts.push([id, fullName(account)]);
+    if (visibleIds.has(id)) continue;
+    const matchesStatus = statusGroup === 'all' || STATUS_GROUPS[account.status] === statusGroup;
+    const matchesSearch = !searchTerm || [fullName(account), account.email, account.identifier].some(
+      (value) => value?.toLowerCase().includes(selectionSearch),
+    );
+    if (matchesStatus && matchesSearch) selection.offPage += 1;
+    else selection.offFilter += 1;
+  }
 
   useEffect(() => {
-    if (isOpen) {
-      setSearchInput('');
-      setStatusFilter('all');
-      setSelected([]);
-    }
-  }, [isOpen, role.key]);
+    let current = true;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await getAllUsers({
+          role: role.key, page, limit: PAGE_SIZE, search: searchTerm,
+          statusGroup: statusGroup === 'all' ? '' : statusGroup,
+        });
+        if (!current) return;
+        const lastPage = Math.max(1, Math.ceil(data.pagination.total / PAGE_SIZE));
+        if (page > lastPage) {
+          setPage(lastPage);
+          return;
+        }
+        setResult({ key: requestKey, data });
+      } catch {
+        if (current) setResult({ key: requestKey, error: 'Could not load accounts.' });
+      }
+    }, 250);
+    return () => { current = false; clearTimeout(timer); };
+  }, [role.key, page, searchTerm, statusGroup, requestKey]);
 
-  const toggleRow = (id) => {
-    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
+  function changeSearch(value) {
+    setSearch(value);
+    setPage(1);
+  }
 
-  const search = searchInput.trim().toLowerCase();
+  function changeStatus(value) {
+    setStatusGroup(value);
+    setPage(1);
+  }
 
-  // The rows the search box and status chips leave on screen.
-  const visible = (users || []).filter((row) => {
-    if (statusFilter !== 'all' && row.status !== statusFilter) return false;
-    if (!search) return true;
-    const haystack = [
-      row.first_name,
-      row.last_name,
-      row.email,
-      row.role,
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(search);
-  });
+  function toggleRows(rows, remove) {
+    setSelected((previous) => {
+      const next = new Map(previous);
+      for (const row of rows) {
+        if (remove) next.delete(row.id);
+        else next.set(row.id, row);
+      }
+      return next;
+    });
+  }
 
-  // Select-all only covers the rows currently visible, so filtering down never
-  // silently sweeps in hidden accounts.
-  const visibleIds = visible.map((row) => row.id);
-  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selected.includes(id));
-
-  const toggleAllVisible = () => {
-    setSelected((prev) =>
-      allVisibleSelected ? prev.filter((id) => !visibleIds.includes(id)) : [...new Set([...prev, ...visibleIds])],
-    );
-  };
-
-  const clearSelection = () => setSelected([]);
-
-  if (!isOpen) return null;
   const Icon = role.icon;
 
   return (
@@ -577,7 +525,7 @@ function RoleUsersModal({
       aria-modal="true"
       aria-labelledby="role-modal-title"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!busy && e.target === e.currentTarget) onClose();
       }}
     >
       <div className={`${styles.modal} ${styles.modalWide}`}>
@@ -597,11 +545,12 @@ function RoleUsersModal({
           </div>
 
           <div className={styles.modalHeaderRight}>
-            <span className={styles.totalBadge}>{total} total</span>
+            <span className={styles.totalBadge}>{total == null ? '—' : `${total} total`}</span>
             <button
               type="button"
               className={styles.modalClose}
               onClick={onClose}
+              disabled={busy}
               aria-label="Close"
             >
               <X size={17} strokeWidth={2} />
@@ -614,16 +563,18 @@ function RoleUsersModal({
             <Search size={16} strokeWidth={2} aria-hidden="true" />
             <input
               type="search"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={`Search ${role.label.toLowerCase()} by name, email or role`}
+              value={search}
+              disabled={busy}
+              onChange={(e) => changeSearch(e.target.value)}
+              placeholder={`Search ${role.label.toLowerCase()} by name, email or ID`}
               aria-label={`Search ${role.label}`}
             />
-            {searchInput ? (
+            {search ? (
               <button
                 type="button"
                 className={styles.modalSearchClear}
-                onClick={() => setSearchInput('')}
+                onClick={() => changeSearch('')}
+                disabled={busy}
                 aria-label="Clear search"
               >
                 <X size={14} strokeWidth={2} />
@@ -637,10 +588,11 @@ function RoleUsersModal({
                 key={option.value}
                 type="button"
                 className={`${styles.statusFilterChip} ${
-                  statusFilter === option.value ? styles.statusFilterChipActive : ''
+                  statusGroup === option.value ? styles.statusFilterChipActive : ''
                 }`}
-                onClick={() => setStatusFilter(option.value)}
-                aria-pressed={statusFilter === option.value}
+                onClick={() => changeStatus(option.value)}
+                disabled={busy}
+                aria-pressed={statusGroup === option.value}
               >
                 {option.label}
               </button>
@@ -650,18 +602,18 @@ function RoleUsersModal({
 
         {/* Bulk bar. Only rendered once something is checked, so the modal keeps
             the same two-row layout when nobody is selecting. */}
-        {selected.length > 0 ? (
+        {selected.size > 0 ? (
           <div className={styles.bulkBar} role="group" aria-label="Bulk actions">
             <span className={styles.bulkCount}>
-              {selected.length} selected
+              {selected.size} selected{selectionNote(selection)}
             </span>
             <div className={styles.bulkActions}>
               <button
                 type="button"
                 className={`${styles.bulkButton} ${styles.bulkButtonGood}`}
-                onClick={() => onBulkStatus(selected, 'approved')}
+                onClick={() => onBulkStatus(selection, 'approved')}
                 title="Activate every selected account"
-                disabled={Boolean(busyAction)}
+                disabled={bulkActionsDisabled}
               >
                 <CircleCheck size={15} strokeWidth={2} />
                 Activate
@@ -669,9 +621,9 @@ function RoleUsersModal({
               <button
                 type="button"
                 className={`${styles.bulkButton} ${styles.bulkButtonWarn}`}
-                onClick={() => onBulkStatus(selected, 'disapproved')}
+                onClick={() => onBulkStatus(selection, 'disapproved')}
                 title="Deactivate every selected account"
-                disabled={Boolean(busyAction)}
+                disabled={bulkActionsDisabled}
               >
                 <PowerOff size={15} strokeWidth={2} />
                 Deactivate
@@ -679,9 +631,9 @@ function RoleUsersModal({
               <button
                 type="button"
                 className={`${styles.bulkButton} ${styles.bulkButtonDanger}`}
-                onClick={() => onBulkDelete(selected)}
+                onClick={() => onBulkDelete(selection)}
                 title="Delete every selected account"
-                disabled={Boolean(busyAction)}
+                disabled={bulkActionsDisabled}
               >
                 <Trash2 size={15} strokeWidth={2} />
                 Delete
@@ -689,9 +641,9 @@ function RoleUsersModal({
               <button
                 type="button"
                 className={styles.bulkButton}
-                onClick={clearSelection}
+                onClick={() => setSelected(new Map())}
                 title="Clear the selection"
-                disabled={Boolean(busyAction)}
+                disabled={busy}
               >
                 <X size={15} strokeWidth={2} />
                 Clear
@@ -711,17 +663,21 @@ function RoleUsersModal({
         ) : null}
 
         <div className={styles.modalBody}>
+          {bulkResult && <BulkResults results={bulkResult} />}
           {loading ? (
             <div className={styles.modalLoading}>
               <span className={styles.spinner} aria-hidden="true" />
               Loading {role.label.toLowerCase()}...
             </div>
-          ) : users.length === 0 ? (
-            <div className={styles.modalEmpty}>No {role.label.toLowerCase()} found.</div>
-          ) : visible.length === 0 ? (
-            <div className={styles.modalEmpty}>
-              No {role.label.toLowerCase()} match the current filters.
+          ) : current.error ? (
+            <div className={styles.modalEmpty} role="alert">
+              {current.error}{' '}
+              <button type="button" className={styles.bulkButton} onClick={() => setAttempt((value) => value + 1)}>
+                Retry
+              </button>
             </div>
+          ) : users.length === 0 ? (
+            <div className={styles.modalEmpty}>No {role.label.toLowerCase()} match the current filters.</div>
           ) : (
             <div className={styles.modalTableWrap}>
               <table className={styles.modalTable}>
@@ -732,8 +688,8 @@ function RoleUsersModal({
                         type="checkbox"
                         className={styles.rowCheck}
                         checked={allVisibleSelected}
-                        onChange={toggleAllVisible}
-                        disabled={visible.length === 0}
+                        onChange={() => toggleRows(users, allVisibleSelected)}
+                        disabled={busy}
                         aria-label={`Select all visible ${role.label.toLowerCase()}`}
                       />
                     </th>
@@ -745,14 +701,15 @@ function RoleUsersModal({
                   </tr>
                 </thead>
                 <tbody>
-                  {visible.map((row) => (
-                    <tr key={row.id} className={selected.includes(row.id) ? styles.rowSelected : undefined}>
+                  {users.map((row) => (
+                    <tr key={row.id} className={selected.has(row.id) ? styles.rowSelected : undefined}>
                       <td className={styles.checkCell}>
                         <input
                           type="checkbox"
                           className={styles.rowCheck}
-                          checked={selected.includes(row.id)}
-                          onChange={() => toggleRow(row.id)}
+                          checked={selected.has(row.id)}
+                          onChange={() => toggleRows([row], selected.has(row.id))}
+                          disabled={busy}
                           aria-label={`Select ${`${row.first_name || ''} ${row.last_name || ''}`.trim() || row.email}`}
                         />
                       </td>
@@ -783,13 +740,34 @@ function RoleUsersModal({
           )}
         </div>
 
-        <p className={styles.modalScrollHint}>
-          {visible.length === users.length
-            ? `Showing all ${users.length} ${role.label.toLowerCase()}`
-            : `Showing ${visible.length} of ${users.length} ${role.label.toLowerCase()}`}
-        </p>
+        {total > 0 && (
+          <footer className={styles.modalScrollHint}>
+            Showing {(page - 1) * PAGE_SIZE + 1}–{(page - 1) * PAGE_SIZE + users.length} of {total}
+            <Pagination current={page} total={total} limit={PAGE_SIZE} onPageChange={(next) => { if (!busy) setPage(next); }} />
+          </footer>
+        )}
       </div>
     </div>
+  );
+}
+
+function BulkResults({ results }) {
+  const failed = results.filter((result) => result.error).length;
+  const emailFailed = results.filter((result) => result.emailError).length;
+  const awaiting = results.filter((result) => result.status === 'Awaiting activation').length;
+
+  return (
+    <details className={styles.modalScrollHint}>
+      <summary>
+        {results.length - failed} processed, {failed} failed, {emailFailed} email failures
+        {awaiting > 0 && `, ${awaiting} awaiting activation`}
+      </summary>
+      <ul>
+        {results.map(({ id, name, status, error, emailError }) => (
+          <li key={id}>{name} — {error || status}{emailError && `. Email failed. ${emailError}`}</li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

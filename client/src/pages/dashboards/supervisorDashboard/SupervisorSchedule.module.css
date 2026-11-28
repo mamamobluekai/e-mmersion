@@ -65,6 +65,108 @@
 
 .hoursSummary strong { color: var(--about-ink); }
 
+.hoursHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.editButton,
+.saveButton,
+.cancelButton {
+  min-height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--about-border);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.editButton {
+  background: #fff;
+  color: var(--about-maroon);
+}
+
+.editButton:hover { background: var(--about-blush); }
+
+.editForm {
+  display: grid;
+  gap: 16px;
+  margin-top: clamp(20px, 4cqi, 32px);
+}
+
+.windowFields {
+  display: grid;
+  gap: 14px;
+}
+
+.windowField {
+  display: grid;
+  gap: 6px;
+  color: var(--about-muted);
+  font-size: 0.84rem;
+  font-weight: 650;
+}
+
+.windowPair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.windowPair input {
+  min-height: 42px;
+  min-width: 0;
+  padding-inline: 10px;
+  border: 1px solid var(--about-border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--about-ink);
+  font: inherit;
+}
+
+.formActions {
+  display: flex;
+  gap: 10px;
+}
+
+.saveButton {
+  border-color: var(--about-maroon);
+  background: var(--about-maroon);
+  color: #fff;
+}
+
+.saveButton:hover:not(:disabled) { filter: brightness(1.05); }
+
+.cancelButton { background: #fff; color: var(--about-ink); }
+.cancelButton:hover:not(:disabled) { background: var(--about-blush); }
+
+.editButton:disabled,
+.saveButton:disabled,
+.cancelButton:disabled { opacity: 0.55; cursor: default; }
+
+.formHint,
+.formError,
+.formNotice {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.formHint { color: var(--about-muted); }
+.formError { color: #b3261e; font-weight: 600; }
+
+.formNotice {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--about-blush);
+  color: var(--about-ink);
+  font-weight: 600;
+}
+
 .deploymentFilter {
   display: grid;
   gap: 6px;

@@ -15,8 +15,10 @@ function formatTime(value) {
 
 export default function NotificationBell() {
   const navigate = useNavigate();
-  const { notifications, unreadCount, loading, markRead, markAllRead, deleteAll } = useNotifications();
+  const { notifications, unreadCount, loading, error, refresh, markRead, markAllRead, deleteAll } = useNotifications();
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
   const wrapperRef = useRef(null);
 
   useEffect(() => {
@@ -36,10 +38,24 @@ export default function NotificationBell() {
     };
   }, []);
 
-  const openNotification = async (notification) => {
-    if (!notification.is_read) await markRead(notification.id);
-    setOpen(false);
-    if (notification.action_url) navigate(notification.action_url);
+  const runAction = async (action) => {
+    setBusy(true);
+    setActionError('');
+    try {
+      await action();
+    } catch (err) {
+      setActionError(err.message || 'Could not update notifications.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openNotification = (notification) => {
+    if (!notification.is_read) void runAction(() => markRead(notification.id));
+    if (notification.action_url) {
+      setOpen(false);
+      navigate(notification.action_url);
+    }
   };
 
   return (
@@ -61,24 +77,29 @@ export default function NotificationBell() {
             <strong>Notifications</strong>
             <div className={styles.actions}>
               {unreadCount > 0 && (
-                <button type="button" className={styles.readAll} onClick={markAllRead}>
+                <button type="button" className={styles.readAll} disabled={busy} onClick={() => runAction(markAllRead)}>
                   <CheckCheck size={14} /> Mark all read
                 </button>
               )}
               {notifications.length > 0 && (
-                <button type="button" className={styles.clearAll} onClick={deleteAll}>
+                <button type="button" className={styles.clearAll} disabled={busy} onClick={() => runAction(deleteAll)}>
                   <Trash2 size={14} /> Clear all
                 </button>
               )}
             </div>
           </div>
+          {(actionError || error) && <div className={styles.empty} role="alert">
+            <p>{actionError || error}</p>
+            <button type="button" className={styles.readAll} disabled={busy} onClick={() => runAction(refresh)}>Refresh notifications</button>
+          </div>}
           <div className={styles.list}>
             {loading && <p className={styles.empty}>Loading...</p>}
-            {!loading && notifications.length === 0 && <p className={styles.empty}>No notifications.</p>}
+            {!loading && !error && notifications.length === 0 && <p className={styles.empty}>No notifications.</p>}
             {!loading && notifications.map((notification) => (
               <button
                 type="button"
                 key={notification.id}
+                disabled={busy}
                 className={`${styles.item} ${notification.is_read ? styles.read : styles.unread}`}
                 onClick={() => openNotification(notification)}
               >

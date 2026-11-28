@@ -95,6 +95,10 @@ export async function getAllUsers(params = {}) {
   return fetchJsonOrThrow(`${API_BASE}/admin/users${qs ? `?${qs}` : ''}`, { headers: authHeaders() });
 }
 
+export async function getUserDirectorySummary() {
+  return fetchJsonOrThrow(`${API_BASE}/admin/users/summary`, { headers: authHeaders() });
+}
+
 export async function getCoordinators() {
   return fetchJsonOrThrow(`${API_BASE}/admin/coordinators`, { headers: authHeaders() });
 }
@@ -184,13 +188,11 @@ export async function updateUserStatus(id, status) {
   });
 }
 
-// Mails a fresh set-password link to an already-approved account. Use when the
-// original approval email bounced or expired - the response carries
-// `emailSent` so the UI can report a delivery failure.
-export async function resendApprovalEmail(id) {
+export async function resendApprovalEmail(id, temporaryCredentials = false) {
   return fetchJsonOrThrow(`${API_BASE}/admin/users/${id}/resend-approval`, {
     method: 'POST',
-    headers: authHeaders(),
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ temporaryCredentials }),
   });
 }
 
@@ -278,11 +280,23 @@ export async function getAccessLogs(params = {}) {
   return fetchJsonOrThrow(`${API_BASE}/admin/logs${qs ? `?${qs}` : ''}`, { headers: authHeaders() });
 }
 
-export function getAccessLogsExportUrl(format = 'csv', params = {}) {
-  const token = localStorage.getItem('wim-token');
+export async function fetchAccessLogsExport(format, params = {}) {
   const qs = new URLSearchParams({ ...params, format });
-  if (token) qs.set('token', token);
-  return `${API_BASE}/admin/logs?${qs.toString()}`;
+  const response = await fetch(`${API_BASE}/admin/logs?${qs}`, {
+    credentials: 'include',
+    headers: authHeaders(),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || 'Could not export access logs.');
+  }
+  const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
+    || `access_logs.${format}`;
+  return {
+    blob: await response.blob(),
+    filename,
+    truncated: response.headers.get('X-Access-Logs-Truncated') === '1',
+  };
 }
 
 export async function deleteAccessLog(id) {
@@ -361,38 +375,22 @@ export function getUploadTemplateUrl(type = 'teachers') {
   return `${API_BASE}/admin/upload/template/${type}${qs}`;
 }
 
-export async function uploadTeachersExcel(file) {
+function uploadStaffExcel(type, file) {
   const formData = new FormData();
   formData.append('file', file);
-  return fetch(`${API_BASE}/admin/upload/teachers`, {
+  return fetchJsonOrThrow(`${API_BASE}/admin/upload/${type}`, {
     method: 'POST',
-    credentials: 'include',
-    headers: withCsrf(authHeaders()),
+    headers: authHeaders(),
     body: formData,
-  }).then(res => res.json().then(data => {
-    if (!res.ok) {
-      const { message } = mapErrorResponse(data);
-      throw new Error(message);
-    }
-    return data;
-  }));
+  });
 }
 
-export async function uploadCoordinatorsExcel(file) {
-  const formData = new FormData();
-  formData.append('file', file);
-  return fetch(`${API_BASE}/admin/upload/coordinators`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: withCsrf(authHeaders()),
-    body: formData,
-  }).then(res => res.json().then(data => {
-    if (!res.ok) {
-      const { message } = mapErrorResponse(data);
-      throw new Error(message);
-    }
-    return data;
-  }));
+export function uploadTeachersExcel(file) {
+  return uploadStaffExcel('teachers', file);
+}
+
+export function uploadCoordinatorsExcel(file) {
+  return uploadStaffExcel('coordinators', file);
 }
 
 export async function getImmersionPeriods() {
@@ -448,6 +446,10 @@ export async function getArchivePeriod(archiveId) {
 export async function getAccountProblemReports(status = 'open') {
   const qs = new URLSearchParams({ status }).toString();
   return fetchJsonOrThrow(`${API_BASE}/admin/account-problems?${qs}`, { headers: authHeaders() });
+}
+
+export async function getAccountProblemReportStats() {
+  return fetchJsonOrThrow(`${API_BASE}/admin/account-problems/stats`, { headers: authHeaders() });
 }
 
 export async function resolveAccountProblemReport(reportId, resolutionNote = '') {

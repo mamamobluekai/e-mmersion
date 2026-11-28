@@ -1,16 +1,14 @@
 import { API_BASE } from '../config/api';
 async function fetchJsonOrThrow(url, options) {
+  let response;
   try {
-    const response = await fetch(url, options);
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(data.error || data.message || 'Request failed.');
-    }
-    return data;
+    response = await fetch(url, { credentials: 'include', ...options });
   } catch (err) {
-    const msg = err?.message ? err.message : String(err);
-    throw new Error(`Network/CORS error calling ${url}: ${msg}`, { cause: err });
+    throw new Error('Could not connect. Check your connection and try again.', { cause: err });
   }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || data.message || 'Request failed.');
+  return data;
 }
 
 
@@ -20,9 +18,9 @@ function authHeaders(extra = {}) {
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 }
 
-export async function getFeedPosts(params = {}) {
+export async function getFeedPosts(params = {}, options = {}) {
   const qs = new URLSearchParams(params).toString();
-  return fetchJsonOrThrow(`${API_BASE}/feed/posts${qs ? `?${qs}` : ''}`, { headers: authHeaders() });
+  return fetchJsonOrThrow(`${API_BASE}/feed/posts${qs ? `?${qs}` : ''}`, { ...options, headers: authHeaders() });
 }
 
 export async function getFeedPost(id) {

@@ -49,7 +49,7 @@ export async function getPendingStudents(strand = 'all', activity = 'all') {
   return apiFetch(`/students/pending${qs ? `?${qs}` : ''}`);
 }
 
-export async function getAllStudents({
+function studentListQuery({
   strand = 'all',
   activity = 'all',
   search = '',
@@ -66,12 +66,59 @@ export async function getAllStudents({
   if (deploymentStatus && deploymentStatus !== 'all') {
     params.set('deployment_status', deploymentStatus);
   }
-  const qs = params.toString();
+  return params.toString();
+}
+
+export async function getAllStudents(filters) {
+  const qs = studentListQuery(filters);
   return apiFetch(`/students/all${qs ? `?${qs}` : ''}`);
 }
 
 export async function getSpecialNeedsStudents() {
   return apiFetch('/students/special');
+}
+
+const exportTypes = {
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  csv: 'text/csv',
+};
+
+async function downloadReport(path, query, basename, format = 'xlsx') {
+  const token = getToken();
+  const params = new URLSearchParams(query);
+  params.set('format', format);
+  const response = await fetch(`${API_BASE}/coordinator${path}?${params}`, {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  const contentType = response.headers.get('Content-Type')?.split(';')[0].trim();
+  if (!response.ok || contentType !== exportTypes[format]) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || data.message || 'Could not export this report.');
+  }
+
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Manila', dateStyle: 'short' }).format(new Date());
+  const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
+    || `${basename}-${date}.${format}`;
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function exportStudentList(filters, format) {
+  return downloadReport('/students/all/export', studentListQuery(filters), 'student-list', format);
+}
+
+export function exportSpecialStudents(search, format) {
+  const params = new URLSearchParams();
+  if (search.trim()) params.set('search', search.trim());
+  return downloadReport('/students/special/export', params, 'student-support-roster', format);
 }
 
 export async function createStudentAccountReport(studentId, { reason, comments }) {
@@ -158,13 +205,21 @@ export async function uploadStudentsExcel(file) {
 }
 
 /* ---------------- Requirements / submissions ---------------- */
-export async function listSubmissions({ status = 'all', search = '', strand = '' } = {}) {
+function submissionsQuery({ status = 'all', search = '', strand = '' } = {}) {
   const params = new URLSearchParams();
   if (status && status !== 'all') params.set('status', status);
   if (search) params.set('search', search);
   if (strand) params.set('strand', strand);
-  const qs = params.toString();
+  return params.toString();
+}
+
+export async function listSubmissions(filters) {
+  const qs = submissionsQuery(filters);
   return apiFetch(`/submissions${qs ? `?${qs}` : ''}`);
+}
+
+export function exportStudentRequirements(filters, format) {
+  return downloadReport('/submissions/export', submissionsQuery(filters), 'student-requirements', format);
 }
 
 export async function reviewSubmission(id, { status, remarks }) {
@@ -251,6 +306,13 @@ export async function updatePartnerSupervisor(institutionId, supervisorId, super
   return apiFetch(
     `/partner-institutions/${institutionId}/supervisors/${supervisorId}`,
     jsonBody(supervisor, 'PUT'),
+  );
+}
+
+export async function restorePartnerSupervisor(institutionId, supervisorId) {
+  return apiFetch(
+    `/partner-institutions/${institutionId}/supervisors/${supervisorId}/restore`,
+    jsonBody({}),
   );
 }
 

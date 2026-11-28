@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   addSupportReportReply,
   getSupportReport,
-  getSupportReportStats,
   getSupportReports,
   updateSupportReport,
 } from '../../../api/adminApi';
@@ -14,7 +13,8 @@ import {
 import styles from './SupportManagement.module.css';
 
 const STATUS_OPTIONS = [
-  { value: 'all', label: 'All Status' },
+  { value: 'all', label: 'All statuses' },
+  { value: 'open', label: 'Open' },
   { value: 'pending', label: 'Pending' },
   { value: 'in_progress', label: 'In Progress' },
   { value: 'resolved', label: 'Resolved' },
@@ -91,9 +91,9 @@ function formatDateShort(value) {
   }).format(new Date(value));
 }
 
-export default function SupportManagement() {
+export default function SupportManagement({ status: selectedStatus, stats, onStatusChange, onChanged }) {
+  const status = STATUS_OPTIONS.some(({ value }) => value === selectedStatus) ? selectedStatus : 'all';
   const [filters, setFilters] = useState({
-    status: 'all',
     role: 'all',
     category: 'all',
     priority: 'all',
@@ -102,15 +102,17 @@ export default function SupportManagement() {
     dateTo: '',
     sort: 'newest',
   });
-  const [page, setPage] = useState(1);
+  const [paging, setPaging] = useState({ status, page: 1 });
+  const page = paging.status === status ? paging.page : 1;
+  const [refreshKey, setRefreshKey] = useState(0);
   const [reports, setReports] = useState([]);
   const [pagination, setPagination] = useState({ total: 0, page: 1, limit: 20, pages: 0 });
-  const [stats, setStats] = useState({ total: 0, pending: 0, in_progress: 0, resolved: 0, closed: 0 });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   const [detailDialog, setDetailDialog] = useState(false);
   const detailDialogRef = useRef(null);
+  const detailRequest = useRef(0);
   const [currentReport, setCurrentReport] = useState(null);
   const [reportReplies, setReportReplies] = useState([]);
   const [reportActivity, setReportActivity] = useState([]);
@@ -126,52 +128,57 @@ export default function SupportManagement() {
   const [priorityValue, setPriorityValue] = useState('');
   const [assignedTo, setAssignedTo] = useState('');
 
-  const fetchReports = useCallback(async () => {
+  useEffect(() => {
+    let current = true;
     setLoading(true);
     setError('');
-    try {
-      const data = await getSupportReports({
-        status: filters.status,
-        role: filters.role,
-        category: filters.category,
-        priority: filters.priority,
-        search: filters.search,
-        sort: filters.sort,
-        date_from: filters.dateFrom,
-        date_to: filters.dateTo,
-        page: String(page),
-        limit: '20',
-      });
-      setReports(data.reports || []);
-      setPagination(data.pagination || { total: 0, page: 1, limit: 20, pages: 0 });
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [filters, page]);
+    getSupportReports({
+      status,
+      role: filters.role,
+      category: filters.category,
+      priority: filters.priority,
+      search: filters.search,
+      sort: filters.sort,
+      date_from: filters.dateFrom,
+      date_to: filters.dateTo,
+      page: String(page),
+      limit: '20',
+    }).then((data) => {
+      if (!current) return;
+      const lastPage = Math.max(1, data.pagination.pages);
+      if (page > lastPage) {
+        setPaging({ status, page: lastPage });
+        return;
+      }
+      setReports(data.reports);
+      setPagination(data.pagination);
+    }).catch((err) => {
+      if (current) setError(err.message);
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
 
-  useEffect(() => {
-    fetchReports();
-    fetchStats();
-  }, [fetchReports]);
+    return () => { current = false; };
+  }, [filters, status, page, refreshKey]);
 
-  async function fetchStats() {
-    try {
-      const data = await getSupportReportStats();
-      setStats(data);
-    } catch {
-      // stats are non-fatal, don't block report list
-    }
+  function setPage(next) {
+    setPaging({ status, page: next });
   }
 
   function setFilter(key, value) {
+    if (key === 'status') {
+      setPaging({ status: value, page: 1 });
+      onStatusChange(value);
+      return;
+    }
     setPage(1);
     setFilters((prev) => ({ ...prev, [key]: value }));
   }
 
   async function openReport(reportId) {
+    const request = ++detailRequest.current;
     setDetailDialog(true);
+    setCurrentReport(null);
     setDetailLoading(true);
     setUpdateError('');
     setReplyError('');
@@ -183,6 +190,7 @@ export default function SupportManagement() {
 
     try {
       const data = await getSupportReport(reportId);
+      if (request !== detailRequest.current) return;
       setCurrentReport(data.report || null);
       setReportReplies(data.replies || []);
       setReportActivity(data.activity || []);
@@ -192,14 +200,16 @@ export default function SupportManagement() {
         setAssignedTo(String(data.report.assigned_to || ''));
       }
     } catch (err) {
-      setUpdateError(err.message);
+      if (request === detailRequest.current) setUpdateError(err.message);
     } finally {
-      setDetailLoading(false);
+      if (request === detailRequest.current) setDetailLoading(false);
     }
   }
 
   function closeDetail() {
-    detailDialogRef.current.close();
+    if (updateBusy || replyBusy) return;
+    detailRequest.current += 1;
+    detailDialogRef.current?.close();
     setDetailDialog(false);
     setCurrentReport(null);
     setReportReplies([]);
@@ -213,6 +223,7 @@ export default function SupportManagement() {
   }, [detailDialog]);
 
   async function handleUpdate() {
+    if (!currentReport || updateBusy || replyBusy) return;
     setUpdateError('');
     const body = {};
     if (statusValue !== currentReport?.status) body.status = statusValue;
@@ -225,9 +236,9 @@ export default function SupportManagement() {
     setUpdateBusy(true);
     try {
       await updateSupportReport(currentReport.id, body);
-      fetchReports();
-      fetchStats();
-      openReport(currentReport.id);
+      setRefreshKey((value) => value + 1);
+      onChanged();
+      await openReport(currentReport.id);
     } catch (err) {
       setUpdateError(err.message);
     } finally {
@@ -237,7 +248,7 @@ export default function SupportManagement() {
 
   async function handleReply() {
     setReplyError('');
-    if (!replyMessage.trim()) return;
+    if (!currentReport || updateBusy || replyBusy || !replyMessage.trim()) return;
     setReplyBusy(true);
     try {
       await addSupportReportReply(currentReport.id, {
@@ -246,7 +257,7 @@ export default function SupportManagement() {
       });
       setReplyMessage('');
       setIsInternalReply(false);
-      openReport(currentReport.id);
+      await openReport(currentReport.id);
     } catch (err) {
       setReplyError(err.message);
     } finally {
@@ -255,37 +266,35 @@ export default function SupportManagement() {
   }
 
   return (
-    <div className={styles.page}>
-      <header className={styles.pageHeader}>
-        <div>
-          <h1>Support Management</h1>
-          <p>View and manage reports and concerns submitted by students, teachers, supervisors, and coordinators.</p>
-        </div>
-      </header>
-
-      {error && <p className={styles.errorMsg} role="alert">{error}</p>}
+    <>
+      {error && (
+        <p className={styles.errorMsg} role="alert">
+          {error}{' '}
+          <button type="button" className={styles.pageBtn} onClick={() => setRefreshKey((value) => value + 1)}>Retry</button>
+        </p>
+      )}
 
       <section className={styles.statsRow}>
-        <div className={styles.statCard} onClick={() => setFilter('status', 'pending')}>
-          <div className={styles.statValue}>{stats.pending}</div>
-          <div className={styles.statLabel}>Pending</div>
-        </div>
-        <div className={styles.statCard} onClick={() => setFilter('status', 'in_progress')}>
-          <div className={styles.statValue}>{stats.in_progress}</div>
-          <div className={styles.statLabel}>In Progress</div>
-        </div>
-        <div className={styles.statCard} onClick={() => setFilter('status', 'resolved')}>
-          <div className={styles.statValue}>{stats.resolved}</div>
-          <div className={styles.statLabel}>Resolved</div>
-        </div>
-        <div className={styles.statCard} onClick={() => setFilter('status', 'closed')}>
-          <div className={styles.statValue}>{stats.closed}</div>
-          <div className={styles.statLabel}>Closed</div>
-        </div>
-        <div className={styles.statCard} onClick={() => setFilter('status', 'all')}>
-          <div className={styles.statValue}>{stats.total}</div>
-          <div className={styles.statLabel}>Total Reports</div>
-        </div>
+        <button type="button" className={styles.statCard} aria-pressed={status === 'pending'} onClick={() => setFilter('status', 'pending')}>
+          <span className={styles.statValue}>{stats?.pending ?? '\u2014'}</span>
+          <span className={styles.statLabel}>Pending</span>
+        </button>
+        <button type="button" className={styles.statCard} aria-pressed={status === 'in_progress'} onClick={() => setFilter('status', 'in_progress')}>
+          <span className={styles.statValue}>{stats?.in_progress ?? '\u2014'}</span>
+          <span className={styles.statLabel}>In Progress</span>
+        </button>
+        <button type="button" className={styles.statCard} aria-pressed={status === 'resolved'} onClick={() => setFilter('status', 'resolved')}>
+          <span className={styles.statValue}>{stats?.resolved ?? '\u2014'}</span>
+          <span className={styles.statLabel}>Resolved</span>
+        </button>
+        <button type="button" className={styles.statCard} aria-pressed={status === 'closed'} onClick={() => setFilter('status', 'closed')}>
+          <span className={styles.statValue}>{stats?.closed ?? '\u2014'}</span>
+          <span className={styles.statLabel}>Closed</span>
+        </button>
+        <button type="button" className={styles.statCard} aria-pressed={status === 'all'} onClick={() => setFilter('status', 'all')}>
+          <span className={styles.statValue}>{stats?.total ?? '\u2014'}</span>
+          <span className={styles.statLabel}>Total Reports</span>
+        </button>
       </section>
 
       <section className={styles.filterBar}>
@@ -311,8 +320,8 @@ export default function SupportManagement() {
           </select>
         </div>
         <div className={styles.filterGroup}>
-          <label className={styles.filterLabel}>Status</label>
-          <select className={styles.filterSelect} value={filters.status} onChange={(event) => setFilter('status', event.target.value)}>
+          <label className={styles.filterLabel} htmlFor="ticket-status-filter">Status</label>
+          <select id="ticket-status-filter" className={styles.filterSelect} value={status} onChange={(event) => setFilter('status', event.target.value)}>
             {STATUS_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
           </select>
         </div>
@@ -343,7 +352,7 @@ export default function SupportManagement() {
         <div className={styles.tableWrap}>
           {loading ? (
             <p className={styles.loadingMsg}>Loading reports…</p>
-          ) : reports.length === 0 ? (
+          ) : error ? null : reports.length === 0 ? (
             <p className={styles.emptyMsg}>No reports found.</p>
           ) : (
             <table className={styles.reportTable}>
@@ -396,7 +405,7 @@ export default function SupportManagement() {
             </table>
           )}
         </div>
-        {pagination.pages > 1 && (
+        {!error && pagination.pages > 1 && (
           <div className={styles.pagination}>
             <span>Page {pagination.page} of {pagination.pages}</span>
             <button
@@ -430,7 +439,7 @@ export default function SupportManagement() {
                 <h2>Report Details</h2>
                 <p className={styles.detailRef}>Reference: {currentReport?.reference_id}</p>
               </div>
-              <button className={styles.detailCloseBtn} type="button" aria-label="Close" onClick={closeDetail}>
+              <button className={styles.detailCloseBtn} type="button" aria-label="Close" disabled={updateBusy || replyBusy} onClick={closeDetail}>
                 <X size={20} aria-hidden="true" />
               </button>
             </header>
@@ -520,12 +529,12 @@ export default function SupportManagement() {
                   <form className={styles.manageForm} onSubmit={(event) => { event.preventDefault(); handleUpdate(); }}>
                     <div className={styles.formRow}>
                       <div className={styles.formField}>
-                        <label className={styles.formLabel}>Status</label>
-                        <select
+                        <label className={styles.formLabel} htmlFor="ticket-detail-status">Status</label>
+                        <select id="ticket-detail-status"
                           className={styles.formSelect}
                           value={statusValue}
                           onChange={(event) => setStatusValue(event.target.value)}
-                          disabled={updateBusy}
+                          disabled={updateBusy || replyBusy}
                         >
                           <option value="pending">Pending</option>
                           <option value="in_progress">In Progress</option>
@@ -534,8 +543,8 @@ export default function SupportManagement() {
                         </select>
                       </div>
                       <div className={styles.formField}>
-                        <label className={styles.formLabel}>Priority</label>
-                        <select
+                        <label className={styles.formLabel} htmlFor="ticket-detail-priority">Priority</label>
+                        <select id="ticket-detail-priority"
                           className={styles.formSelect}
                           value={priorityValue}
                           onChange={(event) => setPriorityValue(event.target.value)}
@@ -548,8 +557,8 @@ export default function SupportManagement() {
                         </select>
                       </div>
                       <div className={styles.formField}>
-                        <label className={styles.formLabel}>Assign To (Admin ID)</label>
-                        <input
+                        <label className={styles.formLabel} htmlFor="ticket-detail-assignee">Assign To (Admin ID)</label>
+                        <input id="ticket-detail-assignee"
                           className={styles.formInput}
                           type="number"
                           value={assignedTo}
@@ -566,7 +575,7 @@ export default function SupportManagement() {
                 </section>
 
                 <section className={styles.detailSection}>
-                  <h3>Send Response</h3>
+                  <h3>Responses and notes</h3>
                   {replyError && <p className={styles.errorMsg} role="alert">{replyError}</p>}
                   <form className={styles.replyForm} onSubmit={(event) => { event.preventDefault(); handleReply(); }}>
                     <div className={styles.replyOptions}>
@@ -575,7 +584,7 @@ export default function SupportManagement() {
                           type="checkbox"
                           checked={isInternalReply}
                           onChange={(event) => setIsInternalReply(event.target.checked)}
-                          disabled={replyBusy}
+                          disabled={replyBusy || updateBusy}
                         />
                         Internal note (administrator only)
                       </label>
@@ -588,8 +597,8 @@ export default function SupportManagement() {
                       disabled={replyBusy}
                       rows={3}
                     ></textarea>
-                    <button type="submit" className={styles.replyBtn} disabled={replyBusy || !replyMessage.trim()}>
-                      {replyBusy ? 'Sending…' : isInternalReply ? 'Add Internal Note' : 'Send Response'}
+                    <button type="submit" className={styles.replyBtn} disabled={replyBusy || updateBusy || !replyMessage.trim()}>
+                      {replyBusy ? 'Saving…' : isInternalReply ? 'Add Internal Note' : 'Save response'}
                     </button>
                   </form>
                 </section>
@@ -625,8 +634,8 @@ export default function SupportManagement() {
                           <span className={styles.activityAction}>{log.action.replaceAll('_', ' ')}</span>
                           <span className={styles.activityField}>
                             {log.field && `${log.field}: `}
-                            {log.old_value !== undefined && log.new_value !== undefined
-                              ? `${log.old_value} → ${log.new_value}`
+                            {log.old_value != null
+                              ? `${log.old_value} → ${log.new_value ?? "Unassigned"}`
                               : log.new_value || ''}
                           </span>
                           <span className={styles.activityTime}>{formatDate(log.created_at)}</span>
@@ -640,11 +649,11 @@ export default function SupportManagement() {
                 )}
               </>
             ) : (
-              <p className={styles.emptyMsg}>Report not found.</p>
+              <p className={styles.errorMsg} role="alert">{updateError || 'Could not load report details.'}</p>
             )}
           </div>
         </dialog>
       )}
-    </div>
+    </>
   );
 }

@@ -11,7 +11,6 @@ import {
   Archive,
   Info,
   ShieldCheck,
-  Flag,
   ClipboardList,
   Bell,
   BookOpenCheck,
@@ -74,15 +73,10 @@ const links = [
     icon: BookOpenCheck,
   },
   {
-    to: '/dashboard/admin/account-problems',
-    label: 'Account Problems',
-    icon: Flag,
-    group: 'SYSTEM & SUPPORT',
-  },
-  {
     to: '/dashboard/admin/support-management',
-    label: 'Support Management',
+    label: 'Support Inbox',
     icon: Bell,
+    group: 'SYSTEM & SUPPORT',
   },
   {
     to: '/dashboard/admin/access-logs',

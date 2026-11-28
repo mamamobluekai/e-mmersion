@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  ImagePlus,
   User,
   Mail,
   Phone,
@@ -23,6 +24,7 @@ import {
 } from '../../../api/adminApi';
 
 import { useToast } from '../../../components/admin/toastContext';
+import ProfileCameraDialog from '../../../components/common/ProfileCameraDialog';
 import { useAuth } from '../../../context/AuthContext';
 import { useTheme } from '../../../context/themeContextValue';
 import { getPasswordFormProblem } from '../../../utils/passwordPolicy';
@@ -49,6 +51,7 @@ export default function AdminProfileSettings({ section }) {
   const [saving, setSaving] = useState(false);
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [pictureUploading, setPictureUploading] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [activeSection, setActiveSection] = useState(section || 'profile');
   const [skipSplashScreen, setSkipSplashScreen] = useState(true);
@@ -234,10 +237,8 @@ export default function AdminProfileSettings({ section }) {
     }
   };
 
-  const handlePictureUpload = async (e) => {
-    const file = e.target.files?.[0];
-
-    if (!file) return;
+  const uploadPicture = async (file) => {
+    if (!file || pictureUploading) return;
 
     if (!file.type.startsWith('image/')) {
       showToast('Please upload an image file.', 'error');
@@ -312,18 +313,27 @@ export default function AdminProfileSettings({ section }) {
             <button
               type="button"
               className={styles.cameraButton}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                setCameraOpen(true);
+              }}
               disabled={pictureUploading}
-              title="Change profile picture"
+              aria-label="Take a profile photo"
+              aria-haspopup="dialog"
+              title="Take a profile photo"
             >
-              <Camera size={16} />
+              <Camera size={16} aria-hidden="true" />
             </button>
 
             <input
               ref={fileInputRef}
               type="file"
               accept="image/*"
-              onChange={handlePictureUpload}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                void uploadPicture(file);
+              }}
               className={styles.hiddenInput}
             />
           </div>
@@ -346,12 +356,13 @@ export default function AdminProfileSettings({ section }) {
             onClick={() => fileInputRef.current?.click()}
             disabled={pictureUploading}
           >
-            <Camera size={16} />
+            <ImagePlus size={16} aria-hidden="true" />
 
             {pictureUploading ? 'Uploading...' : 'Change Photo'}
           </button>
         </div>
       </section>
+      {cameraOpen && <ProfileCameraDialog onClose={() => setCameraOpen(false)} onSelect={uploadPicture} />}
 
       <div className={styles.sectionSwitcher}>
         <button

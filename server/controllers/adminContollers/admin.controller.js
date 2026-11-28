@@ -1,17 +1,20 @@
 const pool = require('../../db');
+const { isValidManilaDate, nowInManilaDateOnly } = require('../../utils/manilaDate');
 const path = require('path');
 const cloudinary = require('../../db/cloudinary');
 const streamifier = require('streamifier');
 const PDFDocument = require('pdfkit');
 const XLSX = require('xlsx');
 const { hashPassword } = require('../../utils/hashPassword');
-const { validatePassword, validateConfirmation, NO_PASSWORD_SENTINEL } = require('../../utils/passwordPolicy');
+const { validatePassword, validateConfirmation } = require('../../utils/passwordPolicy');
 const { generateTemporaryPassword } = require('../../utils/generatePassword');
 const { login } = require('../user.controller');
 const adminService = require('../../services/admin.service');
 const periodArchiveService = require('../../services/periodArchive.service');
 const approvalLink = require('../../services/approvalLink.service');
 const studentActivation = require('../../services/studentActivation.service');
+const { positiveId } = require('../../services/partnerDeploymentPolicy');
+const { validateStaffAccount, findStaffEmailConflicts, insertPendingStaff } = require('../../services/staffAccount.service');
 
 // Token issuing, revocation and the approval email all live in one service so
 // every route below behaves the same way. See services/approvalLink.service.js.
@@ -23,19 +26,31 @@ const { ROLE_LABELS } = approvalLink;
 // account is deactivated.
 
 const getAllUsers = async (req, res) => {
+  const { search = '', role = '', status = '', statusGroup = '' } = req.query;
+  const page = Number(req.query.page ?? 1);
+  const limit = Number(req.query.limit ?? 20);
+  if (![search, role, status, statusGroup].every((value) => typeof value === 'string') ||
+      (statusGroup && !Object.hasOwn(adminService.USER_STATUS_GROUPS, statusGroup)) ||
+      !Number.isInteger(page) || page < 1 || page > 2147483647 ||
+      !Number.isInteger(limit) || limit < 1 || limit > 100) {
+    return res.status(400).json({ error: 'Invalid user directory filters or page size.' });
+  }
+
   try {
-    const { search, role, status, page, limit } = req.query;
-    const result = await adminService.getUsers({
-      search: search || '',
-      role: role || '',
-      status: status || '',
-      page: Number(page) || 1,
-      limit: Number(limit) || 20,
-    });
+    const result = await adminService.getUsers({ search: search.trim(), role, status, statusGroup, page, limit });
     res.json(result);
   } catch (err) {
     console.error('Get users error:', err);
     res.status(500).json({ error: 'Server error.' });
+  }
+};
+
+const getUserDirectorySummary = async (req, res) => {
+  try {
+    res.json({ summary: await adminService.getUserDirectorySummary() });
+  } catch (err) {
+    console.error('Get user directory summary error:', err);
+    res.status(500).json({ error: 'Could not load account totals.' });
   }
 };
 
@@ -288,91 +303,45 @@ const createAdmin = async (req, res) => {
 
 // Manually create a teacher or coordinator account (pending by default).
 const createUser = async (req, res) => {
-  const client = await pool.connect();
+  const { role, password, ...input } = req.body || {};
+  if (!['teacher', 'coordinator'].includes(role)) {
+    return res.status(400).json({ error: 'Role must be teacher or coordinator. Register workplace supervisors through Partner Institutions.' });
+  }
+
+  const validation = validateStaffAccount(input, role);
+  if (validation.error) return res.status(400).json({ error: validation.error });
+  if (password && (typeof password !== 'string' || password.length < 8)) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  }
+
   try {
-    const {
-      firstName,
-      lastName,
-      email,
-      password,
-      role,
-      employeeId,
-      department,
-      position,
-      phone,
-    } = req.body;
-
-    if (!firstName || !lastName || !email || !role) {
-      return res.status(400).json({ error: 'First name, last name, email, and role are required.' });
+    const passwordHash = password ? await hashPassword(password) : undefined;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { account } = validation;
+      const knownEmails = await findStaffEmailConflicts(client, [account.email]);
+      const result = knownEmails.has(account.email)
+        ? { error: `Duplicate email: ${account.email}` }
+        : await insertPendingStaff(client, role, account, passwordHash);
+      if (result.error) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: result.error });
+      }
+      await client.query('COMMIT');
+      return res.status(201).json({
+        message: 'Account created. It stays pending until approval, when the user receives an email.',
+        user: result.user,
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
-
-    if (!['teacher', 'coordinator'].includes(role)) {
-      return res.status(400).json({ error: 'Role must be teacher or coordinator. Register workplace supervisors through Partner Institutions.' });
-    }
-
-    // Same flow as the Excel upload: no password here. The account starts with
-    // the sentinel so approving it emails a one-time set-password link.
-    if (password && password.length < 8) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-    }
-
-    const trimmedEmail = String(email).trim();
-    const existingUser = await client.query('SELECT id FROM users WHERE email = $1', [trimmedEmail]);
-    if (existingUser.rows.length > 0) {
-      return res.status(409).json({ error: 'Email already registered.' });
-    }
-
-    await client.query('BEGIN');
-
-    // The manual form no longer collects a password (matching the Excel upload),
-    // so the sentinel is stored and the approval email carries the set-password
-    // link. A password is still honoured if an older caller sends one.
-    const passwordValue = password ? await hashPassword(password) : NO_PASSWORD_SENTINEL;
-
-    const userResult = await client.query(
-      `INSERT INTO users (email, password, role, phone, status)
-       VALUES ($1, $2, $3, $4, 'pending')
-       RETURNING id, email, role, status, phone, created_at`,
-      [trimmedEmail, passwordValue, role, phone ? String(phone).trim() : null]
-    );
-
-    const user = userResult.rows[0];
-
-    const roleFields = {
-      teacher: `INSERT INTO teachers (user_id, first_name, last_name, employee_id, department, designation)
-                VALUES ($1, $2, $3, $4, $5, $6)`,
-      coordinator: `INSERT INTO coordinators (user_id, first_name, last_name, employee_id, department, designation)
-                    VALUES ($1, $2, $3, $4, $5, $6)`,
-    }[role];
-
-    const roleParams = [
-      user.id,
-      String(firstName).trim(),
-      String(lastName).trim(),
-      employeeId ? String(employeeId).trim() : null,
-      department ? String(department).trim() : null,
-      position ? String(position).trim() : null,
-    ];
-
-    await client.query(roleFields, roleParams);
-
-    await client.query('COMMIT');
-
-    res.status(201).json({
-      message: `${role.charAt(0).toUpperCase() + role.slice(1)} account created. It stays pending until approved; approving it emails a set-password link.`,
-      user: {
-        ...user,
-        first_name: String(firstName).trim(),
-        last_name: String(lastName).trim(),
-        role,
-      },
-    });
-  } catch (err) {
-    await client.query('ROLLBACK');
-    console.error('Create user error:', err);
-    res.status(500).json({ error: 'Server error.' });
-  } finally {
-    client.release();
+  } catch (error) {
+    console.error('Create user error:', error);
+    return res.status(500).json({ error: 'Could not create the account.' });
   }
 };
 
@@ -634,6 +603,7 @@ const updateUserStatus = async (req, res) => {
             : `Student must complete activation. The temporary password was rotated, but the email failed. ${activation.emailError || 'Resend credentials after checking mail settings.'}`,
           emailSent: activation.emailSent,
           emailError: activation.emailError,
+          user: { id: currentUser.id, status: 'pending_activation' },
         });
       }
     }
@@ -692,7 +662,11 @@ const resendApprovalLink = async (req, res) => {
       return res.status(404).json({ error: 'User not found.' });
     }
 
-    if (recipient.role === 'student' && recipient.status === 'pending_activation') {
+    const awaitingStudentActivation = recipient.role === 'student' && recipient.status === 'pending_activation';
+    if (req.body?.temporaryCredentials === true && !awaitingStudentActivation) {
+      return res.status(409).json({ error: 'Student account is no longer awaiting activation.' });
+    }
+    if (awaitingStudentActivation) {
       const activation = await studentActivation.resendTemporaryPassword(recipient);
       if (!activation.eligible) {
         return res.status(409).json({ error: 'Student account is no longer awaiting activation.' });
@@ -1004,37 +978,26 @@ const updateSettings = async (req, res) => {
 };
 
 const setMaintenanceMode = async (req, res) => {
-  const { enabled } = req.body || {};
+  const { enabled, message, estimatedEnd } = req.body || {};
   if (typeof enabled !== 'boolean') {
     return res.status(400).json({ error: 'enabled must be a boolean.' });
   }
+  const end = enabled && typeof estimatedEnd === 'string' && estimatedEnd ? Date.parse(estimatedEnd) : null;
+  if (enabled && estimatedEnd && (end === null || !Number.isFinite(end) || end <= Date.now())) {
+    return res.status(400).json({ error: 'Choose a valid future maintenance end time.' });
+  }
+
   try {
     await adminService.ensureAdminTables();
-    const message = typeof req.body.message === 'string' ? req.body.message.trim() : null;
-    const estimatedEnd = req.body.estimatedEnd || null;
-
-    await adminService.updateSettings(
-      {
-        maintenance_mode: enabled,
-        maintenance_message: message,
-        maintenance_estimated_end: estimatedEnd,
-      },
-      req.user.id
-    );
-    // Stamp the start time on enable and clear it on disable so the client can
-    // show how long maintenance has been running.
-    if (enabled) {
-      await adminService.updateSettings({ maintenance_started_at: new Date() }, req.user.id);
-    } else {
-      await adminService.updateSettings({ maintenance_started_at: null }, req.user.id);
-    }
+    await adminService.updateSettings({
+      maintenance_mode: enabled,
+      maintenance_message: enabled && typeof message === 'string' ? message.trim() || null : null,
+      maintenance_estimated_end: end === null ? null : new Date(end).toISOString(),
+      maintenance_started_at: enabled ? new Date().toISOString() : null,
+    }, req.user.id);
 
     const status = await adminService.getMaintenanceStatus();
-    await writeAuditLog(
-      req,
-      'maintenance_mode',
-      enabled ? 'Maintenance mode enabled' : 'Maintenance mode disabled'
-    );
+    await writeAuditLog(req, 'maintenance_mode', enabled ? 'Maintenance mode enabled' : 'Maintenance mode disabled');
     res.json({ maintenance: status });
   } catch (err) {
     console.error('Set maintenance mode error:', err);
@@ -1061,40 +1024,53 @@ const uploadLogo = async (req, res) => {
   }
 };
 
+function validAccessLogDates(dateFrom, dateTo) {
+  return (dateFrom === undefined || dateFrom === '' || isValidManilaDate(dateFrom)) &&
+    (dateTo === undefined || dateTo === '' || isValidManilaDate(dateTo)) &&
+    (!dateFrom || !dateTo || dateFrom <= dateTo);
+}
+
 const getLogs = async (req, res) => {
   try {
-    const { page, limit, action, role, status, module, search, dateFrom, dateTo, format } = req.query;
+    const { page, limit, action, role, status, module, search, dateFrom, dateTo, format, includeActions } = req.query;
+    const pageNumber = Number(page ?? 1);
+    const limitNumber = Number(limit ?? 10);
+    if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > 2147483647 ||
+        !Number.isInteger(limitNumber) || limitNumber < 1 || limitNumber > 5000 ||
+        ![action, role, status, module, search, format].every((value) => value === undefined || typeof value === 'string') ||
+        !validAccessLogDates(dateFrom, dateTo)) {
+      return res.status(400).json({ error: 'Invalid access log filters, date range, or page.' });
+    }
     const filters = {
-      page: Number(page) || 1,
-      limit: Number(limit) || 10,
-      action: action || '',
-      role: role || '',
-      status: status || '',
-      module: module || '',
-      search: search || '',
-      dateFrom: dateFrom || '',
-      dateTo: dateTo || '',
+      page: pageNumber, limit: limitNumber, action, role, status, module,
+      search: search?.trim(), dateFrom, dateTo, includeActions: includeActions === '1',
     };
 
     if (format === 'csv' || format === 'xlsx' || format === 'pdf') {
-      const rows = await adminService.getLogsForExport(filters);
-      const filename = `access_logs_${new Date().toISOString().slice(0, 10)}`;
+      res.append('Access-Control-Expose-Headers', 'Content-Disposition, X-Access-Logs-Truncated');
+      const { rows, truncated } = await adminService.getLogsForExport(filters);
+      if (truncated) {
+        res.setHeader('X-Access-Logs-Truncated', '1');
+      }
+      const filename = `access_logs_${dateFrom && dateFrom === dateTo ? dateFrom : nowInManilaDateOnly()}`;
       if (format === 'csv') return sendCsv(res, filename, rows);
       if (format === 'xlsx') return sendExcel(res, filename, rows);
-      if (format === 'pdf') return sendPdf(res, filename, rows, 'Access Logs Report');
+      return sendPdf(res, filename, rows, 'Access Logs Report');
     }
 
-    const result = await adminService.getLogs(filters);
-    res.json(result);
+    return res.json(await adminService.getLogs(filters));
   } catch (err) {
     console.error('Get logs error:', err);
-    res.status(500).json({ error: 'Server error.' });
+    return res.status(500).json({ error: 'Could not load access logs.' });
   }
 };
 
 const deleteLog = async (req, res) => {
   try {
-    const { id } = req.params;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1 || id > 2147483647) {
+      return res.status(400).json({ error: 'Invalid access log ID.' });
+    }
     const result = await adminService.deleteLog(id);
 
     if (result.deleted === 0) {
@@ -1112,9 +1088,12 @@ const deleteLogs = async (req, res) => {
   try {
     const { ids, dateFrom, dateTo } = req.body || {};
 
-    const parsedIds = Array.isArray(ids)
-      ? ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)
-      : [];
+    const parsedIds = Array.isArray(ids) ? ids.map(Number) : [];
+    if ((ids !== undefined && (!Array.isArray(ids) || parsedIds.some(
+      (id) => !Number.isInteger(id) || id < 1 || id > 2147483647,
+    ))) || !validAccessLogDates(dateFrom, dateTo)) {
+      return res.status(400).json({ error: 'Invalid log IDs or date range.' });
+    }
 
     if (parsedIds.length === 0 && !dateFrom && !dateTo) {
       return res
@@ -1140,7 +1119,7 @@ const deleteLogs = async (req, res) => {
 
 const deleteAllLogs = async (req, res) => {
   try {
-    const result = await adminService.deleteLogs({});
+    const result = await adminService.clearAccessLogs();
 
     res.json({
       message: `All access logs cleared (${result.deleted} removed).`,
@@ -1235,7 +1214,6 @@ const getReport = async (req, res) => {
 
 const getImmersionPeriods = async (req, res) => {
   try {
-    await adminService.refreshImmersionPeriodStatuses();
     const periods = await adminService.getImmersionPeriods();
     res.json({ periods });
   } catch (err) {
@@ -1250,6 +1228,7 @@ const createImmersionPeriod = async (req, res) => {
     await writeAuditLog(req, 'immersion_period_create', `Created immersion period: ${period.period_name}`);
     res.status(201).json({ period });
   } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
     console.error('Create immersion period error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
@@ -1257,10 +1236,11 @@ const createImmersionPeriod = async (req, res) => {
 
 const updateImmersionPeriod = async (req, res) => {
   try {
-    const period = await adminService.updateImmersionPeriod(Number(req.params.id), req.body);
+    const period = await adminService.updateImmersionPeriod(positiveId(req.params.id), req.body);
     await writeAuditLog(req, 'immersion_period_update', `Updated immersion period: ${period.period_name}`);
     res.json({ period });
   } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
     console.error('Update immersion period error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
@@ -1268,10 +1248,11 @@ const updateImmersionPeriod = async (req, res) => {
 
 const deleteImmersionPeriod = async (req, res) => {
   try {
-    await adminService.deleteImmersionPeriod(Number(req.params.id));
+    await adminService.deleteImmersionPeriod(positiveId(req.params.id));
     await writeAuditLog(req, 'immersion_period_delete', `Deleted immersion period ID: ${req.params.id}`);
     res.json({ message: 'Immersion period deleted.' });
   } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
     console.error('Delete immersion period error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
@@ -1289,12 +1270,12 @@ const getImmersionAccess = async (req, res) => {
 
 const previewPeriodArchive = async (req, res) => {
   try {
-    const periodId = Number(req.params.periodId);
-    if (!periodId) return res.status(400).json({ error: 'Invalid period id.' });
+    const periodId = positiveId(req.params.periodId);
     const preview = await periodArchiveService.previewPeriodArchive(periodId);
     if (!preview) return res.status(404).json({ error: 'Immersion period not found.' });
     res.json({ preview });
   } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
     console.error('Preview archive error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
@@ -1302,8 +1283,7 @@ const previewPeriodArchive = async (req, res) => {
 
 const archivePeriod = async (req, res) => {
   try {
-    const periodId = Number(req.params.periodId);
-    if (!periodId) return res.status(400).json({ error: 'Invalid period id.' });
+    const periodId = positiveId(req.params.periodId);
     const result = await periodArchiveService.archivePeriod(periodId, req.user?.id);
     await writeAuditLog(req, 'immersion_period_archive', `Archived immersion period: ${result.period.period_name}`);
     res.json({ message: 'Period archived successfully.', archiveId: result.archiveId });
@@ -1312,9 +1292,7 @@ const archivePeriod = async (req, res) => {
     if (err.message === 'Immersion period not found.') {
       return res.status(404).json({ error: err.message });
     }
-    if (err.status === 409 || err.message === 'This period has already been archived.') {
-      return res.status(409).json({ error: err.message });
-    }
+    if (err.status) return res.status(err.status).json({ error: err.message });
     res.status(500).json({ error: 'Server error.' });
   }
 };
@@ -1344,6 +1322,7 @@ const getArchivePeriod = async (req, res) => {
 
 module.exports = {
   getAllUsers,
+  getUserDirectorySummary,
   getCoordinators,
   getUsersByStatus,
   createAdmin,

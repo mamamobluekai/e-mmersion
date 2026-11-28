@@ -3,6 +3,7 @@ const multer = require('multer');
 const {
   getPosts,
   getPostById,
+  canViewPost,
   createPost,
   updatePost,
   deletePost,
@@ -26,14 +27,16 @@ const uploadMemory = multer({ storage: multer.memoryStorage(), limits: { fileSiz
 const router = express.Router();
 const allowedAudiences = new Set(['all', 'student', 'teacher', 'supervisor', 'coordinator']);
 
-function validateAnnouncement(body) {
+function validateAnnouncement(body = {}, defaultAudience = 'all') {
   const postType = body.postType || 'announcement';
-  const audience = body.audience || 'all';
+  const audience = body.audience ?? defaultAudience;
   const content = typeof body.content === 'string' ? body.content.trim() : '';
+  const title = typeof body.title === 'string' ? body.title.trim() : undefined;
   if (postType !== 'announcement') return { error: 'Only announcement posts are supported here.' };
   if (!content) return { error: 'Announcement content is required.' };
-  if (!allowedAudiences.has(audience)) return { error: 'Select a valid announcement audience.' };
-  return { postType, audience, content };
+  if (title?.length > 255) return { error: 'The title must be 255 characters or fewer.' };
+  if (audience !== null && !allowedAudiences.has(audience)) return { error: 'Select a valid announcement audience.' };
+  return { postType, audience, content, title };
 }
 
 router.use(authenticate);
@@ -83,7 +86,7 @@ router.put('/posts/:id', authorize('teacher', 'supervisor', 'coordinator'), uplo
       const upload = await uploadImageToCloudinary(req.file.buffer, req.file.originalname);
       imageUrl = upload.secure_url;
     }
-    const validation = validateAnnouncement(req.body);
+    const validation = validateAnnouncement(req.body, null);
     if (validation.error) return res.status(400).json({ error: validation.error });
     const postData = {
       ...req.body,
@@ -128,7 +131,7 @@ router.post('/posts/:id/pin', authorize('teacher', 'supervisor', 'coordinator'),
   }
 });
 
-router.post('/posts/:id/like', async (req, res) => {
+router.post('/posts/:id/like', canViewPost, async (req, res) => {
   try {
     const result = await toggleLike(req.params.id, req.user.id);
     res.json(result);
@@ -138,7 +141,7 @@ router.post('/posts/:id/like', async (req, res) => {
   }
 });
 
-router.get('/posts/:id/comments', async (req, res) => {
+router.get('/posts/:id/comments', canViewPost, async (req, res) => {
   try {
     const comments = await getComments(req.params.id);
     res.json({ comments });
@@ -148,13 +151,18 @@ router.get('/posts/:id/comments', async (req, res) => {
   }
 });
 
-router.post('/posts/:id/comments', async (req, res) => {
+router.post('/posts/:id/comments', canViewPost, async (req, res) => {
   try {
-    const { content, parentCommentId } = req.body;
-    if (!content || !content.trim()) {
+    const { content, parentCommentId } = req.body || {};
+    if (typeof content !== 'string' || !content.trim()) {
       return res.status(400).json({ error: 'Comment content is required.' });
     }
-    const comment = await createComment(req.params.id, req.user.id, content.trim(), parentCommentId || null);
+    const parent = parentCommentId == null ? null : Number(parentCommentId);
+    if (parent !== null && (!Number.isInteger(parent) || parent <= 0 || parent > 2147483647)) {
+      return res.status(400).json({ error: 'Invalid reply.' });
+    }
+    const comment = await createComment(req.params.id, req.user.id, content.trim(), parent);
+    if (!comment) return res.status(404).json({ error: 'The comment being replied to was not found.' });
     res.status(201).json({ comment });
   } catch (err) {
     console.error('Create comment error:', err);
@@ -162,13 +170,13 @@ router.post('/posts/:id/comments', async (req, res) => {
   }
 });
 
-router.put('/posts/:id/comments/:commentId', async (req, res) => {
+router.put('/posts/:id/comments/:commentId', canViewPost, async (req, res) => {
   try {
-    const { content } = req.body;
-    if (!content || !content.trim()) {
+    const { content } = req.body || {};
+    if (typeof content !== 'string' || !content.trim()) {
       return res.status(400).json({ error: 'Comment content is required.' });
     }
-    const comment = await updateComment(req.params.commentId, req.user.id, content.trim());
+    const comment = await updateComment(req.params.commentId, req.user.id, content.trim(), req.params.id);
     if (!comment) return res.status(404).json({ error: 'Comment not found or not authorized.' });
     res.json({ comment });
   } catch (err) {
@@ -177,9 +185,9 @@ router.put('/posts/:id/comments/:commentId', async (req, res) => {
   }
 });
 
-router.delete('/posts/:id/comments/:commentId', async (req, res) => {
+router.delete('/posts/:id/comments/:commentId', canViewPost, async (req, res) => {
   try {
-    const comment = await deleteComment(req.params.commentId, req.user.id);
+    const comment = await deleteComment(req.params.commentId, req.user.id, req.params.id);
     if (!comment) return res.status(404).json({ error: 'Comment not found or not authorized.' });
     res.json({ message: 'Comment deleted.' });
   } catch (err) {
@@ -188,7 +196,7 @@ router.delete('/posts/:id/comments/:commentId', async (req, res) => {
   }
 });
 
-router.post('/posts/:id/survey/options', authorize('teacher', 'supervisor', 'coordinator'), async (req, res) => {
+router.post('/posts/:id/survey/options', authorize('teacher', 'supervisor', 'coordinator'), canViewPost, async (req, res) => {
   try {
     const { optionText, optionOrder } = req.body;
     const option = await createSurveyOption(req.params.id, optionText, optionOrder || 0);
@@ -199,7 +207,7 @@ router.post('/posts/:id/survey/options', authorize('teacher', 'supervisor', 'coo
   }
 });
 
-router.get('/posts/:id/survey/options', async (req, res) => {
+router.get('/posts/:id/survey/options', canViewPost, async (req, res) => {
   try {
     const options = await getSurveyOptions(req.params.id);
     res.json({ options });
@@ -209,7 +217,7 @@ router.get('/posts/:id/survey/options', async (req, res) => {
   }
 });
 
-router.post('/posts/:id/survey/respond', async (req, res) => {
+router.post('/posts/:id/survey/respond', canViewPost, async (req, res) => {
   try {
     const { optionId } = req.body;
     if (!optionId) {
@@ -223,7 +231,7 @@ router.post('/posts/:id/survey/respond', async (req, res) => {
   }
 });
 
-router.get('/posts/:id/survey/results', authorize('teacher', 'supervisor', 'coordinator'), async (req, res) => {
+router.get('/posts/:id/survey/results', authorize('teacher', 'supervisor', 'coordinator'), canViewPost, async (req, res) => {
   try {
     const results = await getSurveyResults(req.params.id);
     res.json({ results });

@@ -57,6 +57,7 @@ const EMPTY_STATE = {
   file: null,
   loading: false,
   message: '',
+  requestError: '',
   success: 0,
   failed: 0,
   errors: [],
@@ -155,7 +156,13 @@ function UploadCard({ config, state, onSelectFile, onClear, onUpload }) {
           type="file"
           accept=".xlsx,.xls"
           className={styles.hiddenInput}
-          onChange={(e) => onSelectFile(e.target.files?.[0] || null)}
+          disabled={state.loading}
+          onChange={(event) => {
+            const input = event.currentTarget;
+            const file = input.files?.[0];
+            input.value = '';
+            if (file) onSelectFile(file);
+          }}
         />
 
         <div className={styles.cardFooter}>
@@ -185,6 +192,15 @@ function UploadCard({ config, state, onSelectFile, onClear, onUpload }) {
             </span>
           )}
         </div>
+
+        {state.requestError && (
+          <div className={styles.errorList} role="alert">
+            <div className={styles.errorListHeader}>
+              <AlertCircle size={15} />
+              {state.requestError}
+            </div>
+          </div>
+        )}
 
         {state.errors.length > 0 && (
           <div className={styles.errorList}>
@@ -227,70 +243,45 @@ export default function UploadBulk() {
     ),
   );
 
-  const configFor = (key) =>
-    UPLOAD_TYPES.find((config) => config.key === key);
-
   const handleSelectFile = (key, file) => {
-    setStates((prev) => ({
-      ...prev,
-      [key]: { ...prev[key], file, message: '', errors: [], success: 0, failed: 0 },
-    }));
+    setStates((prev) => ({ ...prev, [key]: { ...EMPTY_STATE, file } }));
   };
 
-  const handleClearFile = (key) => {
-    setStates((prev) => ({
-      ...prev,
-      [key]: { ...EMPTY_STATE },
-    }));
-  };
-
-  const handleUpload = async (key) => {
-    const config = configFor(key);
-    const file = states[key].file;
-
-    if (!file) return;
+  const handleUpload = async ({ key, upload }) => {
+    const { file, loading } = states[key];
+    if (!file || loading) return;
 
     setStates((prev) => ({
       ...prev,
-      [key]: { ...prev[key], loading: true, message: '', errors: [] },
+      [key]: { ...EMPTY_STATE, file, loading: true },
     }));
 
     try {
-      const data = await config.upload(file);
-      const results = data?.results || {};
-
+      const { message = 'Upload complete.', results } = await upload(file);
+      const { success, failed, errors } = results;
       setStates((prev) => ({
         ...prev,
-        [key]: {
-          ...prev[key],
-          loading: false,
-          file: null,
-          message: data.message || 'Upload complete.',
-          success: Number(results.success) || 0,
-          failed: Number(results.failed) || 0,
-          errors: results.errors || [],
-        },
+        [key]: { ...EMPTY_STATE, message, success, failed, errors },
       }));
 
-      showToast(data.message || 'Upload complete.', 'success');
+      const type = success === 0 ? 'error' : failed > 0 ? 'warning' : 'success';
+      showToast(message, type);
     } catch (err) {
+      const requestError = err.message || 'Could not upload the workbook.';
       setStates((prev) => ({
         ...prev,
-        [key]: {
-          ...prev[key],
-          loading: false,
-          message: '',
-          errors: [{ row: '-', error: err.message }],
-          failed: 1,
-        },
+        [key]: { ...EMPTY_STATE, file, requestError },
       }));
-
-      showToast(err.message, 'error');
+      showToast(requestError, 'error');
     }
   };
 
-  const handleRemoveResult = (key) => {
-    setStates((prev) => ({ ...prev, [key]: { ...EMPTY_STATE } }));
+  const handleClearResults = () => {
+    setStates((prev) => Object.fromEntries(
+      Object.entries(prev).map(([key, state]) => [
+        key, state.loading ? state : { ...EMPTY_STATE, file: state.file },
+      ]),
+    ));
   };
 
   return (
@@ -325,9 +316,9 @@ export default function UploadBulk() {
           <h3>Before you upload</h3>
 
           <ul>
-            <li>Use the provided template so every column is recognized.</li>
+            <li>Use the provided template and replace its sample row with your own data.</li>
             <li>Only the first sheet of the workbook is read.</li>
-            <li>Emails and employee IDs must be unique across the system.</li>
+            <li>Emails must be unique across the system. IDs must be unique within their role.</li>
             <li>Duplicate or invalid rows are skipped and reported below the card.</li>
           </ul>
         </div>
@@ -340,17 +331,17 @@ export default function UploadBulk() {
             config={config}
             state={states[config.key]}
             onSelectFile={(file) => handleSelectFile(config.key, file)}
-            onClear={() => handleClearFile(config.key)}
-            onUpload={() => handleUpload(config.key)}
+            onClear={() => handleSelectFile(config.key, null)}
+            onUpload={() => handleUpload(config)}
           />
         ))}
       </div>
 
-      {UPLOAD_TYPES.some((config) => states[config.key].message) && (
+      {UPLOAD_TYPES.some((config) => states[config.key].message || states[config.key].requestError) && (
         <button
           type="button"
           className={styles.clearResultsBtn}
-          onClick={() => UPLOAD_TYPES.forEach((c) => handleRemoveResult(c.key))}
+          onClick={handleClearResults}
         >
           <Trash2 size={16} />
           Clear upload results

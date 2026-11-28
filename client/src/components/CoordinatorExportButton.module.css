@@ -1,0 +1,69 @@
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.export {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--about-maroon, #8b1e2d);
+  border-radius: 8px;
+  background: var(--about-maroon, #8b1e2d);
+  color: #fff;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) { filter: brightness(1.12); }
+.button:disabled { opacity: 0.6; cursor: default; }
+.error { max-width: 22rem; color: var(--about-maroon, #8b1e2d); font-size: 0.78rem; }
+
+.confirmDialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.confirmDialog::backdrop { background: transparent; }
+
+.format {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 20px;
+  color: var(--wim-text-body, #172033);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.format select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--wim-border, #eadde0);
+  border-radius: 8px;
+  background: var(--wim-bg-surface, #fff);
+  color: inherit;
+  font: inherit;
+}

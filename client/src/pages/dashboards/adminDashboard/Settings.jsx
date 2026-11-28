@@ -25,33 +25,25 @@ import { useMaintenance } from '../../../context/maintenanceContextValue';
 import { useTheme } from '../../../context/themeContextValue';
 import styles from './Settings.module.css';
 
-const ACADEMIC_YEAR_OPTIONS = ['2025-2026', '2026-2027', '2027-2028'];
 const SEMESTER_OPTIONS = ['1st Semester', '2nd Semester', 'Summer'];
+const MANILA = 'Asia/Manila';
+const dateOnlyFormatter = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC',
+});
+const maintenanceFormatter = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: MANILA, dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23',
+});
+const currentManilaYear = () => Number(new Intl.DateTimeFormat('en', { timeZone: MANILA, year: 'numeric' }).format(new Date()));
+const academicYear = (year) => `${year}-${year + 1}`;
 
-function formatDate(dateStr) {
-  if (!dateStr) return '';
-  const d = new Date(dateStr);
-  return d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+function formatDate(date) {
+  return date ? dateOnlyFormatter.format(new Date(date + 'T00:00:00Z')) : '';
 }
 
-function computeStatus(startDate, endDate) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const start = startDate ? new Date(startDate) : null;
-  const end = endDate ? new Date(endDate) : null;
-  if (!start || !end) return 'inactive';
-  if (today < start) return 'upcoming';
-  if (today > end) return 'completed';
-  return 'ongoing';
-}
-
-// Converts a stored timestamp into the format a datetime-local input expects.
-function toLocalInput(value) {
+function toManilaInput(value) {
   if (!value) return '';
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return Number.isNaN(date.getTime()) ? '' : maintenanceFormatter.format(date).replace(' ', 'T');
 }
 
 export default function SettingsPage() {
@@ -68,7 +60,7 @@ export default function SettingsPage() {
   const [periods, setPeriods] = useState([]);
   const [periodForm, setPeriodForm] = useState({
     period_name: '',
-    academic_year: '2026-2027',
+    academic_year: academicYear(currentManilaYear()),
     semester: '1st Semester',
     start_date: '',
     end_date: '',
@@ -78,6 +70,7 @@ export default function SettingsPage() {
   });
   const [periodEditing, setPeriodEditing] = useState(null);
   const [periodModal, setPeriodModal] = useState(false);
+  const [periodSaving, setPeriodSaving] = useState(false);
   const [deletePeriodModal, setDeletePeriodModal] = useState({ open: false, id: null, name: '' });
   const [archiveModal, setArchiveModal] = useState({ open: false, period: null, preview: null, loading: false, error: '' });
   const [archiving, setArchiving] = useState(false);
@@ -91,7 +84,6 @@ export default function SettingsPage() {
         semester: s.semester || '',
         immersion_start_date: s.immersion_start_date || '',
         immersion_end_date: s.immersion_end_date || '',
-        required_hours: s.required_hours || 80,
         working_days: s.working_days || 'Mon,Tue,Wed,Thu,Fri',
       });
     } catch (err) {
@@ -127,11 +119,11 @@ export default function SettingsPage() {
       setPeriodEditing(period.id);
       setPeriodForm({
         period_name: period.period_name || '',
-        academic_year: period.academic_year || '2026-2027',
+        academic_year: period.academic_year || academicYear(currentManilaYear()),
         semester: period.semester || '1st Semester',
         start_date: period.start_date || '',
         end_date: period.end_date || '',
-        required_hours: period.required_hours || 80,
+        required_hours: 80,
         working_days: period.working_days || 'Mon,Tue,Wed,Thu,Fri',
         is_active: period.is_active ?? true,
       });
@@ -139,11 +131,11 @@ export default function SettingsPage() {
       setPeriodEditing(null);
       setPeriodForm({
         period_name: '',
-        academic_year: form.academic_year || '2026-2027',
+        academic_year: form.academic_year || academicYear(currentManilaYear()),
         semester: form.semester || '1st Semester',
         start_date: form.immersion_start_date || '',
         end_date: form.immersion_end_date || '',
-        required_hours: form.required_hours || 80,
+        required_hours: 80,
         working_days: form.working_days || 'Mon,Tue,Wed,Thu,Fri',
         is_active: true,
       });
@@ -153,6 +145,12 @@ export default function SettingsPage() {
 
   const handlePeriodSubmit = async (e) => {
     e.preventDefault();
+    if (periodSaving) return;
+    if (periodForm.end_date < periodForm.start_date) {
+      showToast('The end date must be on or after the start date.', 'error');
+      return;
+    }
+    setPeriodSaving(true);
     try {
       if (periodEditing) {
         await updateImmersionPeriod(periodEditing, periodForm);
@@ -162,9 +160,11 @@ export default function SettingsPage() {
         showToast('Immersion period created.', 'success');
       }
       setPeriodModal(false);
-      loadPeriods();
+      await loadPeriods();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setPeriodSaving(false);
     }
   };
 
@@ -183,9 +183,9 @@ export default function SettingsPage() {
     setArchiveModal({ open: true, period, preview: null, loading: true, error: '' });
     try {
       const data = await previewPeriodArchive(period.id);
-      setArchiveModal((m) => ({ ...m, preview: data.preview, loading: false }));
+      setArchiveModal((m) => m.period === period ? { ...m, preview: data.preview, loading: false } : m);
     } catch (err) {
-      setArchiveModal((m) => ({ ...m, loading: false, error: err.message }));
+      setArchiveModal((m) => m.period === period ? { ...m, loading: false, error: err.message } : m);
     }
   };
 
@@ -195,7 +195,7 @@ export default function SettingsPage() {
   };
 
   const handleArchivePeriod = async () => {
-    if (!archiveModal.period) return;
+    if (archiving || !archiveModal.period || !archiveModal.preview || archiveModal.preview.blocker) return;
     setArchiving(true);
     try {
       await archiveImmersionPeriod(archiveModal.period.id);
@@ -221,7 +221,7 @@ export default function SettingsPage() {
     setMaintenanceForm({
       message: maintenance.message || '',
       // datetime-local needs "YYYY-MM-DDTHH:mm", not an ISO string with a Z.
-      estimatedEnd: toLocalInput(maintenance.estimatedEnd),
+      estimatedEnd: toManilaInput(maintenance.estimatedEnd),
     });
     setMaintenanceModal(true);
   };
@@ -233,7 +233,7 @@ export default function SettingsPage() {
       const next = await setMaintenanceMode({
         enabled: enabling,
         message: maintenanceForm.message.trim() || null,
-        estimatedEnd: maintenanceForm.estimatedEnd ? new Date(maintenanceForm.estimatedEnd).toISOString() : null,
+        estimatedEnd: maintenanceForm.estimatedEnd ? new Date(maintenanceForm.estimatedEnd + '+08:00').toISOString() : null,
       });
       // Push into the app-wide context so other tabs/views react immediately.
       reportMaintenance(next);
@@ -245,6 +245,12 @@ export default function SettingsPage() {
       setMaintenanceSaving(false);
     }
   };
+
+  const year = currentManilaYear();
+  const academicYears = [...new Set([
+    academicYear(year - 2), academicYear(year - 1), academicYear(year), academicYear(year + 1), academicYear(year + 2),
+    ...periods.map((period) => period.academic_year), periodForm.academic_year,
+  ])].filter(Boolean).sort();
 
   if (loading) {
     return (
@@ -296,13 +302,15 @@ export default function SettingsPage() {
           </div>
           {periods.length > 0 ? (
             periods.map((period) => {
-              const pStatus = computeStatus(period.start_date, period.end_date);
+              const pStatus = period.status;
+              const hasLinkedRecords = period.batch_count > 0 || period.account_count > 0 || period.deployment_count > 0;
               const pStatusInfo = statusConfig[pStatus];
               return (
                 <div key={period.id} className={styles.periodRow}>
                   <div className={styles.periodName}>
                     <strong>{period.period_name}</strong>
                     <span className={styles.periodMeta}>{period.academic_year} - {period.semester}</span>
+                    <span className={styles.periodMeta}>{period.deployment_blocker || 'Available for deployment scheduling'}</span>
                   </div>
                   <span>{formatDate(period.start_date)}</span>
                   <span>{formatDate(period.end_date)}</span>
@@ -333,6 +341,8 @@ export default function SettingsPage() {
                     <button
                       type="button"
                       className={styles.periodDeleteBtn}
+                      disabled={hasLinkedRecords}
+                      title={hasLinkedRecords ? 'Linked records must be archived after the period ends.' : undefined}
                       onClick={() => setDeletePeriodModal({ open: true, id: period.id, name: period.period_name })}
                     >
                       Delete
@@ -383,6 +393,9 @@ export default function SettingsPage() {
           <div className={styles.maintNotice}>
             <strong>Maintenance mode is active.</strong>
             {maintenance.message}
+            {toManilaInput(maintenance.estimatedEnd) && (
+              <div>Expected back by {maintenanceFormatter.format(new Date(maintenance.estimatedEnd))} Philippine time.</div>
+            )}
           </div>
         ) : (
           <p className={styles.maintIdle}>The system is available to all users.</p>
@@ -526,7 +539,7 @@ export default function SettingsPage() {
                   </div>
 
                   <div className={styles.fieldFull}>
-                    <label htmlFor="maintenance_estimated_end">Expected back by (optional)</label>
+                    <label htmlFor="maintenance_estimated_end">Expected back by, Philippine time (optional)</label>
                     <input
                       id="maintenance_estimated_end"
                       type="datetime-local"
@@ -569,7 +582,7 @@ export default function SettingsPage() {
           <div className={styles.modal}>
             <div className={styles.modalHeader}>
               <h3>{periodEditing ? 'Edit Immersion Period' : 'Add Immersion Period'}</h3>
-              <button type="button" className={styles.modalClose} onClick={() => setPeriodModal(false)} aria-label="Close">
+              <button type="button" className={styles.modalClose} onClick={() => setPeriodModal(false)} disabled={periodSaving} aria-label="Close">
                 <X size={16} strokeWidth={2} />
               </button>
             </div>
@@ -589,7 +602,7 @@ export default function SettingsPage() {
                 <div className={styles.field}>
                   <label htmlFor="period_academic_year">Academic Year</label>
                   <select id="period_academic_year" name="academic_year" value={periodForm.academic_year} onChange={handlePeriodChange}>
-                    {ACADEMIC_YEAR_OPTIONS.map((y) => <option key={y} value={y}>{y}</option>)}
+                    {academicYears.map((y) => <option key={y} value={y}>{y}</option>)}
                   </select>
                 </div>
                 <div className={styles.field}>
@@ -615,6 +628,7 @@ export default function SettingsPage() {
                     id="period_end_date"
                     name="end_date"
                     type="date"
+                    min={periodForm.start_date || undefined}
                     value={periodForm.end_date}
                     onChange={handlePeriodChange}
                     required
@@ -626,9 +640,8 @@ export default function SettingsPage() {
                     id="period_required_hours"
                     name="required_hours"
                     type="number"
-                    min="1"
                     value={periodForm.required_hours}
-                    onChange={handlePeriodChange}
+                    readOnly
                   />
                 </div>
                 <div className={styles.field}>
@@ -649,11 +662,11 @@ export default function SettingsPage() {
                   checked={periodForm.is_active}
                   onChange={handlePeriodChange}
                 />
-                <span className={styles.toggleLabel}>Active</span>
+                <span className={styles.toggleLabel}>Active for scheduling</span>
               </label>
               <div className={styles.modalActions}>
-                <button type="button" className={styles.cancelBtn} onClick={() => setPeriodModal(false)}>Cancel</button>
-                <button type="submit" className={styles.saveBtn}>{periodEditing ? 'Update' : 'Create'}</button>
+                <button type="button" className={styles.cancelBtn} onClick={() => setPeriodModal(false)} disabled={periodSaving}>Cancel</button>
+                <button type="submit" className={styles.saveBtn} disabled={periodSaving}>{periodSaving ? 'Saving...' : periodEditing ? 'Update' : 'Create'}</button>
               </div>
             </form>
           </div>
@@ -681,11 +694,8 @@ export default function SettingsPage() {
             </div>
             <div className={styles.modalForm}>
               <p className={styles.archiveIntro}>
-                <strong>{archiveModal.period?.period_name}</strong> will be snapshotted into the
-                archive. All student, teacher, supervisor, and coordinator accounts linked to this
-                period (directly or via its batches) will be <strong>deleted</strong> along with
-                their attendance, GPS logs, appeals, evaluations, certificates, deployment
-                requests, and documents.
+                <strong>{archiveModal.period?.period_name}</strong> and its linked records will be snapshotted.
+                The live period batches and deployments will be removed.
               </p>
               {archiveModal.loading ? (
                 <p className={styles.muted}>Loading snapshot preview…</p>
@@ -694,16 +704,21 @@ export default function SettingsPage() {
               ) : archiveModal.preview?.alreadyArchived ? (
                 <p className={styles.error}>This period has already been archived.</p>
               ) : archiveModal.preview ? (
-                <div className={styles.archiveSummary}>
-                  <div className={styles.archiveStat}><span>Students</span><strong>{archiveModal.preview.counts.students}</strong></div>
-                  <div className={styles.archiveStat}><span>Teachers</span><strong>{archiveModal.preview.counts.teachers}</strong></div>
-                  <div className={styles.archiveStat}><span>Supervisors</span><strong>{archiveModal.preview.counts.supervisors}</strong></div>
-                  <div className={styles.archiveStat}><span>Coordinators</span><strong>{archiveModal.preview.counts.coordinators}</strong></div>
-                  <div className={styles.archiveStat}><span>Batches</span><strong>{archiveModal.preview.counts.batches}</strong></div>
-                </div>
+                <>
+                  {archiveModal.preview.blocker && <p className={styles.error}>{archiveModal.preview.blocker}</p>}
+                  <div className={styles.archiveSummary}>
+                    <div className={styles.archiveStat}><span>Students</span><strong>{archiveModal.preview.counts.students}</strong></div>
+                    <div className={styles.archiveStat}><span>Teachers</span><strong>{archiveModal.preview.counts.teachers}</strong></div>
+                    <div className={styles.archiveStat}><span>Supervisors</span><strong>{archiveModal.preview.counts.supervisors}</strong></div>
+                    <div className={styles.archiveStat}><span>Coordinators</span><strong>{archiveModal.preview.counts.coordinators}</strong></div>
+                    <div className={styles.archiveStat}><span>Batches</span><strong>{archiveModal.preview.counts.batches}</strong></div>
+                    <div className={styles.archiveStat}><span>Accounts retained</span><strong>{archiveModal.preview.retainedAccounts}</strong></div>
+                    <div className={styles.archiveStat}><span>Accounts removed</span><strong>{archiveModal.preview.removedAccounts}</strong></div>
+                  </div>
+                </>
               ) : null}
               <p className={styles.archiveWarning}>
-                This cannot be undone. The original data is removed; only the archive snapshot remains.
+                Archiving cannot be undone. Staff and students with records outside this period keep their accounts.
               </p>
               <div className={styles.modalActions}>
                 <button
@@ -718,7 +733,7 @@ export default function SettingsPage() {
                   type="button"
                   className={styles.archiveConfirmBtn}
                   onClick={handleArchivePeriod}
-                  disabled={archiving || archiveModal.loading || !!archiveModal.error || !!archiveModal.preview?.alreadyArchived}
+                  disabled={archiving || archiveModal.loading || !archiveModal.preview || !!archiveModal.preview.blocker}
                 >
                   {archiving ? 'Archiving…' : 'Archive period'}
                 </button>

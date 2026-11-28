@@ -15,10 +15,9 @@ import UploadBulk from './UploadBulk';
 import ManualUser from './ManualUser';
 import CoordinatorManagement from './CoordinatorManagement';
 import ArchivedPeriods from './ArchivedPeriods';
-import AccountProblems from './AccountProblems';
 import About from '../About';
 import PartnerDeployments from '../PartnerDeployments';
-import SupportManagement from './SupportManagement';
+import SupportInbox from './SupportInbox';
 import ImmersionMonitoring from './ImmersionMonitoring';
 import StudentAttendanceMonitoring from './StudentAttendanceMonitoring';
 
@@ -50,8 +49,8 @@ function AdminDashboard({ user, onLogout }) {
         <Route path="student-attendance-monitoring/:partnerId?" element={<StudentAttendanceMonitoring />} />
         <Route path="supervisor-monitoring/:userId?" element={<ImmersionMonitoring role="supervisor" />} />
         <Route path="teacher-monitoring/:userId?" element={<ImmersionMonitoring role="teacher" />} />
-        <Route path="account-problems" element={<AccountProblems />} />
-        <Route path="support-management" element={<SupportManagement />} />
+        <Route path="account-problems" element={<Navigate to="/dashboard/admin/support-management?tab=account" replace />} />
+        <Route path="support-management" element={<SupportInbox />} />
         <Route path="*" element={<Navigate to="/dashboard/admin/dashboard" replace />} />
       </Routes>
     </DashboardLayout>

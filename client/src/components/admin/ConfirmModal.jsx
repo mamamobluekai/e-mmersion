@@ -5,6 +5,7 @@ export default function ConfirmModal({
   isOpen,
   title = 'Confirm Action',
   message,
+  children,
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
   isDestructive = false,
@@ -48,6 +49,7 @@ export default function ConfirmModal({
       <div className={styles.modal}>
         <h2 id="confirm-title" className={styles.title}>{title}</h2>
         {message ? <p className={styles.message}>{message}</p> : null}
+        {children}
         {busy && loadingLabel ? <p className={styles.loadingNote}>{loadingLabel}</p> : null}
         <div className={styles.actions}>
           <button type="button" className={styles.cancelBtn} onClick={onClose} disabled={busy}>

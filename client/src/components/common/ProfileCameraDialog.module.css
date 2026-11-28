@@ -1,0 +1,57 @@
+.dialog {
+  box-sizing: border-box;
+  width: min(540px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 20px;
+  overflow: auto;
+  border: 1px solid var(--wim-border, #eadde0);
+  border-radius: 16px;
+  background: var(--wim-bg-raised, #fff);
+  color: var(--wim-text-strong, #172033);
+}
+
+.dialog::backdrop { background: rgb(23 32 51 / 48%); }
+.dialog h2 { margin: 0 0 14px; font-size: 1.15rem; }
+.dialog p { color: var(--wim-text-secondary, #596579); font-size: 0.875rem; }
+.dialog [role="alert"] { color: var(--wim-danger-text, #a01f32); }
+
+.preview {
+  display: block;
+  width: 100%;
+  max-height: min(52vh, 380px);
+  border-radius: 10px;
+  background: #171c29;
+  object-fit: contain;
+}
+
+.preview[hidden] { display: none; }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.actions button {
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid var(--wim-border, #eadde0);
+  border-radius: 8px;
+  background: var(--wim-bg-surface, #fff);
+  color: var(--wim-text-body, #172033);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.actions .primary {
+  border-color: var(--about-maroon, #8b1e2d);
+  background: var(--about-maroon, #8b1e2d);
+  color: #fff;
+}
+
+.actions button:disabled { opacity: 0.55; cursor: default; }

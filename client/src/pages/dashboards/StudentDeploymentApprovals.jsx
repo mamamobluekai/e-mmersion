@@ -328,7 +328,7 @@ export function AcceptedStudentsDialog({ partner, result, onClose }) {
   </AssignmentDialog>;
 }
 
-export function StudentApprovalPanel({ result, mode, onChanged, linkedRequestId, renderPendingCard }) {
+export function StudentApprovalPanel({ result, mode, onChanged, linkedRequestId, renderPendingCard, partnerSearch = '' }) {
   const [opened, setOpened] = useState(null);
   const [notice, setNotice] = useState('');
   const supervisor = mode === 'supervisor';
@@ -336,10 +336,11 @@ export function StudentApprovalPanel({ result, mode, onChanged, linkedRequestId,
   const assignments = result.data?.assignments || [];
   const rows = supervisor || submitted ? assignments.filter(({ status }) => status === 'pending') :
     mode === 'rejected' ? assignments.filter(({ status }) => status === 'rejected') : assignments;
-  const groups = groupAssignments(rows);
+  const search = partnerSearch.toLowerCase();
+  const groups = groupAssignments(search ? rows.filter(({ partner_name }) => partner_name.toLowerCase().includes(search)) : rows);
   const pendingRequest = submitted ? opened?.[0] : null;
   const pendingStudents = groups.get(pendingRequest?.deployment_request_id) || [];
-  const empty = supervisor ? 'No student assignments awaiting review.' : mode === 'rejected' ?
+  const empty = search ? 'No matching partner establishments.' : supervisor ? 'No student assignments awaiting review.' : mode === 'rejected' ?
     'No students were rejected.' : 'No student assignments awaiting approval.';
   return <section className={styles.supervisorCards} aria-label="Student deployment approvals">
     {supervisor && <h2>Student Deployment Approval</h2>}

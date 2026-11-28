@@ -1,4 +1,5 @@
 const pool = require('../db');
+const { nowInManilaDateOnly, computePeriodStatus } = require('../utils/manilaDate');
 
 function parseLocalDate(dateStr) {
   if (!dateStr) return null;
@@ -27,29 +28,12 @@ async function getActiveImmersionPeriod() {
      WHERE is_active = true
      ORDER BY start_date DESC`
   );
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const inProgress = result.rows.find((p) => {
-    if (!p.start_date || !p.end_date) return false;
-    const start = parseLocalDate(p.start_date);
-    const end = parseLocalDate(p.end_date);
-    if (!start || !end) return false;
-    return today >= start && today <= end;
-  });
-  return inProgress || result.rows[0] || null;
+  const today = nowInManilaDateOnly();
+  return result.rows.find((period) => computePeriodStatus(period.start_date, period.end_date, today) === 'ongoing')
+    || result.rows[0] || null;
 }
 
-function computePhase(startDate, endDate) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const start = startDate ? parseLocalDate(startDate) : null;
-  const end = endDate ? parseLocalDate(endDate) : null;
-
-  if (!start || !end) return 'inactive';
-  if (today < start) return 'upcoming';
-  if (today > end) return 'completed';
-  return 'ongoing';
-}
+const computePhase = computePeriodStatus;
 
 function formatDate(date) {
   return date.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });

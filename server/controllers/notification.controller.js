@@ -2,9 +2,7 @@ const notificationService = require('../services/notification.service');
 
 async function getNotifications(req, res) {
   try {
-    const notifications = await notificationService.getNotifications(req.user.id, req.query.limit);
-    const unreadCount = await notificationService.getUnreadCount(req.user.id);
-    res.json({ notifications, unreadCount });
+    res.json(await notificationService.getNotifications(req.user.id, req.query.limit));
   } catch (err) {
     console.error('Get notifications error:', err);
     res.status(500).json({ error: 'Failed to load notifications.' });
@@ -22,8 +20,12 @@ async function getUnreadCount(req, res) {
 }
 
 async function markRead(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) {
+    return res.status(404).json({ error: 'Notification not found.' });
+  }
   try {
-    const updated = await notificationService.markNotificationRead(req.user.id, req.params.id);
+    const updated = await notificationService.markNotificationRead(req.user.id, id);
     if (!updated) return res.status(404).json({ error: 'Notification not found.' });
     res.json({ success: true });
   } catch (err) {

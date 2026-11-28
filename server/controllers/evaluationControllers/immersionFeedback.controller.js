@@ -163,6 +163,63 @@ const getInstitutionRatings = endpoint(async () => {
   return { ratings: rows };
 });
 
+const getCoordinatorFeedbackSummary = endpoint(async (req) => {
+  const batch = req.query.batchId ?? 'all';
+  if (batch !== 'all' && batch !== 'ungrouped' &&
+      (typeof batch !== 'string' || !/^\d+$/.test(batch) || !validId(Number(batch)))) {
+    failure(400, 'Choose a valid deployment batch.');
+  }
+
+  const { rows: [summary] } = await pool.query(`
+    WITH placements AS (
+      SELECT dr.id, dr.teacher_batch_id, dr.partner_institution_id, dr.supervisor_id,
+             cb.id AS batch_id, cb.batch_number
+      FROM deployment_requests dr
+      JOIN teacher_batches tb ON tb.id = dr.teacher_batch_id AND tb.archived_at IS NULL
+      LEFT JOIN coordinator_deployment_batches cb ON cb.id = dr.coordinator_batch_id AND cb.coordinator_id = $1
+      WHERE dr.coordinator_id = $1 AND dr.workflow_version = 2 AND dr.status IN ('approved', 'completed')
+    ), batch_options AS (
+      SELECT DISTINCT batch_id AS id, batch_number FROM placements WHERE batch_id IS NOT NULL
+    ), roster AS (
+      SELECT m.student_id, p.partner_institution_id, p.supervisor_id,
+             f.id AS feedback_id, f.institution_score, f.supervisor_score
+      FROM placements p
+      JOIN teacher_batch_students m ON m.teacher_batch_id = p.teacher_batch_id AND m.deployment_ended_on IS NULL
+      JOIN students s ON s.id = m.student_id AND s.archived_at IS NULL
+      LEFT JOIN work_immersion_feedback f ON f.deployment_request_id = p.id AND f.student_id = m.student_id
+      WHERE $2 = 'all' OR ($2 = 'ungrouped' AND p.batch_id IS NULL) OR p.batch_id::text = $2
+    ), institutions AS (
+      SELECT pi.id, pi.name, count(DISTINCT r.student_id)::int AS total,
+             count(DISTINCT r.student_id) FILTER (WHERE r.feedback_id IS NOT NULL)::int AS evaluated,
+             round(avg(r.institution_score), 2)::float AS average
+      FROM roster r JOIN partner_institutions pi ON pi.id = r.partner_institution_id
+      GROUP BY pi.id
+    ), supervisors AS (
+      SELECT r.supervisor_id AS id,
+             coalesce(nullif(trim(concat_ws(' ', sv.first_name, sv.last_name)), ''), 'Workplace supervisor') AS name,
+             count(DISTINCT r.student_id)::int AS total,
+             count(DISTINCT r.student_id) FILTER (WHERE r.feedback_id IS NOT NULL)::int AS evaluated,
+             round(avg(r.supervisor_score), 2)::float AS average
+      FROM roster r LEFT JOIN supervisors sv ON sv.user_id = r.supervisor_id
+      GROUP BY r.supervisor_id, sv.first_name, sv.last_name
+    )
+    SELECT count(DISTINCT student_id)::int AS total,
+           count(DISTINCT student_id) FILTER (WHERE feedback_id IS NOT NULL)::int AS evaluated,
+           count(feedback_id)::int AS responses,
+           round(avg(institution_score), 2)::float AS "institutionAverage",
+           round(avg(supervisor_score), 2)::float AS "supervisorAverage",
+           coalesce((SELECT jsonb_agg(b ORDER BY b.batch_number) FROM batch_options b), '[]'::jsonb) AS batches,
+           EXISTS (SELECT 1 FROM placements WHERE batch_id IS NULL) AS "hasUngrouped",
+           coalesce((SELECT jsonb_agg(i ORDER BY i.name, i.id) FROM institutions i), '[]'::jsonb) AS institutions,
+           coalesce((SELECT jsonb_agg(s ORDER BY s.name, s.id) FROM supervisors s), '[]'::jsonb) AS supervisors
+    FROM roster`, [req.user.id, batch]);
+
+  if (batch !== 'all' && batch !== 'ungrouped' && !summary.batches.some(({ id }) => String(id) === batch)) {
+    failure(404, 'This deployment batch is unavailable.');
+  }
+  return summary;
+});
+
 const getMySupervisorRatings = endpoint(async (req) => {
   const { rows: [summary] } = await pool.query(`WITH feedback AS (
     SELECT partner_institution_id, supervisor_score, supervisor_ratings
@@ -182,4 +239,4 @@ const getMySupervisorRatings = endpoint(async (req) => {
   return summary;
 });
 
-module.exports = { ensureFeedbackSchema: ensureSchema, getCriteria, saveCriteria, getMyFeedbackForm, submitMyFeedback, getInstitutionRatings, getMySupervisorRatings };
+module.exports = { ensureFeedbackSchema: ensureSchema, getCriteria, saveCriteria, getMyFeedbackForm, submitMyFeedback, getInstitutionRatings, getCoordinatorFeedbackSummary, getMySupervisorRatings };

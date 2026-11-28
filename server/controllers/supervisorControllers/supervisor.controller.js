@@ -1,7 +1,14 @@
 // Supervisor-facing views for assigned batches, students, and attendance.
 const pool = require('../../db');
 const { createNotification } = require('../../services/notification.service');
+const { validateWindows } = require('../teacherControllers/attendanceSettings.controller');
 const { getStudentSchedules } = require('../teacherControllers/immersionSchedule.controller');
+
+// "08:00" -> "8:00 AM" for notification text.
+function formatWindowTime(value) {
+  const [hour, minute] = String(value).split(':').map(Number);
+  return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour >= 12 ? 'PM' : 'AM'}`;
+}
 
 // node-postgres returns DATE columns as JS Dates anchored to UTC midnight.
 // Serializing those directly would let the client land on a neighbouring
@@ -756,4 +763,228 @@ module.exports = {
   deleteReportConcern,
   getTeacherReportsConcerns,
   confirmReportConcern,
+  adjustStudentHours,
+  listStudentHoursAdjustments,
+  updateBatchAttendanceWindows,
 };
+
+// PUT /api/supervisor/batches/:requestId/attendance-windows
+// The supervisor may adjust only the daily Time In / Time Out windows for an
+// approved deployment. Total/creditable hours stay owned by the coordinator.
+// The change is written to both the live attendance_config (what actually gates
+// student check-ins) and the deployment's confirmed_schedule.windows (what the
+// schedule page renders), then the coordinator and supervisor are notified.
+async function updateBatchAttendanceWindows(req, res) {
+  const supervisorUserId = req.user.id;
+  const requestId = Number(req.params.requestId);
+  const { time_in_open, time_in_close, time_out_open, time_out_close } = req.body || {};
+  const windows = { time_in_open, time_in_close, time_out_open, time_out_close };
+
+  if (!Number.isInteger(requestId) || requestId <= 0) {
+    return res.status(400).json({ error: 'A valid deployment is required.' });
+  }
+  if (Object.values(windows).some((value) => typeof value !== 'string' || !/^\d{2}:\d{2}$/.test(value))) {
+    return res.status(400).json({ error: 'All four attendance window times are required (HH:MM).' });
+  }
+
+  const invalid = validateWindows(windows);
+  if (invalid) return res.status(400).json({ error: invalid });
+
+  try {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const { rows: [deployment] } = await client.query(
+        `SELECT dr.id AS deployment_id, dr.confirmed_schedule, dr.coordinator_id, dr.supervisor_id
+           FROM teacher_batches tb
+           JOIN deployment_requests dr
+             ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
+          WHERE tb.id = $1 AND tb.supervisor_id = $2 AND tb.archived_at IS NULL`,
+        [requestId, supervisorUserId]
+      );
+      if (!deployment) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Deployment not found.' });
+      }
+
+      await client.query(
+        `INSERT INTO attendance_config
+           (teacher_batch_id, time_in_open, time_in_close, time_out_open, time_out_close)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (teacher_batch_id) DO UPDATE SET
+           time_in_open = EXCLUDED.time_in_open,
+           time_in_close = EXCLUDED.time_in_close,
+           time_out_open = EXCLUDED.time_out_open,
+           time_out_close = EXCLUDED.time_out_close,
+           updated_at = CURRENT_TIMESTAMP`,
+        [requestId, time_in_open, time_in_close, time_out_open, time_out_close]
+      );
+
+      const confirmed = { ...(deployment.confirmed_schedule || {}), windows };
+      await client.query(
+        `UPDATE deployment_requests SET confirmed_schedule = $2::jsonb WHERE id = $1`,
+        [deployment.deployment_id, JSON.stringify(confirmed)]
+      );
+
+      await client.query('COMMIT');
+
+      const recipients = [...new Set([deployment.coordinator_id, deployment.supervisor_id].filter(Boolean))];
+      const message = `Attendance hours updated — Time in ${formatWindowTime(time_in_open)} – ${formatWindowTime(time_in_close)}, Time out ${formatWindowTime(time_out_open)} – ${formatWindowTime(time_out_close)}.`;
+      void Promise.all(recipients.map((userId) =>
+        createNotification({
+          userId,
+          title: 'Attendance hours updated',
+          message,
+          type: 'attendance',
+          category: 'attendance',
+          priority: 'high',
+          actionUrl: userId === supervisorUserId
+            ? '/dashboard/supervisor/attendance-schedule'
+            : '/dashboard/coordinator/batches',
+          entityType: 'teacher_batch',
+          entityId: requestId,
+          eventKey: `attendance-windows:${requestId}:${Date.now()}`,
+        }).catch((err) => console.error('Attendance windows notification:', err.message))
+      ));
+
+      return res.json({ windows });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.error('updateBatchAttendanceWindows error:', err);
+    return res.status(500).json({ error: 'Server error.' });
+  }
+}
+
+async function adjustStudentHours(req, res) {
+  const studentId = Number(req.body.student_id);
+  const deploymentId = Number(req.body.deployment_request_id);
+  const newHours = Number(req.body.new_hours);
+  const reason = (req.body.reason || '').trim();
+  if (!studentId || !deploymentId || Number.isNaN(newHours) || newHours < 0 || !reason) {
+    return res.status(400).json({ error: 'Student ID, deployment request ID, new hours, and reason are required.' });
+  }
+
+  try {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const { rows: [deployment] } = await client.query(`
+        SELECT dr.id, dr.teacher_batch_id, dr.confirmed_schedule, dr.partner_institution_id,
+               dr.coordinator_id, dr.supervisor_id, pi.name AS partner_name
+        FROM deployment_requests dr
+        JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
+        WHERE dr.id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved' FOR SHARE`, [deploymentId]);
+      if (!deployment) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Deployment not found or not approved.' });
+      }
+
+      // Check if this supervisor is assigned to this partner institution
+      const { rows: [supervisorAssignment] } = await client.query(`
+        SELECT 1 FROM partner_institution_supervisor_history
+        WHERE institution_id = $1 AND supervisor_user_id = $2 AND ended_at IS NULL`, [deployment.partner_institution_id, req.user.id]);
+      if (!supervisorAssignment) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'You are not authorized to adjust hours for this partner institution.' });
+      }
+
+      const { rows: [roster] } = await client.query(`
+        SELECT tbs.deployment_started_on, tbs.deployment_ended_on, s.user_id
+        FROM teacher_batch_students tbs
+        JOIN students s ON s.id = tbs.student_id
+        WHERE tbs.teacher_batch_id = $1 AND tbs.student_id = $2 AND tbs.deployment_ended_on IS NULL FOR SHARE`,
+        [deployment.teacher_batch_id, studentId]);
+      if (!roster) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Student is not on the active roster of this deployment.' });
+      }
+
+      const { rows: [schedule] } = await client.query(`
+        SELECT daily_hours FROM work_immersion_schedules WHERE teacher_batch_id = $1`,
+        [deployment.teacher_batch_id]);
+      const dailyHours = schedule?.daily_hours || 8;
+      const previousHours = dailyHours;
+
+      await client.query(`
+        INSERT INTO student_hours_adjustments (
+          student_id, deployment_request_id, partner_institution_id,
+          previous_hours, new_hours, adjustment_reason, adjusted_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7)`, [studentId, deploymentId, deployment.partner_institution_id,
+          previousHours, newHours, reason, req.user.id]);
+
+      if (newHours !== dailyHours) {
+        await client.query(`
+          UPDATE work_immersion_schedules SET daily_hours = $2, updated_at = now()
+          WHERE teacher_batch_id = $1`, [deployment.teacher_batch_id, newHours]);
+      }
+
+      await client.query('COMMIT');
+
+      // Send notifications
+      const { createNotification } = require('../../services/notification.service');
+      const recipients = new Set([deployment.coordinator_id, deployment.supervisor_id, roster.user_id]);
+      await Promise.all([...recipients].filter(Boolean).map((userId) =>
+        createNotification({
+          userId, title: `Work Immersion Hours Updated`,
+          message: `Work immersion hours updated for student ${studentId}: ${previousHours} → ${newHours} hours/day.`,
+          category: 'deployment', actionUrl: `/dashboard/supervisor/partner-deployments/${deploymentId}`,
+          entityType: 'deployment_request', entityId: deploymentId, eventKey: `partner-deployment:${deploymentId}:hours-adjusted`,
+        }).catch((err) => console.error('Hours adjustment notification:', err.message))
+      ));
+
+      return res.json({ previous_hours: previousHours, new_hours: newHours });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    console.error('adjustStudentHours error:', err);
+    return res.status(500).json({ error: 'Server error.' });
+  }
+}
+
+async function listStudentHoursAdjustments(req, res) {
+  const studentId = req.query.student_id ? Number(req.query.student_id) : null;
+  const deploymentId = req.query.deployment_request_id ? Number(req.query.deployment_request_id) : null;
+  const institutionId = req.query.partner_institution_id ? Number(req.query.partner_institution_id) : null;
+
+  try {
+    // If institutionId is not provided, get all institutions this supervisor is assigned to
+    let institutionIds = institutionId ? [institutionId] : null;
+    if (!institutionIds) {
+      const { rows } = await pool.query(`
+        SELECT institution_id FROM partner_institution_supervisor_history
+        WHERE supervisor_user_id = $1 AND ended_at IS NULL`, [req.user.id]);
+      institutionIds = rows.map((r) => r.institution_id);
+      if (!institutionIds.length) {
+        return res.json({ adjustments: [] });
+      }
+    }
+
+    const { rows } = await pool.query(`
+      SELECT sha.*, s.first_name, s.last_name, s.student_number,
+             pi.name AS partner_name, u.email AS adjusted_by_email
+      FROM student_hours_adjustments sha
+      JOIN students s ON s.id = sha.student_id
+      JOIN partner_institutions pi ON pi.id = sha.partner_institution_id
+      LEFT JOIN users u ON u.id = sha.adjusted_by
+      WHERE sha.partner_institution_id = ANY($1::int[])
+        AND ($2::int IS NULL OR sha.student_id = $2)
+        AND ($3::int IS NULL OR sha.deployment_request_id = $3)
+      ORDER BY sha.created_at DESC`, [institutionIds, studentId, deploymentId]);
+    return res.json({ adjustments: rows });
+  } catch (err) {
+    console.error('listStudentHoursAdjustments error:', err);
+    return res.status(500).json({ error: 'Server error.' });
+  }
+}

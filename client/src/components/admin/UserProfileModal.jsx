@@ -131,7 +131,8 @@ export default function UserProfileModal({ user, onClose, onUpdated }) {
         emailFailed ? 'error' : 'success',
         emailFailed ? 8000 : undefined,
       );
-      onUpdated?.();
+      if (data.user) setProfile((current) => ({ ...current, ...data.user }));
+      onUpdated?.(data.user);
       // Stay open on a mail failure so the Resend link is right there.
       if (!emailFailed) onClose?.();
     } catch (err) {
@@ -141,11 +142,10 @@ export default function UserProfileModal({ user, onClose, onUpdated }) {
     }
   };
 
-  // Re-mails a brand new set-password link for an approved account.
   const handleResendLink = async () => {
     setResending(true);
     try {
-      const data = await resendApprovalEmail(user.id);
+      const data = await resendApprovalEmail(user.id, awaitingActivation);
       showToast(
         data?.message || 'Set-your-password link emailed.',
         data?.emailSent === false ? 'error' : 'success',
@@ -162,7 +162,8 @@ export default function UserProfileModal({ user, onClose, onUpdated }) {
   const meta = ROLE_META[p.role] || { label: p.role || 'User', icon: BadgeCheck, accent: '#8b1e2d' };
   const RoleIcon = meta.icon;
   const status = STATUS_META[p.status] || { label: p.status || 'Unknown', tone: 'pending' };
-  const isActive = ['approved', 'active', 'pending_activation'].includes(p.status);
+  const awaitingActivation = p.role === 'student' && p.status === 'pending_activation';
+  const canDeactivate = ['approved', 'active', 'pending_activation'].includes(p.status);
 
   const fullName = `${p.first_name || ''} ${p.last_name || ''}`.trim() || p.email || 'User';
   const initials = fullName
@@ -266,7 +267,7 @@ export default function UserProfileModal({ user, onClose, onUpdated }) {
         )}
 
         <div className={styles.actions}>
-          {isActive ? (
+          {canDeactivate ? (
             <button
               type="button"
               className={styles.dangerBtn}
@@ -289,18 +290,16 @@ export default function UserProfileModal({ user, onClose, onUpdated }) {
               {saving ? 'Activating, sending email…' : 'Activate account'}
             </button>
           )}
-          {/* Only for an approved account: the recovery path when the approval
-              email bounced or expired. Mints a new one-time link. */}
-          {p.status === 'approved' ? (
+          {awaitingActivation || p.status === 'approved' ? (
             <button
               type="button"
               className={styles.secondaryBtn}
               onClick={handleResendLink}
               disabled={saving || resending}
-              title="Email a new set-password link to this account"
+              title={awaitingActivation ? 'Email new temporary credentials' : 'Email a new set-password link'}
             >
               <Send size={16} strokeWidth={2} />
-              {resending ? 'Sending…' : 'Resend link'}
+              {resending ? 'Sending…' : awaitingActivation ? 'Resend credentials' : 'Resend link'}
             </button>
           ) : null}
           <button type="button" className={styles.secondaryBtn} onClick={onClose} disabled={saving}>

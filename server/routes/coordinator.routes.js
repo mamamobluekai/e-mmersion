@@ -17,6 +17,7 @@ const {
   uploadDocument,
   deleteDocument,
   listSubmissions,
+  exportStudentRequirements,
   reviewSubmission,
   reviewRequirement,
   bulkReviewSubmissions,
@@ -37,6 +38,7 @@ const {
   deactivatePartnerInstitution,
   reactivatePartnerInstitution,
   replacePartnerSupervisor,
+  restorePartnerSupervisor,
   updatePartnerSupervisor,
   deactivatePartnerSupervisor,
   resendPartnerSupervisorActivation,
@@ -52,11 +54,20 @@ const {
   updateStudentEmail,
   getAllStudents,
   getSpecialNeedsStudents,
+  exportStudentList,
+  exportSpecialStudents,
 } = require('../controllers/coordinatorControllers');
 const { getTeacherReportsConcerns, confirmReportConcern } = require('../controllers/supervisorControllers/supervisor.controller');
 const { uploadStudentsExcel } = require('../controllers/coordinatorControllers/uploadStudents.controller');
 const { createStudentAccountReport } = require('../controllers/accountProblem.controller');
-const partnerDeployment = require('../controllers/coordinatorControllers/partnerDeployment.controller');
+const {
+  options, partners, partnerDetail, list, detail, create, review,
+  resubmit, decideCounterproposal, proposeAmendment, decideAmendment, cancel, proposalCandidates, candidates, updateRoster,
+  assignmentCandidates, studentAssignments, submitStudentAssignments, reviewStudentAssignments,
+  createDeploymentBatch, listDeploymentBatches, deploymentBatchRoster,
+  requestReassignment, reviewReassignment, listReassignmentRequests,
+  adjustStudentHours, listStudentHoursAdjustments,
+} = require('../controllers/coordinatorControllers/partnerDeployment.controller');
 
 const authenticate = require('../middleware/verifyToken');
 const authorize = require('../middleware/authorizeRole');
@@ -82,6 +93,8 @@ router.get('/profile', authorize('coordinator', 'admin'), getCoordinatorProfile)
 router.get('/students/pending', intakeStaff, getPendingStudents);
 router.get('/students/all', authorize('coordinator', 'admin'), getAllStudents);
 router.get('/students/special', authorize('coordinator'), getSpecialNeedsStudents);
+router.get('/students/all/export', authorize('coordinator'), exportStudentList);
+router.get('/students/special/export', authorize('coordinator'), exportSpecialStudents);
 router.get('/students/strands', authorize('teacher', 'coordinator', 'admin'), getStudentStrands);
 router.post('/students/:studentId/reports', authorize('teacher'), intakeStudent, createStudentAccountReport);
 router.post('/students/upload', authorize('teacher'), uploadLimiter, uploadExcel.single('file'), uploadGuard(['spreadsheet']), uploadStudentsExcel);
@@ -108,6 +121,7 @@ router.post('/documents/upload', authorize('student', 'admin'), uploadDoc.single
 router.delete('/documents/:id', authorize('student', 'admin'), deleteDocument);
 
 router.get('/submissions', authorize('teacher', 'coordinator', 'admin'), listSubmissions);
+router.get('/submissions/export', authorize('coordinator'), exportStudentRequirements);
 // Registered before '/submissions/:id/review' so the literal segment wins over
 // the parametric one.
 router.post('/submissions/bulk-review', intakeStaff, scopeTeacherMutation('submission', true), bulkReviewSubmissions);
@@ -135,32 +149,42 @@ router.put('/partner-institutions/:id', authorize('coordinator'), updatePartnerI
 router.post('/partner-institutions/:id/deactivate', authorize('coordinator'), deactivatePartnerInstitution);
 router.post('/partner-institutions/:id/reactivate', authorize('coordinator'), reactivatePartnerInstitution);
 router.post('/partner-institutions/:id/supervisors', authorize('coordinator'), replacePartnerSupervisor);
+router.post('/partner-institutions/:id/supervisors/:userId/restore', authorize('coordinator'), restorePartnerSupervisor);
 router.put('/partner-institutions/:id/supervisors/:userId', authorize('coordinator'), updatePartnerSupervisor);
 router.post('/partner-institutions/:id/supervisors/:userId/deactivate', authorize('coordinator'), deactivatePartnerSupervisor);
 router.post('/partner-institutions/:id/supervisors/:userId/resend-activation', authorize('coordinator'), resendPartnerSupervisorActivation);
 
 const schoolRoles = authorize('coordinator', 'admin');
 const coordinatorOnly = authorize('coordinator');
-router.get('/partner-deployments/options', schoolRoles, partnerDeployment.options);
-router.get('/partner-deployments/partners', schoolRoles, partnerDeployment.partners);
-router.get('/partner-deployments/partners/:partnerId', schoolRoles, partnerDeployment.partnerDetail);
-router.get('/partner-deployments/proposal-candidates', coordinatorOnly, partnerDeployment.proposalCandidates);
-router.get('/partner-deployments/student-approvals', coordinatorOnly, partnerDeployment.studentAssignments);
-router.get('/partner-deployments/batches', coordinatorOnly, partnerDeployment.listDeploymentBatches);
-router.post('/partner-deployments/batches', coordinatorOnly, partnerDeployment.createDeploymentBatch);
-router.get('/partner-deployments/batches/:batchId/roster', coordinatorOnly, partnerDeployment.deploymentBatchRoster);
-router.get('/partner-deployments', schoolRoles, partnerDeployment.list);
-router.post('/partner-deployments', coordinatorOnly, partnerDeployment.create);
-router.get('/partner-deployments/:id', schoolRoles, partnerDeployment.detail);
-router.put('/partner-deployments/:id/resubmit', coordinatorOnly, partnerDeployment.resubmit);
-router.put('/partner-deployments/:id/counterproposal-decision', coordinatorOnly, partnerDeployment.decideCounterproposal);
-router.put('/partner-deployments/:id/finalize', coordinatorOnly, partnerDeployment.submitStudentAssignments);
-router.get('/partner-deployments/:id/assignment-candidates', coordinatorOnly, partnerDeployment.assignmentCandidates);
-router.put('/partner-deployments/:id/submit-students', coordinatorOnly, partnerDeployment.submitStudentAssignments);
-router.put('/partner-deployments/:id/amendment', coordinatorOnly, partnerDeployment.proposeAmendment);
-router.put('/partner-deployments/:id/amendment-decision', coordinatorOnly, partnerDeployment.decideAmendment);
-router.put('/partner-deployments/:id/cancel', coordinatorOnly, partnerDeployment.cancel);
-router.get('/partner-deployments/:id/candidates', coordinatorOnly, partnerDeployment.candidates);
-router.put('/partner-deployments/:id/roster', coordinatorOnly, partnerDeployment.updateRoster);
+router.get('/partner-deployments/options', schoolRoles, options);
+router.get('/partner-deployments/partners', schoolRoles, partners);
+router.get('/partner-deployments/partners/:partnerId', schoolRoles, partnerDetail);
+router.get('/partner-deployments/proposal-candidates', coordinatorOnly, proposalCandidates);
+router.get('/partner-deployments/student-approvals', coordinatorOnly, studentAssignments);
+router.get('/partner-deployments/batches', coordinatorOnly, listDeploymentBatches);
+router.post('/partner-deployments/batches', coordinatorOnly, createDeploymentBatch);
+router.get('/partner-deployments/batches/:batchId/roster', coordinatorOnly, deploymentBatchRoster);
+router.get('/partner-deployments', schoolRoles, list);
+router.post('/partner-deployments', coordinatorOnly, create);
+router.get('/partner-deployments/:id', schoolRoles, detail);
+router.put('/partner-deployments/:id/resubmit', coordinatorOnly, resubmit);
+router.put('/partner-deployments/:id/counterproposal-decision', coordinatorOnly, decideCounterproposal);
+router.put('/partner-deployments/:id/finalize', coordinatorOnly, submitStudentAssignments);
+router.get('/partner-deployments/:id/assignment-candidates', coordinatorOnly, assignmentCandidates);
+router.put('/partner-deployments/:id/submit-students', coordinatorOnly, submitStudentAssignments);
+router.put('/partner-deployments/:id/amendment', coordinatorOnly, proposeAmendment);
+router.put('/partner-deployments/:id/amendment-decision', coordinatorOnly, decideAmendment);
+router.put('/partner-deployments/:id/cancel', coordinatorOnly, cancel);
+router.get('/partner-deployments/:id/candidates', coordinatorOnly, candidates);
+router.put('/partner-deployments/:id/roster', coordinatorOnly, updateRoster);
+
+// Student reassignment routes
+router.post('/partner-deployments/reassignment', coordinatorOnly, requestReassignment);
+router.put('/partner-deployments/reassignment/:id', coordinatorOnly, reviewReassignment);
+router.get('/partner-deployments/reassignments', coordinatorOnly, listReassignmentRequests);
+
+// Student hours adjustment routes
+router.put('/partner-deployments/:id/adjust-hours', coordinatorOnly, adjustStudentHours);
+router.get('/partner-deployments/hours-adjustments', coordinatorOnly, listStudentHoursAdjustments);
 
 module.exports = router;

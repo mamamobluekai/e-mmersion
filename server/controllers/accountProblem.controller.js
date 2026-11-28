@@ -80,6 +80,18 @@ const listAccountProblemReports = async (req, res) => {
   }
 };
 
+const getAccountProblemReportStats = async (req, res) => {
+  try {
+    const { rows: [counts] } = await pool.query(`
+      SELECT count(*) FILTER (WHERE status = 'open')::int AS open
+      FROM student_account_reports`);
+    return res.json(counts);
+  } catch (err) {
+    console.error('Account report stats error:', err);
+    return res.status(500).json({ error: 'Could not load account report counts.' });
+  }
+};
+
 const resolveAccountProblemReport = async (req, res) => {
   const reportId = Number(req.params.reportId);
   const note = typeof req.body?.resolution_note === 'string' ? req.body.resolution_note.trim() : '';
@@ -165,7 +177,7 @@ const archiveReportedStudent = async (req, res) => {
        FROM users u
        JOIN students s ON s.user_id = u.id
        WHERE u.id = $1 AND u.role = 'student'
-       FOR UPDATE OF u, s`,
+       FOR NO KEY UPDATE OF u FOR UPDATE OF s`,
       [report.student_user_id]
     );
     if (studentResult.rowCount === 0) {
@@ -216,6 +228,7 @@ const archiveReportedStudent = async (req, res) => {
 module.exports = {
   createStudentAccountReport,
   listAccountProblemReports,
+  getAccountProblemReportStats,
   resolveAccountProblemReport,
   archiveReportedStudent,
 };

@@ -16,41 +16,14 @@ import {
 
 import {
   getAccessLogs,
-  getAccessLogsExportUrl,
+  fetchAccessLogsExport,
   deleteAccessLog,
   deleteAccessLogs,
   deleteAllAccessLogs,
 } from '../../../api/adminApi';
+import Pagination from '../../../components/admin/Pagination';
 import { useToast } from '../../../components/admin/toastContext';
 import styles from './AccessLogs.module.css';
-
-const ACTION_OPTIONS = [
-  'login',
-  'logout',
-  'failed_login',
-  'password_change',
-  'password_reset',
-  'create_user',
-  'edit_user',
-  'delete_user',
-  'approve_account',
-  'reject_account',
-  'disable_account',
-  'activate_account',
-  'change_user_role',
-  'backup_database',
-  'restore_database',
-  'update_system_settings',
-  'upload_requirement',
-  'update_profile',
-  'report_view',
-  'time_in',
-  'time_out',
-  'submit_daily_log',
-  'approve_daily_logs',
-  'verify_attendance',
-  'evaluate_student',
-];
 
 const STATUS_OPTIONS = [
   { value: '', label: 'All Statuses' },
@@ -75,7 +48,7 @@ const EXPORT_FORMATS = [
   { value: 'pdf', label: 'PDF' },
 ];
 
-const DAY_LIMIT = 500;
+const DAY_LIMIT = 100;
 const ALL_LIMIT = 5000;
 
 const titleCase = (value) => {
@@ -117,58 +90,31 @@ const getUserName = (log) => {
   return name || log.email || `User #${log.user_id}`;
 };
 
-const formatTime = (value) => {
-  if (!value) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '-';
-  return date.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
+const MANILA = 'Asia/Manila';
+const timeFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit', minute: '2-digit', timeZone: MANILA,
+});
+const dayFormatter = new Intl.DateTimeFormat('en-CA', {
+  year: 'numeric', month: '2-digit', day: '2-digit', timeZone: MANILA,
+});
+const labelFormatter = new Intl.DateTimeFormat(undefined, {
+  weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+});
 
-// Local calendar key (YYYY-MM-DD) so logs are grouped by the user's own day.
-const dayKey = (value) => {
-  if (!value) return 'unknown';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'unknown';
+const formatTime = (value) => value ? timeFormatter.format(new Date(value)) : '-';
+const dayKey = (value) => value ? dayFormatter.format(new Date(value)) : 'unknown';
 
-  const month = `${date.getMonth() + 1}`.padStart(2, '0');
-  const day = `${date.getDate()}`.padStart(2, '0');
-
-  return `${date.getFullYear()}-${month}-${day}`;
-};
-
-const dayLabel = (key) => {
+function dayLabel(key) {
   if (key === 'unknown') return 'Unknown date';
-
-  const [year, month, day] = key.split('-').map(Number);
-  const date = new Date(year, month - 1, day);
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(today.getDate() - 1);
-
-  const isToday =
-    date.getFullYear() === today.getFullYear() &&
-    date.getMonth() === today.getMonth() &&
-    date.getDate() === today.getDate();
-
-  const isYesterday =
-    date.getFullYear() === yesterday.getFullYear() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getDate() === yesterday.getDate();
-
-  const formatted = date.toLocaleDateString(undefined, {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
-
-  if (isToday) return `Today - ${formatted}`;
-  if (isYesterday) return `Yesterday - ${formatted}`;
-  return formatted;
-};
+  const date = new Date(`${key}T00:00:00Z`);
+  const today = dayKey(new Date());
+  const yesterday = new Date(`${today}T00:00:00Z`);
+  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+  const label = labelFormatter.format(date);
+  if (key === today) return `Today - ${label}`;
+  if (key === yesterday.toISOString().slice(0, 10)) return `Yesterday - ${label}`;
+  return label;
+}
 
 export default function AccessLogs() {
   const { showToast } = useToast();
@@ -178,12 +124,16 @@ export default function AccessLogs() {
   const [truncated, setTruncated] = useState(false);
 
   const [loading, setLoading] = useState(true);
+  const [logsError, setLogsError] = useState('');
 
   const [exportFormat, setExportFormat] = useState('csv');
+  const [exporting, setExporting] = useState(false);
 
   const [activeDay, setActiveDay] = useState(null);
-  const [dayLogs, setDayLogs] = useState([]);
-  const [dayLoading, setDayLoading] = useState(false);
+  const [dayResult, setDayResult] = useState(null);
+  const [dayPage, setDayPage] = useState(1);
+  const [dayRevision, setDayRevision] = useState(0);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
   const [confirm, setConfirm] = useState(null);
 
@@ -193,10 +143,9 @@ export default function AccessLogs() {
   const [dayStatus, setDayStatus] = useState('');
   const [dayRole, setDayRole] = useState('');
 
-  // Every day is listed at once, so the whole log set is loaded in one request
-  // instead of being split across pages.
   const loadLogs = useCallback(async () => {
     setLoading(true);
+    setLogsError('');
 
     try {
       const data = await getAccessLogs({ page: 1, limit: ALL_LIMIT });
@@ -207,13 +156,14 @@ export default function AccessLogs() {
         (Number(data.pagination?.total) || 0) > (data.logs?.length || 0),
       );
     } catch (err) {
-      showToast(err.message || 'Unable to load access logs.', 'error');
+      setLogsError(err.message || 'Unable to load access logs.');
+      setTruncated(false);
       setLogs([]);
       setTotal(0);
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, []);
 
   useEffect(() => {
     loadLogs();
@@ -248,95 +198,77 @@ export default function AccessLogs() {
     }));
   }, [logs]);
 
-  // Filters live in the day modal and apply to the loaded day client-side.
-  const dayView = useMemo(() => {
-    const term = daySearch.trim().toLowerCase();
+  const dayFilters = useMemo(() => ({
+    dateFrom: activeDay, dateTo: activeDay, action: dayAction,
+    status: dayStatus, role: dayRole, search: daySearch.trim(),
+  }), [activeDay, dayAction, dayStatus, dayRole, daySearch]);
+  const requestKey = JSON.stringify([dayFilters, dayPage, dayRevision]);
+  const currentDay = dayResult?.key === requestKey ? dayResult : null;
+  const dayLoading = activeDay != null && !currentDay;
+  const dayLogs = currentDay?.data?.logs || [];
+  const dayTotal = currentDay?.data?.pagination.total ?? 0;
+  const dayError = currentDay?.error;
+  const actions = dayResult?.date === activeDay ? dayResult?.data?.actions || [] : [];
+  const deleting = bulkDeleting || deletingId !== null;
 
-    return dayLogs.filter((log) => {
-      if (dayStatus && String(log.status || '').toLowerCase() !== dayStatus) {
-        return false;
+  useEffect(() => {
+    if (!activeDay) return undefined;
+    let current = true;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await getAccessLogs({ ...dayFilters, page: dayPage, limit: DAY_LIMIT, includeActions: '1' });
+        if (!current) return;
+        const lastPage = Math.max(1, Math.ceil(data.pagination.total / DAY_LIMIT));
+        if (dayPage > lastPage) {
+          setDayPage(lastPage);
+          return;
+        }
+        setDayResult({ key: requestKey, date: activeDay, data });
+      } catch (err) {
+        if (current) setDayResult({ key: requestKey, date: activeDay, error: err.message });
       }
-
-      if (dayRole && String(log.role || '').toLowerCase() !== dayRole) {
-        return false;
-      }
-
-      if (
-        dayAction &&
-        !String(log.action || '').toLowerCase().includes(dayAction)
-      ) {
-        return false;
-      }
-
-      if (!term) return true;
-
-      return [
-        log.action,
-        log.details,
-        log.module,
-        log.email,
-        log.ip_address,
-        log.device,
-        log.first_name,
-        log.last_name,
-      ]
-        .filter(Boolean)
-        .some((field) => String(field).toLowerCase().includes(term));
-    });
-  }, [dayLogs, dayAction, dayStatus, dayRole, daySearch]);
+    }, dayFilters.search ? 200 : 0);
+    return () => { current = false; clearTimeout(timer); };
+  }, [activeDay, dayFilters, dayPage, requestKey]);
 
   const dayFilterCount =
-    [dayAction, dayStatus, dayRole].filter(Boolean).length +
-    (daySearch.trim() ? 1 : 0);
+    [dayAction, dayStatus, dayRole, dayFilters.search].filter(Boolean).length;
+
+  function changeDayFilter(setFilter, value) {
+    setDayPage(1);
+    setFilter(value);
+  }
 
   const handleClearDayFilters = () => {
+    setDayPage(1);
     setDaySearch('');
     setDayAction('');
     setDayStatus('');
     setDayRole('');
   };
 
-  const openDay = async (key) => {
+  const openDay = (key) => {
     if (key === 'unknown') return;
-
+    setDayResult(null);
     setActiveDay(key);
-    setDayLogs([]);
-    setDayLoading(true);
     setConfirm(null);
     handleClearDayFilters();
-
-    try {
-      const data = await getAccessLogs({
-        dateFrom: key,
-        dateTo: key,
-        limit: DAY_LIMIT,
-      });
-
-      setDayLogs(data.logs || []);
-    } catch (err) {
-      showToast(err.message || 'Unable to load logs for that day.', 'error');
-    } finally {
-      setDayLoading(false);
-    }
   };
 
   const closeDay = () => {
+    if (deleting) return;
     setActiveDay(null);
-    setDayLogs([]);
     setConfirm(null);
-    handleClearDayFilters();
   };
 
   const handleDeleteLog = async (log) => {
+    if (deleting) return;
     setDeletingId(log.id);
 
     try {
       await deleteAccessLog(log.id);
-
-      setDayLogs((prev) => prev.filter((item) => item.id !== log.id));
-      setLogs((prev) => prev.filter((item) => item.id !== log.id));
-      setTotal((prev) => Math.max(0, prev - 1));
-
+      setDayRevision((value) => value + 1);
+      await loadLogs();
       showToast('Access log deleted.', 'success');
     } catch (err) {
       showToast(err.message || 'Failed to delete the log.', 'error');
@@ -345,63 +277,43 @@ export default function AccessLogs() {
     }
   };
 
-  const handleDeleteDay = async () => {
-    if (!activeDay) return;
-
-    setDayLoading(true);
-
+  const handleBulkDelete = async () => {
+    if (deleting || !activeDay || !confirm) return;
+    setBulkDeleting(true);
     try {
-      const data = await deleteAccessLogs({
-        dateFrom: activeDay,
-        dateTo: activeDay,
-      });
-
-      setDayLogs([]);
+      const data = confirm === 'all'
+        ? await deleteAllAccessLogs()
+        : await deleteAccessLogs({ dateFrom: activeDay, dateTo: activeDay });
       setConfirm(null);
-      showToast(data.message || 'Logs for that day were deleted.', 'success');
+      setDayRevision((value) => value + 1);
       await loadLogs();
+      showToast(data.message, 'success');
     } catch (err) {
-      showToast(err.message || 'Failed to delete the logs.', 'error');
+      showToast(err.message || 'Failed to delete access logs.', 'error');
     } finally {
-      setDayLoading(false);
+      setBulkDeleting(false);
     }
   };
 
-  const handleDeleteAll = async () => {
-    setDayLoading(true);
-
+  const handleExport = async (params = {}) => {
+    if (exporting) return;
+    setExporting(true);
     try {
-      const data = await deleteAllAccessLogs();
-
-      setDayLogs([]);
-      setConfirm(null);
-      showToast(data.message || 'All access logs were deleted.', 'success');
-      await loadLogs();
+      const { blob, filename, truncated } = await fetchAccessLogsExport(exportFormat, params);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (truncated) showToast('The export contains the latest 10,000 matching records.', 'warning');
     } catch (err) {
-      showToast(err.message || 'Failed to clear the logs.', 'error');
+      showToast(err.message || 'Could not export access logs.', 'error');
     } finally {
-      setDayLoading(false);
+      setExporting(false);
     }
-  };
-
-  const handleExport = () => {
-    if (activeDay && dayView.length > 0) {
-      window.open(
-        getAccessLogsExportUrl(exportFormat, {
-          dateFrom: activeDay,
-          dateTo: activeDay,
-        }),
-        '_blank',
-      );
-      return;
-    }
-
-    if (total === 0) {
-      showToast('There are no records to export.', 'error');
-      return;
-    }
-
-    window.open(getAccessLogsExportUrl(exportFormat, {}), '_blank');
   };
 
   return (
@@ -412,7 +324,7 @@ export default function AccessLogs() {
           <h1>Access Logs</h1>
 
           <p>
-            Activity is grouped by day. Open a date to review every event
+            Activity is grouped by Philippine date. Open a date to review every event
             recorded for it and remove entries you no longer need.
           </p>
         </div>
@@ -444,8 +356,8 @@ export default function AccessLogs() {
             <button
               type="button"
               className={styles.exportBtn}
-              onClick={handleExport}
-              disabled={loading || total === 0}
+              onClick={() => handleExport()}
+              disabled={loading || exporting || total === 0}
             >
               <Download size={16} />
               Export
@@ -457,6 +369,11 @@ export default function AccessLogs() {
           <div className={styles.loading}>
             <div className={styles.spinner} />
             <span>Loading access logs...</span>
+          </div>
+        ) : logsError ? (
+          <div className={styles.empty} role="alert">
+            <p>{logsError}</p>
+            <button type="button" className={styles.exportBtn} onClick={loadLogs}>Retry</button>
           </div>
         ) : groups.length === 0 ? (
           <div className={styles.empty}>
@@ -543,8 +460,9 @@ export default function AccessLogs() {
                 <div>
                   <h2>{dayLabel(activeDay)}</h2>
                   <p>
-                    {dayView.length} of {dayLogs.length} event
-                    {dayLogs.length === 1 ? '' : 's'} shown
+                    {dayTotal > 0
+                      ? `Showing ${(dayPage - 1) * DAY_LIMIT + 1} to ${(dayPage - 1) * DAY_LIMIT + dayLogs.length} of ${dayTotal} events`
+                      : dayLoading || dayError ? '' : '0 events found'}
                   </p>
                 </div>
               </div>
@@ -553,6 +471,7 @@ export default function AccessLogs() {
                 type="button"
                 className={styles.closeButton}
                 onClick={closeDay}
+                disabled={deleting}
                 aria-label="Close day details"
               >
                 <X size={20} />
@@ -566,14 +485,14 @@ export default function AccessLogs() {
                 <input
                   placeholder="Search name, email, action or details..."
                   value={daySearch}
-                  onChange={(e) => setDaySearch(e.target.value)}
+                  onChange={(e) => changeDayFilter(setDaySearch, e.target.value)}
                 />
 
                 {daySearch && (
                   <button
                     type="button"
                     className={styles.searchClear}
-                    onClick={() => setDaySearch('')}
+                    onClick={() => changeDayFilter(setDaySearch, '')}
                     aria-label="Clear search"
                   >
                     <X size={15} />
@@ -584,11 +503,11 @@ export default function AccessLogs() {
               <select
                 className={styles.filter}
                 value={dayAction}
-                onChange={(e) => setDayAction(e.target.value)}
+                onChange={(e) => changeDayFilter(setDayAction, e.target.value)}
                 aria-label="Filter by action"
               >
                 <option value="">All Actions</option>
-                {ACTION_OPTIONS.map((action) => (
+                {actions.map((action) => (
                   <option key={action} value={action}>
                     {titleCase(action)}
                   </option>
@@ -598,7 +517,7 @@ export default function AccessLogs() {
               <select
                 className={styles.filter}
                 value={dayStatus}
-                onChange={(e) => setDayStatus(e.target.value)}
+                onChange={(e) => changeDayFilter(setDayStatus, e.target.value)}
                 aria-label="Filter by status"
               >
                 {STATUS_OPTIONS.map((option) => (
@@ -611,7 +530,7 @@ export default function AccessLogs() {
               <select
                 className={styles.filter}
                 value={dayRole}
-                onChange={(e) => setDayRole(e.target.value)}
+                onChange={(e) => changeDayFilter(setDayRole, e.target.value)}
                 aria-label="Filter by role"
               >
                 {ROLE_OPTIONS.map((option) => (
@@ -636,11 +555,21 @@ export default function AccessLogs() {
             </div>
 
             <div className={styles.panelActions}>
+              <div className={styles.exportGroup}>
+                <select className={styles.exportSelect} value={exportFormat} aria-label="Day export format"
+                  onChange={(event) => setExportFormat(event.target.value)}>
+                  {EXPORT_FORMATS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                <button type="button" className={styles.exportBtn}
+                  onClick={() => handleExport(dayFilters)} disabled={dayLoading || deleting || exporting || dayTotal === 0}>
+                  <Download size={16} /> Export day
+                </button>
+              </div>
               <button
                 type="button"
                 className={styles.dangerGhostBtn}
                 onClick={() => setConfirm('day')}
-                disabled={dayLogs.length === 0}
+                disabled={deleting || dayLoading || Boolean(dayError) || (dayTotal === 0 && !dayFilterCount)}
               >
                 <Trash2 size={16} />
                 Delete this day
@@ -650,6 +579,7 @@ export default function AccessLogs() {
                 type="button"
                 className={styles.dangerBtn}
                 onClick={() => setConfirm('all')}
+                disabled={deleting}
               >
                 <Trash2 size={16} />
                 Delete all logs
@@ -661,19 +591,24 @@ export default function AccessLogs() {
                 <div className={styles.spinner} />
                 <span>Loading logs for this day...</span>
               </div>
-            ) : dayView.length === 0 ? (
+            ) : dayError ? (
+              <div className={styles.empty} role="alert">
+                <p>{dayError}</p>
+                <button type="button" className={styles.exportBtn} onClick={() => setDayRevision((value) => value + 1)}>Retry</button>
+              </div>
+            ) : dayLogs.length === 0 ? (
               <div className={styles.empty}>
                 <ScrollText size={34} />
                 <h3>No matching events</h3>
                 <p>
-                  {dayLogs.length === 0
-                    ? 'Everything recorded for this date has been removed.'
+                  {!dayFilterCount
+                    ? 'No events are recorded for this date.'
                     : 'No events on this day match your search or filters.'}
                 </p>
               </div>
             ) : (
               <div className={styles.panelBody}>
-                {dayView.map((log) => (
+                {dayLogs.map((log) => (
                   <div className={styles.logItem} key={log.id}>
                     <div className={styles.logTime}>
                       {formatTime(log.created_at)}
@@ -719,7 +654,7 @@ export default function AccessLogs() {
                       type="button"
                       className={styles.deleteIconBtn}
                       onClick={() => handleDeleteLog(log)}
-                      disabled={deletingId === log.id}
+                      disabled={deleting}
                       aria-label={`Delete log ${log.id}`}
                       title="Delete this log"
                     >
@@ -730,6 +665,13 @@ export default function AccessLogs() {
               </div>
             )}
 
+            {dayTotal > DAY_LIMIT && (
+              <footer className={styles.dayPagination}>
+                <Pagination current={dayPage} total={dayTotal} limit={DAY_LIMIT}
+                  onPageChange={(next) => { if (!deleting) setDayPage(next); }} />
+              </footer>
+            )}
+
             {confirm && (
               <div className={styles.confirmBar}>
                 <AlertCircle size={18} />
@@ -737,7 +679,7 @@ export default function AccessLogs() {
                 <span>
                   {confirm === 'all'
                     ? 'Delete every access log in the system? This cannot be undone.'
-                    : `Delete all ${dayLogs.length} event${dayLogs.length === 1 ? '' : 's'} recorded on this day?`}
+                    : 'Delete every event recorded on this date?'}
                 </span>
 
                 <div className={styles.confirmActions}>
@@ -745,6 +687,7 @@ export default function AccessLogs() {
                     type="button"
                     className={styles.confirmCancel}
                     onClick={() => setConfirm(null)}
+                    disabled={deleting}
                   >
                     Cancel
                   </button>
@@ -752,11 +695,10 @@ export default function AccessLogs() {
                   <button
                     type="button"
                     className={styles.confirmDelete}
-                    onClick={
-                      confirm === 'all' ? handleDeleteAll : handleDeleteDay
-                    }
+                    onClick={handleBulkDelete}
+                    disabled={deleting || dayLoading}
                   >
-                    Delete
+                    {bulkDeleting ? 'Deleting...' : 'Delete'}
                   </button>
                 </div>
               </div>

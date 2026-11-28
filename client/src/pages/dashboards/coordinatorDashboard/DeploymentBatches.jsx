@@ -7,20 +7,32 @@ import styles from '../PartnerDeployments.module.css';
 
 const dateFormat = new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeZone: 'Asia/Manila' });
 const yearFormat = new Intl.DateTimeFormat('en-PH', { year: 'numeric', timeZone: 'Asia/Manila' });
+const scheduleLabels = {
+  upcoming: 'Upcoming',
+  ongoing: 'Ongoing',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+  not_scheduled: 'Not scheduled',
+};
 
 function formatDate(value) {
-  return dateFormat.format(new Date(value.length === 10 ? `${value}T00:00:00+08:00` : value));
+  if (!value) return '';
+  const date = new Date(value.length === 10 ? `${value}T00:00:00+08:00` : value);
+  return Number.isNaN(date.getTime()) ? '' : dateFormat.format(date);
 }
 
 function scheduleDates(schedule) {
-  return schedule ? `${formatDate(schedule.start)} – ${formatDate(schedule.end)}` : 'Unavailable';
+  const start = formatDate(schedule?.start);
+  const end = formatDate(schedule?.end);
+  return start && end ? `${start} – ${end}` : 'Unavailable';
 }
 
-function DeploymentBadge({ deployment }) {
-  const cancelled = deployment.schedule_status === 'cancelled';
-  const state = deployment.archived ? 'completed' : cancelled ? 'cancelled' : 'approved';
-  const label = deployment.archived ? 'Archived' : cancelled ? 'Cancelled' : 'Deployed';
-  return <span className={styles.badge} data-state={state}>{label}</span>;
+function DeploymentBadges({ deployment }) {
+  const state = ['cancelled', 'completed'].includes(deployment.status) ? deployment.status : deployment.schedule_status;
+  return <div className={styles.badges} role="group" aria-label="Deployment status">
+    <span className={styles.badge} data-state={state}>{scheduleLabels[state] || scheduleLabels.not_scheduled}</span>
+    {deployment.archived && <span className={styles.badge}>Archived</span>}
+  </div>;
 }
 
 function DeployedInstitutionCard({ deployment, onOpen }) {
@@ -28,7 +40,8 @@ function DeployedInstitutionCard({ deployment, onOpen }) {
   const details = [
     ['Assigned Teacher', deployment.teacher_name || 'Unassigned'],
     ['Assigned Supervisor', deployment.supervisor_name || 'Unassigned'],
-    ['Students Deployed', deployment.student_count],
+    ['Roster Total', deployment.student_count],
+    ['Ended Placements', deployment.ended_student_count],
     ['Attendance Records', deployment.attendance_count ?? 0],
     ['Deployment Schedule', scheduleDates(deployment.confirmed_schedule)],
   ];
@@ -38,7 +51,7 @@ function DeployedInstitutionCard({ deployment, onOpen }) {
       <span className={styles.partnerIcon}><Building2 size={21} aria-hidden="true" /></span>
       <h3 id={headingId} className={styles.partnerName}>{deployment.partner_name}</h3>
       <p className={styles.partnerMeta}>{deployment.reference}</p>
-      <DeploymentBadge deployment={deployment} />
+      <DeploymentBadges deployment={deployment} />
     </header>
     <dl className={styles.partnerDetails}>
       {details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -53,14 +66,14 @@ function DeployedInstitutionCard({ deployment, onOpen }) {
   </article>;
 }
 
-function BatchSection({ batch, onOpen }) {
+function BatchSection({ batch, onOpen, searching }) {
   const headingId = useId();
   const institutions = batch.deployments.length;
   return <section className={styles.batchGroup} id={`deployment-batch-${batch.id}`} aria-labelledby={headingId}>
     <header className={styles.batchGroupHeader}>
       <h2 id={headingId}>{batch.name}</h2>
       <p>Deployed <time dateTime={batch.created_at}>{formatDate(batch.created_at)}</time> ·{' '}
-        {institutions} {institutions === 1 ? 'institution' : 'institutions'}</p>
+        {institutions} {searching ? 'matching ' : ''}{institutions === 1 ? 'institution' : 'institutions'}</p>
     </header>
     <div className={styles.cards}>
       {batch.deployments.map((deployment) => <DeployedInstitutionCard key={deployment.request_id} deployment={deployment}
@@ -69,26 +82,33 @@ function BatchSection({ batch, onOpen }) {
   </section>;
 }
 
-function BatchRosterDialog({ batchId, deployment, onClose }) {
-  const [result, setResult] = useState({ loading: true });
+function BatchRosterDialog({ batchId, deployment, revision, onClose }) {
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState({});
 
   useEffect(() => {
     let active = true;
     partnerDeploymentApi('coordinator', `/batches/${batchId}/roster`).then(
       ({ students_by_request }) => { if (active) setResult({ students: students_by_request[deployment.request_id] || [] }); },
-      (error) => { if (active) setResult({ error: error.message }); },
+      (error) => { if (active) setResult((previous) => ({ ...previous, error: error.message })); },
     );
     return () => { active = false; };
-  }, [batchId, deployment.request_id]);
+  }, [batchId, deployment.request_id, revision, retry]);
 
   return <DeploymentDialog title={`${deployment.partner_name} · ${deployment.reference}`} onClose={onClose}>
     <p>{deployment.teacher_name || 'Unassigned teacher'} · {deployment.supervisor_name || 'Unassigned supervisor'}</p>
     <div className={styles.actions}>
-      <DeploymentBadge deployment={deployment} />
+      <DeploymentBadges deployment={deployment} />
       <span>{scheduleDates(deployment.confirmed_schedule)}</span>
     </div>
-    {result.loading && <p role="status">Loading deployed students…</p>}
-    {result.error && <p className={styles.error} role="alert">{result.error}</p>}
+    {!result.error && !result.students && <p role="status">Loading deployed students…</p>}
+    {result.error && <div className={styles.actions}>
+      <p className={styles.error} role="alert">{result.students ? `Could not refresh the roster. Showing the last loaded list. ${result.error}` : result.error}</p>
+      <button type="button" className={styles.secondary} onClick={() => {
+        setResult((previous) => ({ ...previous, error: '' }));
+        setRetry((current) => current + 1);
+      }}>Retry roster</button>
+    </div>}
     {result.students && (result.students.length ? <ul className={styles.roster} aria-label="Deployed students">
       {result.students.map((student) => <li key={student.student_id}>
         <span className={styles.studentSummary}>
@@ -102,11 +122,9 @@ function BatchRosterDialog({ batchId, deployment, onClose }) {
 }
 
 export default function DeploymentBatches() {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [result, setResult] = useState({ loading: true });
   const [revision, setRevision] = useState(0);
-  const [selectedYear, setSelectedYear] = useState('');
-  const [selectedBatchId, setSelectedBatchId] = useState('');
   const [selected, setSelected] = useState(null);
 
   useEffect(() => {
@@ -134,12 +152,19 @@ export default function DeploymentBatches() {
     ...batch, year: yearFormat.format(new Date(batch.created_at)),
   }));
   const years = [...new Set(batches.map(({ year }) => year))].sort((a, b) => Number(b) - Number(a));
-  const yearFilter = years.includes(selectedYear) ? selectedYear : '';
-  const batchOptions = yearFilter ? batches.filter(({ year }) => year === yearFilter) : batches;
-  const batchFilter = batchOptions.some(({ id }) => String(id) === selectedBatchId) ? selectedBatchId : '';
-  const visibleBatches = batchFilter ? batchOptions.filter(({ id }) => String(id) === batchFilter) : batchOptions;
   const linkedBatch = params.get('batch');
-  const showLinkedBatch = visibleBatches.some(({ id }) => String(id) === linkedBatch);
+  const linkedBatchRecord = batches.find(({ id }) => String(id) === linkedBatch);
+  const selectedYear = params.get('year');
+  const yearFilter = linkedBatchRecord?.year || (years.includes(selectedYear) ? selectedYear : '');
+  const batchOptions = yearFilter ? batches.filter(({ year }) => year === yearFilter) : batches;
+  const scopedBatches = linkedBatchRecord ? [linkedBatchRecord] : batchOptions;
+  const search = params.get('search') || '';
+  const query = search.trim().toLowerCase();
+  const visibleBatches = query ? scopedBatches.map((batch) => ({
+    ...batch,
+    deployments: batch.deployments.filter(({ partner_name }) => partner_name.toLowerCase().includes(query)),
+  })).filter(({ deployments }) => deployments.length) : scopedBatches;
+  const showLinkedBatch = Boolean(linkedBatchRecord);
   const deployment = batches.find(({ id }) => id === selected?.batchId)?.deployments
     .find(({ request_id }) => request_id === selected.requestId);
 
@@ -147,11 +172,15 @@ export default function DeploymentBatches() {
     if (showLinkedBatch) document.getElementById(`deployment-batch-${linkedBatch}`)?.scrollIntoView({ block: 'nearest' });
   }, [linkedBatch, showLinkedBatch]);
 
-  function changeYear(year) {
-    setSelectedYear(year);
-    if (year && !batches.some((batch) => batch.year === year && String(batch.id) === selectedBatchId)) {
-      setSelectedBatchId('');
-    }
+  function updateFilters(fields) {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      for (const [key, value] of Object.entries(fields)) {
+        if (value) next.set(key, value);
+        else next.delete(key);
+      }
+      return next;
+    }, { replace: true, preventScrollReset: true });
   }
 
   return <main className={`${styles.page} ${styles.coordinatorPage}`}>
@@ -162,25 +191,33 @@ export default function DeploymentBatches() {
       </div>
       <div className={styles.batchHeaderActions}>
         {years.length > 0 && <label className={styles.batchHeaderFilter}>Deployment year
-          <select value={yearFilter} onChange={(event) => changeYear(event.target.value)}>
+          <select value={yearFilter} onChange={(event) => updateFilters({ year: event.target.value, batch: '' })}>
             <option value="">All years</option>
             {years.map((year) => <option key={year} value={year}>{year}</option>)}
           </select>
         </label>}
         {batchOptions.length > 0 && <label className={styles.batchHeaderFilter}>Batch
-          <select value={batchFilter} onChange={(event) => setSelectedBatchId(event.target.value)}>
+          <select value={linkedBatchRecord ? linkedBatch : ''} onChange={(event) => updateFilters({ batch: event.target.value, year: yearFilter })}>
             <option value="">All batches</option>
             {batchOptions.map((batch) => <option key={batch.id} value={batch.id}>{batch.name}</option>)}
           </select>
+        </label>}
+        {batches.length > 0 && <label className={`${styles.batchHeaderFilter} ${styles.batchPartnerSearch}`}>Search partner name
+          <input type="search" value={search} maxLength={255} onChange={(event) => updateFilters({ search: event.target.value })} />
         </label>}
         <Link className={styles.primary} to="/dashboard/coordinator/deployment?stage=completed">Create Batch</Link>
       </div>
     </header>
     {result.loading && <p role="status">Loading batches…</p>}
     {result.error && <p className={styles.error} role="alert">{result.error}</p>}
-    {visibleBatches.map((batch) => <BatchSection key={batch.id} batch={batch} onOpen={setSelected} />)}
+    {result.batches && !result.error && linkedBatch && !linkedBatchRecord && <div className={styles.actions}>
+      <p className={styles.notice} role="status">The linked batch is unavailable.</p>
+      <button type="button" className={styles.secondary} onClick={() => updateFilters({ batch: '', year: '', search: '' })}>Show all batches</button>
+    </div>}
+    {visibleBatches.map((batch) => <BatchSection key={batch.id} batch={batch} onOpen={setSelected} searching={Boolean(query)} />)}
     {result.batches && batches.length === 0 && <p className={styles.hint}>No batches have been deployed yet.</p>}
-    {deployment && <BatchRosterDialog key={deployment.request_id} batchId={selected.batchId} deployment={deployment}
+    {batches.length > 0 && query && visibleBatches.length === 0 && <p className={styles.hint} role="status">No partners match this search.</p>}
+    {deployment && <BatchRosterDialog key={`${selected.batchId}:${deployment.request_id}`} batchId={selected.batchId} deployment={deployment} revision={revision}
       onClose={() => setSelected(null)} />}
   </main>;
 }

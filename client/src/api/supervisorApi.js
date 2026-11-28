@@ -39,6 +39,16 @@ export async function getSupervisorBatches() {
   return apiFetch('/batches');
 }
 
+// Update only the daily Time In / Time Out windows for a deployment. Total hours
+// remain owned by the coordinator. Notifies the coordinator and supervisor.
+export async function updateSupervisorBatchWindows(requestId, windows) {
+  return apiFetch(`/batches/${requestId}/attendance-windows`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(windows),
+  });
+}
+
 // Attendance of one batch's students, grouped by immersion day.
 export async function getSupervisorBatchAttendance(requestId, { from, to, source } = {}) {
   const params = new URLSearchParams();

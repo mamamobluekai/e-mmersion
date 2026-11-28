@@ -1,44 +1,53 @@
 .page {
   composes: page from '../About.module.css';
-  padding: 24px;
+  padding: 0 24px 24px;
 }
 
-.pageHeader {
+.inboxTabs {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 24px;
-  padding: 22px 24px;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.inboxTabs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
   border: 1px solid var(--about-border);
-  border-radius: 16px;
+  border-radius: 10px;
   background: #fff;
   color: var(--about-ink);
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-decoration: none;
 }
 
-html[data-theme='dark'] .pageHeader {
+.inboxTabs a:is(:hover, [aria-current='page']) {
+  border-color: #8b1e2d;
+  color: #8b1e2d;
+}
+
+.inboxTabs a[aria-current='page'] {
+  background: #fff7f8;
+}
+
+.inboxTabs span {
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+html[data-theme='dark'] .inboxTabs a {
   border-color: var(--wim-border);
-  background: var(--wim-bg-raised);
+  background: var(--wim-bg-surface);
   color: var(--wim-text-strong);
 }
 
-.pageHeader h1 {
-  margin: 0;
-  font-size: 1.85rem;
-  font-weight: 780;
-  letter-spacing: -0.035em;
-  line-height: 1.15;
+html[data-theme='dark'] .inboxTabs a:is(:hover, [aria-current='page']) {
+  border-color: var(--wim-border-strong);
+  background: var(--wim-bg-hover);
 }
-
-.pageHeader p {
-  margin: 8px 0 0;
-  max-width: 700px;
-  font-size: 0.95rem;
-  line-height: 1.6;
-  color: #596579;
-}
-
-html[data-theme='dark'] .pageHeader p { color: var(--wim-text-secondary); }
 
 .statsRow {
   display: grid;
@@ -55,11 +64,12 @@ html[data-theme='dark'] .pageHeader p { color: var(--wim-text-secondary); }
   border: 1px solid var(--about-border);
   border-radius: 14px;
   background: #fff;
+  text-align: start;
   cursor: pointer;
   transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
 }
 
-.statCard:hover {
+.statCard:is(:hover, [aria-pressed='true']) {
   border-color: #8b1e2d;
   box-shadow: 0 4px 12px rgb(139 30 45 / 10%);
   transform: translateY(-1px);
@@ -70,7 +80,7 @@ html[data-theme='dark'] .statCard {
   background: var(--wim-bg-surface);
 }
 
-.statCard:hover html[data-theme='dark'] .statCard {
+html[data-theme='dark'] .statCard:is(:hover, [aria-pressed='true']) {
   border-color: var(--wim-border-strong);
   box-shadow: 0 4px 12px rgb(0 0 0 / 20%);
 }

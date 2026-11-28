@@ -97,6 +97,7 @@ function parseSheetRows(buffer, type) {
   }
 
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  if (!sheet) return { ok: false, error: 'Excel file is empty.' };
   const rawRows = xlsx.utils.sheet_to_json(sheet, { defval: '' });
 
   if (!rawRows.length) return { ok: false, error: 'Excel file is empty.' };
@@ -128,7 +129,7 @@ function parseSheetRows(buffer, type) {
   }
 
   const rows = rawRows.map((raw) => {
-    const row = {};
+    const row = { rowNumber: raw.__rowNum__ + 1 };
     headerMap.forEach(({ header, field }) => {
       row[field] = String(raw[header] ?? '').trim();
     });
@@ -138,6 +139,4 @@ function parseSheetRows(buffer, type) {
   return { ok: true, rows };
 }
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-module.exports = { parseSheetRows, EMAIL_REGEX, FIELD_LABELS, REQUIRED_BY_TYPE };
+module.exports = { parseSheetRows, FIELD_LABELS, REQUIRED_BY_TYPE };

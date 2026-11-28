@@ -10,6 +10,7 @@ const { loginValidation, handleValidation } = require('../validators/auth.valida
 
 const {
   getAllUsers,
+  getUserDirectorySummary,
   getCoordinators,
   getUsersByStatus,
   createAdmin,
@@ -61,6 +62,7 @@ const { listMonitoring, monitoringDetail } = require('../controllers/adminContol
 const { listAttendancePartners, attendancePartner, attendanceDay } = require('../controllers/adminContollers/studentAttendance.controller');
 const {
   listAccountProblemReports,
+  getAccountProblemReportStats,
   resolveAccountProblemReport,
   archiveReportedStudent,
 } = require('../controllers/accountProblem.controller');
@@ -99,7 +101,9 @@ router.get('/student-attendance/:partnerId', attendancePartner);
 router.get('/student-attendance/:partnerId/day', attendanceDay);
 
 router.get('/users', getAllUsers);
+router.get('/users/summary', getUserDirectorySummary);
 router.get('/account-problems', listAccountProblemReports);
+router.get('/account-problems/stats', getAccountProblemReportStats);
 router.patch('/account-problems/:reportId/resolve', resolveAccountProblemReport);
 router.post('/account-problems/:reportId/archive-student', archiveReportedStudent);
 router.post('/users', createUser);

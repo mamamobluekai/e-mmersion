@@ -1,5 +1,13 @@
 # e-mmersion
 
+## Admin overview deployment
+
+Apply [migration 057](server/db/migrations/057_admin_overview_metrics.sql) before deploying the updated server. It adds a metrics snapshot to future period archives. Earlier archives can still show the headcounts and attendance saved at the time. Historical requirement approval totals and counts of missing attendance are unavailable when that data was never saved.
+
+```powershell
+node server/scripts/runMigration.js db/migrations/057_admin_overview_metrics.sql
+```
+
 ## Teacher intake and Coordinator viewing
 
 Teachers use **Upload Students** for Excel imports, account approvals, credential resends, email corrections, and archives. Each imported student keeps the uploading teacher's identity. Teachers also see requirements for the students on their active deployment rosters.

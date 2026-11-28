@@ -1,6 +1,6 @@
 ﻿import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { getSupervisorBatches } from '../../../api/supervisorApi';
+import { getSupervisorBatches, updateSupervisorBatchWindows } from '../../../api/supervisorApi';
 import styles from './SupervisorSchedule.module.css';
 
 const monthFormatter = new Intl.DateTimeFormat('en-PH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -92,6 +92,11 @@ function WorkdayCalendar({ dates }) {
 export default function SupervisorSchedule() {
   const [result, setResult] = useState(null);
   const [selectedId, setSelectedId] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -105,6 +110,48 @@ export default function SupervisorSchedule() {
   const batches = result?.batches || [];
   const deployment = batches.find(({ request_id }) => String(request_id) === selectedId) || batches[0];
   const schedule = deployment?.confirmed_schedule;
+
+  // Reset any in-progress edit when the supervisor switches deployment.
+  useEffect(() => { setEditing(false); setDraft(null); setError(''); setNotice(''); }, [deployment?.request_id]);
+
+  const startEdit = () => {
+    setDraft({
+      time_in_open: schedule.windows.time_in_open,
+      time_in_close: schedule.windows.time_in_close,
+      time_out_open: schedule.windows.time_out_open,
+      time_out_close: schedule.windows.time_out_close,
+    });
+    setError('');
+    setNotice('');
+    setEditing(true);
+  };
+
+  const cancelEdit = () => { setEditing(false); setDraft(null); setError(''); };
+
+  const handleSave = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      const { windows } = await updateSupervisorBatchWindows(deployment.request_id, draft);
+      setResult((prev) => ({
+        ...prev,
+        batches: (prev?.batches || []).map((batch) =>
+          String(batch.request_id) === String(deployment.request_id)
+            ? { ...batch, confirmed_schedule: { ...batch.confirmed_schedule, windows } }
+            : batch),
+      }));
+      setEditing(false);
+      setDraft(null);
+      setNotice('Attendance hours updated. The coordinator and supervisor have been notified.');
+    } catch (err) {
+      setError(err.message || 'Could not save changes.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateDraft = (key) => (event) => setDraft((prev) => ({ ...prev, [key]: event.target.value }));
 
   return <div className={styles.page}>
     <div className={styles.pageHeader}>
@@ -124,15 +171,42 @@ export default function SupervisorSchedule() {
     {schedule && <section className={styles.card} aria-label="Agreed attendance schedule">
       <div className={styles.scheduleLayout}>
         <section className={styles.attendanceHours}>
-          <h2>Attendance hours</h2>
+          <div className={styles.hoursHeader}>
+            <h2>Attendance hours</h2>
+            {!editing && <button type="button" className={styles.editButton} onClick={startEdit}>Edit</button>}
+          </div>
           <p className={styles.hoursSummary}>
             <strong>{schedule.required_hours ?? 80}</strong> total hours
             {' · '}<strong>{schedule.daily_hours}</strong> creditable hours per workday
           </p>
-          <div className={styles.clocks}>
+          {editing ? <form className={styles.editForm} onSubmit={handleSave}>
+            <div className={styles.windowFields}>
+              <label className={styles.windowField}>Time in
+                <span className={styles.windowPair}>
+                  <input type="time" value={draft.time_in_open} onChange={updateDraft('time_in_open')} required />
+                  <span aria-hidden="true">–</span>
+                  <input type="time" value={draft.time_in_close} onChange={updateDraft('time_in_close')} required />
+                </span>
+              </label>
+              <label className={styles.windowField}>Time out
+                <span className={styles.windowPair}>
+                  <input type="time" value={draft.time_out_open} onChange={updateDraft('time_out_open')} required />
+                  <span aria-hidden="true">–</span>
+                  <input type="time" value={draft.time_out_close} onChange={updateDraft('time_out_close')} required />
+                </span>
+              </label>
+            </div>
+            {error && <p className={styles.formError} role="alert">{error}</p>}
+            <div className={styles.formActions}>
+              <button type="submit" className={styles.saveButton} disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
+              <button type="button" className={styles.cancelButton} onClick={cancelEdit} disabled={saving}>Cancel</button>
+            </div>
+            <p className={styles.formHint}>Saving notifies the coordinator and supervisor. Total hours are set by the coordinator.</p>
+          </form> : <div className={styles.clocks}>
             <ClockWindow label="Time in" opens={schedule.windows.time_in_open} closes={schedule.windows.time_in_close} />
             <ClockWindow label="Time out" opens={schedule.windows.time_out_open} closes={schedule.windows.time_out_close} />
-          </div>
+          </div>}
+          {notice && !editing && <p className={styles.formNotice} role="status">{notice}</p>}
         </section>
         <section className={styles.workdays}>
           <h2>Workdays</h2>

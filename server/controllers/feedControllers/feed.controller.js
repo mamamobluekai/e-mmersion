@@ -1,9 +1,12 @@
 const pool = require('../../db');
 const cloudinary = require('../../db/cloudinary');
 const streamifier = require('streamifier');
-const { createNotification } = require('../../services/notification.service');
+const { ensureNotificationSchema, refreshUserNotifications } = require('../../services/notification.service');
+
+let feedTablesReady;
 
 async function ensureFeedTables() {
+  if (feedTablesReady) return feedTablesReady;
   const ddl = `
     CREATE TABLE IF NOT EXISTS feed_posts (
       id SERIAL PRIMARY KEY,
@@ -67,15 +70,19 @@ async function ensureFeedTables() {
     CREATE INDEX IF NOT EXISTS idx_feed_survey_responses_post ON feed_survey_responses(post_id);
   `;
 
-  await pool.query(ddl);
+  feedTablesReady = pool.query(ddl).catch((err) => {
+    feedTablesReady = null;
+    throw err;
+  });
+  return feedTablesReady;
 }
 
 async function getPosts(req, res) {
-  await ensureFeedTables();
   try {
-    const { type, search, sort = 'latest' } = req.query;
-    const page = Number(req.query.page) || 1;
-    const limit = Number(req.query.limit) || 10;
+    await ensureFeedTables();
+    const { type, search, author, post, sort = 'latest' } = req.query;
+    const page = Math.max(1, Math.min(100000, parseInt(req.query.page, 10) || 1));
+    const limit = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 10));
 
     const filters = [];
     const values = [];
@@ -85,6 +92,14 @@ async function getPosts(req, res) {
       filters.push(`p.post_type = $${i}`);
       values.push(type);
       i += 1;
+    }
+    if (post !== undefined) {
+      const id = Number(post);
+      if (!Number.isInteger(id) || id < 1 || id > 2147483647) {
+        return res.status(404).json({ error: 'Announcement not found.' });
+      }
+      filters.push(`p.id = $${i++}`);
+      values.push(id);
     }
     if (search) {
       const like = `%${search}%`;
@@ -97,6 +112,10 @@ async function getPosts(req, res) {
       filters.push(`(p.audience = 'all' OR p.audience = $${i} OR p.author_id = $${i + 1})`);
       values.push(String(req.user.role || '').toLowerCase(), req.user.id);
       i += 2;
+    }
+    if (author === 'own' || author === 'others') {
+      filters.push(`p.author_id ${author === 'own' ? '=' : '<>'} $${i++}`);
+      values.push(req.user.id);
     }
 
     const whereClause = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
@@ -125,7 +144,7 @@ async function getPosts(req, res) {
     LEFT JOIN feed_comments c_fc ON c_fc.post_id = p.id
     ${whereClause}
     GROUP BY p.id, u_a.role, s.first_name, s.last_name, t.first_name, t.last_name, a.first_name, a.last_name, sup.first_name, sup.last_name, c.first_name, c.last_name
-    ORDER BY ${pinnedFirst}p.created_at DESC
+    ORDER BY ${pinnedFirst}p.created_at DESC NULLS LAST, p.id DESC
     LIMIT $${i + 1} OFFSET $${i + 2}
   `;
 
@@ -151,8 +170,8 @@ async function getPosts(req, res) {
 }
 
 async function getPostById(req, res) {
-  await ensureFeedTables();
   try {
+    await ensureFeedTables();
     const { id } = req.params;
     const viewerRole = String(req.user.role || '').toLowerCase();
     let query = `
@@ -186,45 +205,87 @@ async function getPostById(req, res) {
   }
 }
 
-async function createPost(authorId, postData) {
+async function canViewPost(req, res, next) {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) {
+    return res.status(404).json({ error: 'Post not found.' });
+  }
+  try {
+    await ensureFeedTables();
+    const { rowCount } = await pool.query(
+      `SELECT 1 FROM feed_posts WHERE id = $1
+       AND ($2 = 'admin' OR audience IN ('all', $2) OR author_id = $3)`,
+      [id, req.user.role, req.user.id],
+    );
+    if (!rowCount) return res.status(404).json({ error: 'Post not found.' });
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function writeAnnouncement(write, notificationTitle) {
   await ensureFeedTables();
-  const { postType, title, content, imageUrl, linkUrl, linkTitle, linkDescription, linkDomain, linkThumbnail, audience } = postData;
-  const result = await pool.query(
-    `INSERT INTO feed_posts (author_id, post_type, title, content, image_url, link_url, link_title, link_description, link_domain, link_thumbnail, audience)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-     RETURNING *`,
-    [authorId, postType || 'announcement', title || null, content, imageUrl || null, linkUrl || null, linkTitle || null, linkDescription || null, linkDomain || null, linkThumbnail || null, audience || 'all']
-  );
-  const post = result.rows[0];
-  const recipients = await pool.query(
-    `SELECT id, LOWER(role) AS role FROM users
-     WHERE status IN ('approved', 'active')
-       AND ($1 = 'all' OR LOWER(role) = $1)
-       AND id <> $2`,
-    [post.audience, authorId]
-  );
-  await Promise.all(recipients.rows.map((recipient) => createNotification({
-    userId: recipient.id,
-    title: post.title || 'New announcement',
-    message: post.content,
-    type: 'announcement',
-    category: 'announcement',
-    actionUrl: recipient.role === 'admin' ? '/dashboard/admin' : `/dashboard/${recipient.role}/announcements`,
-    relatedUserId: authorId,
-    entityType: 'feed_post',
-    entityId: post.id,
-    eventKey: `feed-post:${post.id}:created`,
-  })));
+  await ensureNotificationSchema();
+  const client = await pool.connect();
+  let post;
+  const changedUsers = new Set();
+  try {
+    await client.query('BEGIN');
+    post = await write(client);
+    if (post) {
+      const { rows: previous } = await client.query(
+        `DELETE FROM notifications WHERE entity_type = 'feed_post' AND entity_id = $1 RETURNING user_id`,
+        [post.id],
+      );
+      previous.forEach(({ user_id }) => changedUsers.add(user_id));
+      if (notificationTitle) {
+        const { rows: recipients } = await client.query(
+          `INSERT INTO notifications
+            (user_id, title, message, type, category, action_url, related_user_id, entity_type, entity_id, event_key)
+           SELECT id, $1, $2, 'announcement', 'announcement',
+             CASE WHEN lower(role) = 'admin' THEN '/dashboard/admin'
+                  ELSE '/dashboard/' || lower(role) || '/announcements?post=' || $4::int END,
+             $3, 'feed_post', $4, $5
+           FROM users WHERE status IN ('approved', 'active')
+             AND ($6 = 'all' OR lower(role) = $6) AND id <> $3
+           RETURNING user_id`,
+          [post.title || notificationTitle, post.content, post.author_id, post.id, `feed-post:${post.id}:current`, post.audience],
+        );
+        recipients.forEach(({ user_id }) => changedUsers.add(user_id));
+      }
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+  for (const userId of changedUsers) refreshUserNotifications(userId);
   return post;
 }
 
+async function createPost(authorId, postData) {
+  const { postType, title, content, imageUrl, linkUrl, linkTitle, linkDescription, linkDomain, linkThumbnail, audience } = postData;
+  return writeAnnouncement(async (client) => {
+    const result = await client.query(
+      `INSERT INTO feed_posts (author_id, post_type, title, content, image_url, link_url, link_title, link_description, link_domain, link_thumbnail, audience)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       RETURNING *`,
+      [authorId, postType || 'announcement', title || null, content, imageUrl || null, linkUrl || null, linkTitle || null, linkDescription || null, linkDomain || null, linkThumbnail || null, audience || 'all'],
+    );
+    return result.rows[0];
+  }, 'New announcement');
+}
+
 async function updatePost(id, authorId, postData) {
-  await ensureFeedTables();
   const { postType, title, content, imageUrl, linkUrl, linkTitle, linkDescription, linkDomain, linkThumbnail, audience, isPinned } = postData;
-  const result = await pool.query(
-    `UPDATE feed_posts
+  return writeAnnouncement(async (client) => {
+    const result = await client.query(
+      `UPDATE feed_posts
      SET post_type = COALESCE($1, post_type),
-         title = COALESCE($2, title),
+         title = CASE WHEN $2::text IS NULL THEN title ELSE NULLIF($2, '') END,
          content = COALESCE($3, content),
          image_url = COALESCE($4, image_url),
          link_url = COALESCE($5, link_url),
@@ -237,40 +298,19 @@ async function updatePost(id, authorId, postData) {
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $12 AND author_id = $13
      RETURNING *`,
-    [postType, title, content, imageUrl, linkUrl, linkTitle, linkDescription, linkDomain, linkThumbnail, audience, isPinned, id, authorId]
-  );
-  const post = result.rows[0] || null;
-  if (post) {
-    const recipients = await pool.query(
-      `SELECT id, LOWER(role) AS role FROM users
-       WHERE status IN ('approved', 'active')
-         AND ($1 = 'all' OR LOWER(role) = $1)
-         AND id <> $2`,
-      [post.audience, authorId]
+      [postType, title, content, imageUrl, linkUrl, linkTitle, linkDescription, linkDomain, linkThumbnail, audience, isPinned, id, authorId],
     );
-    await Promise.all(recipients.rows.map((recipient) => createNotification({
-      userId: recipient.id,
-      title: post.title || 'Announcement updated',
-      message: post.content,
-      type: 'announcement',
-      category: 'announcement',
-      actionUrl: recipient.role === 'admin' ? '/dashboard/admin' : `/dashboard/${recipient.role}/announcements`,
-      relatedUserId: authorId,
-      entityType: 'feed_post',
-      entityId: post.id,
-      eventKey: `feed-post:${post.id}:updated:${new Date(post.updated_at).getTime()}`,
-    })));
-  }
-  return post;
+    return result.rows[0] || null;
+  }, 'Announcement updated');
 }
 
 async function deletePost(id, authorId) {
-  await ensureFeedTables();
-  const result = await pool.query(
-    `DELETE FROM feed_posts WHERE id = $1 AND author_id = $2 RETURNING id`,
-    [id, authorId]
-  );
-  return result.rows[0] || null;
+  return writeAnnouncement(async (client) => {
+    const result = await client.query(
+      `DELETE FROM feed_posts WHERE id = $1 AND author_id = $2 RETURNING id`, [id, authorId],
+    );
+    return result.rows[0] || null;
+  });
 }
 
 async function togglePinPost(id, authorId) {
@@ -292,7 +332,7 @@ async function toggleLike(postId, userId) {
     await pool.query(`DELETE FROM feed_likes WHERE post_id = $1 AND user_id = $2`, [postId, userId]);
     return { liked: false };
   }
-  await pool.query(`INSERT INTO feed_likes (post_id, user_id) VALUES ($1, $2)`, [postId, userId]);
+  await pool.query(`INSERT INTO feed_likes (post_id, user_id) VALUES ($1, $2) ON CONFLICT (post_id, user_id) DO NOTHING`, [postId, userId]);
   return { liked: true };
 }
 
@@ -324,30 +364,32 @@ async function createComment(postId, userId, content, parentCommentId = null) {
   await ensureFeedTables();
   const result = await pool.query(
     `INSERT INTO feed_comments (post_id, user_id, content, parent_comment_id)
-     VALUES ($1, $2, $3, $4)
+     SELECT $1, $2, $3, $4::int WHERE $4::int IS NULL OR EXISTS (
+       SELECT 1 FROM feed_comments WHERE id = $4 AND post_id = $1
+     )
      RETURNING *`,
     [postId, userId, content, parentCommentId]
-  );
-  return result.rows[0];
-}
-
-async function updateComment(id, userId, content) {
-  await ensureFeedTables();
-  const result = await pool.query(
-    `UPDATE feed_comments
-     SET content = $1, updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2 AND user_id = $3
-     RETURNING id, post_id, user_id, parent_comment_id, content, created_at, updated_at`,
-    [content, id, userId]
   );
   return result.rows[0] || null;
 }
 
-async function deleteComment(id, userId) {
+async function updateComment(id, userId, content, postId) {
   await ensureFeedTables();
   const result = await pool.query(
-    `DELETE FROM feed_comments WHERE id = $1 AND user_id = $2 RETURNING id`,
-    [id, userId]
+    `UPDATE feed_comments
+     SET content = $1, updated_at = CURRENT_TIMESTAMP
+     WHERE id = $2 AND user_id = $3 AND post_id = $4
+     RETURNING id, post_id, user_id, parent_comment_id, content, created_at, updated_at`,
+    [content, id, userId, postId]
+  );
+  return result.rows[0] || null;
+}
+
+async function deleteComment(id, userId, postId) {
+  await ensureFeedTables();
+  const result = await pool.query(
+    `DELETE FROM feed_comments WHERE id = $1 AND user_id = $2 AND post_id = $3 RETURNING id`,
+    [id, userId, postId]
   );
   return result.rows[0] || null;
 }
@@ -430,6 +472,7 @@ function extractLinkPreview(url) {
 module.exports = {
   getPosts,
   getPostById,
+  canViewPost,
   createPost,
   updatePost,
   deletePost,

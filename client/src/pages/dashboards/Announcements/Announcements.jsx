@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Bell, CalendarDays, Edit3, Heart, History, Megaphone, MessageCircle, Plus, Trash2, X } from 'lucide-react';
 import { createFeedPost, deleteFeedPost, getFeedPosts, getPostComments, likeFeedPost, updateFeedPost } from '../../../api/feedApi';
 import CommentList from '../../../components/social/CommentList';
@@ -23,12 +24,19 @@ function formatDate(value) {
 }
 
 const emptyForm = { title: '', content: '', audience: 'all' };
+const PAGE_SIZE = 50;
 
 export default function Announcements({ user }) {
   const canManage = STAFF_ROLES.has(user?.role);
+  const [params, setParams] = useSearchParams();
+  const linkedPost = params.get('post');
   const [announcements, setAnnouncements] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [formError, setFormError] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [revision, setRevision] = useState(0);
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -40,34 +48,60 @@ export default function Announcements({ user }) {
   const [commentsTotals, setCommentsTotals] = useState({});
   const [commentsByPost, setCommentsByPost] = useState({});
   const [openComments, setOpenComments] = useState({});
-
-  const loadAnnouncements = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const data = await getFeedPosts({
-        type: 'announcement',
-        sort: 'latest',
-        page: 1,
-        limit: 50,
-      });
-      const posts = data.posts || [];
-      setAnnouncements(posts);
-      setLikedPosts(Object.fromEntries(posts.map((post) => [post.id, Boolean(post.viewer_liked)])));
-      setLikesTotals(Object.fromEntries(posts.map((post) => [post.id, Number(post.likes_count) || 0])));
-      setCommentsTotals(Object.fromEntries(posts.map((post) => [post.id, Number(post.comments_count) || 0])));
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [pendingLikes, setPendingLikes] = useState({});
+  const [pendingComments, setPendingComments] = useState({});
 
   useEffect(() => {
-    loadAnnouncements();
-  }, [loadAnnouncements]);
+    const controller = new AbortController();
+    async function load() {
+      setLoading(true);
+      setError('');
+      try {
+        const data = await getFeedPosts({
+          type: 'announcement',
+          sort: 'latest',
+          page: linkedPost ? 1 : page,
+          limit: PAGE_SIZE,
+          ...(linkedPost ? { post: linkedPost } : { author: canManage && showOwnAnnouncements ? 'own' : 'others' }),
+        }, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const posts = data.posts || [];
+        const count = data.pagination?.total ?? posts.length;
+        const lastPage = Math.max(1, Math.ceil(count / PAGE_SIZE));
+        setTotal(count);
+        if (!linkedPost && page > lastPage) {
+          setPage(lastPage);
+          return;
+        }
+        setAnnouncements(posts);
+        setLikedPosts(Object.fromEntries(posts.map((post) => [post.id, Boolean(post.viewer_liked)])));
+        setLikesTotals(Object.fromEntries(posts.map((post) => [post.id, Number(post.likes_count) || 0])));
+        setCommentsTotals(Object.fromEntries(posts.map((post) => [post.id, Number(post.comments_count) || 0])));
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setAnnouncements([]);
+          setTotal(0);
+          setError(err.message);
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [canManage, linkedPost, page, revision, showOwnAnnouncements, user?.id]);
+
+  const leaveLinkedPost = () => {
+    if (!linkedPost) return;
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete('post');
+      return next;
+    });
+  };
 
   const resetForm = () => {
+    setFormError('');
     setForm(emptyForm);
     setEditingId(null);
     setModalOpen(false);
@@ -77,7 +111,7 @@ export default function Announcements({ user }) {
     event.preventDefault();
     if (!form.content.trim() || saving) return;
     setSaving(true);
-    setError('');
+    setFormError('');
     try {
       const payload = {
         postType: 'announcement',
@@ -92,15 +126,18 @@ export default function Announcements({ user }) {
       }
       resetForm();
       setShowOwnAnnouncements(true);
-      await loadAnnouncements();
+      setPage(1);
+      leaveLinkedPost();
+      setRevision((value) => value + 1);
     } catch (err) {
-      setError(err.message);
+      setFormError(err.message);
     } finally {
       setSaving(false);
     }
   };
 
   const startEdit = (announcement) => {
+    setFormError('');
     setEditingId(announcement.id);
     setForm({
       title: announcement.title || '',
@@ -117,7 +154,7 @@ export default function Announcements({ user }) {
     try {
       await deleteFeedPost(id);
       if (editingId === id) resetForm();
-      await loadAnnouncements();
+      setRevision((value) => value + 1);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -126,6 +163,7 @@ export default function Announcements({ user }) {
   };
 
   const handleLike = async (post) => {
+    setPendingLikes((current) => ({ ...current, [post.id]: true }));
     try {
       const result = await likeFeedPost(post.id);
       setLikedPosts((current) => ({ ...current, [post.id]: result.liked }));
@@ -135,6 +173,8 @@ export default function Announcements({ user }) {
       }));
     } catch (err) {
       setError(err.message);
+    } finally {
+      setPendingLikes((current) => ({ ...current, [post.id]: false }));
     }
   };
 
@@ -143,12 +183,15 @@ export default function Announcements({ user }) {
       setOpenComments((current) => ({ ...current, [postId]: false }));
       return;
     }
+    setPendingComments((current) => ({ ...current, [postId]: true }));
     try {
       const data = await getPostComments(postId);
       setCommentsByPost((current) => ({ ...current, [postId]: data.comments || [] }));
       setOpenComments((current) => ({ ...current, [postId]: true }));
     } catch (err) {
       setError(err.message);
+    } finally {
+      setPendingComments((current) => ({ ...current, [postId]: false }));
     }
   };
 
@@ -190,13 +233,7 @@ export default function Announcements({ user }) {
     }));
   };
 
-  const ownAnnouncements = announcements.filter(
-    (announcement) => String(announcement.author_id) === String(user?.id),
-  );
-  const otherAnnouncements = announcements.filter(
-    (announcement) => String(announcement.author_id) !== String(user?.id),
-  );
-  const visibleAnnouncements = canManage && showOwnAnnouncements ? ownAnnouncements : otherAnnouncements;
+  const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <div className={styles.page}>
@@ -220,27 +257,34 @@ export default function Announcements({ user }) {
           <button
             type="button"
             className={styles.secondaryButton}
-            onClick={() => setShowOwnAnnouncements((current) => !current)}
+            onClick={() => {
+              leaveLinkedPost();
+              setPage(1);
+              setShowOwnAnnouncements((current) => !current);
+            }}
           >
             <History size={16} /> {showOwnAnnouncements ? 'View other announcements' : 'View your created announcements'}
           </button>
         </div>
       )}
+      {linkedPost && <div className={styles.pageActions}>
+        <button type="button" className={styles.secondaryButton} onClick={leaveLinkedPost}>Back to announcements</button>
+      </div>}
 
       {error && <div className={styles.errorAlert} role="alert">{error}</div>}
 
       <section className={styles.listSection}>
       {loading ? (
           <div className={styles.state}>Loading announcements...</div>
-        ) : visibleAnnouncements.length === 0 ? (
+        ) : announcements.length === 0 ? (
           <div className={styles.state}>
             <Bell size={24} />
-            <strong>{canManage && showOwnAnnouncements ? 'You have not created any announcements' : 'No role announcements yet'}</strong>
-            <span>New announcements will appear here.</span>
+            <strong>{linkedPost ? 'This announcement is unavailable' : canManage && showOwnAnnouncements ? 'You have not created any announcements' : 'No role announcements yet'}</strong>
+            {!linkedPost && <span>New announcements will appear here.</span>}
           </div>
         ) : (
           <div className={styles.list}>
-            {visibleAnnouncements.map((announcement) => {
+            {announcements.map((announcement) => {
               const isAuthor = canManage && String(announcement.author_id) === String(user?.id);
 
               return (
@@ -261,6 +305,7 @@ export default function Announcements({ user }) {
                         type="button"
                         className={`${styles.engagementButton} ${likedPosts[announcement.id] ? styles.engagementButtonLiked : ''}`}
                         onClick={() => handleLike(announcement)}
+                        disabled={pendingLikes[announcement.id]}
                         aria-pressed={Boolean(likedPosts[announcement.id])}
                       >
                         <Heart size={18} />
@@ -270,6 +315,7 @@ export default function Announcements({ user }) {
                         type="button"
                         className={styles.engagementButton}
                         onClick={() => toggleComments(announcement.id)}
+                        disabled={pendingComments[announcement.id]}
                         aria-expanded={Boolean(openComments[announcement.id])}
                       >
                         <MessageCircle size={18} />
@@ -303,6 +349,11 @@ export default function Announcements({ user }) {
           </div>
         )}
       </section>
+      {!linkedPost && !loading && lastPage > 1 && <nav className={styles.pageActions} aria-label="Announcement pages">
+        <button type="button" className={styles.secondaryButton} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+        <span>Page {page} of {lastPage}</span>
+        <button type="button" className={styles.secondaryButton} disabled={page >= lastPage} onClick={() => setPage(page + 1)}>Next</button>
+      </nav>}
 
       {canManage && modalOpen && (
         <div className={styles.modalOverlay} role="presentation" onMouseDown={(event) => {
@@ -322,6 +373,7 @@ export default function Announcements({ user }) {
               </button>
             </div>
             <form onSubmit={handleSubmit}>
+              {formError && <p className={styles.errorAlert} role="alert">{formError}</p>}
               <div className={styles.fields}>
                 <label>
                   <span>Title <small>Optional</small></span>
