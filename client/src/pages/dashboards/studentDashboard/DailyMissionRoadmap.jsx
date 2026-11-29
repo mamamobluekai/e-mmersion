@@ -14,19 +14,20 @@ const CHECKPOINTS = {
   completed: { label: 'Completed', Icon: Check },
   current: { label: 'Current workday', Icon: Circle },
   revision: { label: 'Needs revision', Icon: TriangleAlert },
+  excused: { label: 'Excused absence', Icon: Circle },
   upcoming: { label: 'Upcoming', Icon: Clock3 },
+  review: { label: 'Awaiting review', Icon: Clock3 },
   progress: { label: 'In progress', Icon: Circle },
 };
 
-function documentationTaskStatus(status) {
-  return status === 'Submitted' ? 'Completed' : status;
-}
-
 function checkpointState(day, today) {
   const { attendance, documentation } = day;
-  if (attendance.status === 'Completed' && documentationTaskStatus(documentation.status) === 'Completed') return 'completed';
-  if ([attendance.status, documentation.status].includes('Needs Revision')) return 'revision';
+  const statuses = [attendance.status, documentation.status];
   if (day.date > today) return 'upcoming';
+  if (statuses.every((status) => status === 'Completed')) return 'completed';
+  if (statuses.includes('Needs Revision')) return 'revision';
+  if (attendance.status === 'Excused') return 'excused';
+  if (statuses.every((status) => ['Completed', 'Under Review', 'Submitted'].includes(status))) return 'review';
   return day.date === today ? 'current' : 'progress';
 }
 
@@ -56,8 +57,8 @@ function MissionDetails({ checkpoint, inline, reveal, onClose }) {
   const query = new URLSearchParams({ date, batch: String(batchId) }).toString();
   const Panel = inline ? 'section' : 'dialog';
   const missions = [
-    { label: 'Attendance', path: 'attendance', status: attendance.status },
-    { label: 'Daily Documentation', path: 'daily-documentation', status: documentationTaskStatus(documentation.status) },
+    { label: 'Attendance', path: 'attendance', status: attendance.status, viewOnly: day.acceptsDocumentation === false },
+    { label: 'Daily Documentation', path: 'daily-documentation', status: documentation.status, viewOnly: documentation.canSubmit === false },
   ];
   const completed = missions.filter((mission) => mission.status === 'Completed').length;
 
@@ -85,8 +86,9 @@ function MissionDetails({ checkpoint, inline, reveal, onClose }) {
     >
       <header className={styles.detailHeader}>
         <div>
-          <h2 id="daily-mission-title">Daily tasks</h2>
-          <p>Record your time in and out, and submit a short work reflection with evidence.</p>
+          <h2 id="daily-mission-title">Day {day.number} · {shortDate.format(new Date(date))}</h2>
+          {(day.batchLabel || day.partner_name) && <p>{[day.batchLabel, day.partner_name].filter(Boolean).join(' · ')}</p>}
+          <p>{hourLabel.format(day.scheduledHours)} hours scheduled · {hourLabel.format(attendance.creditedHours ?? 0)} hours credited</p>
           <span className={styles.detailState} data-state={state}>
             {state === 'completed' ? 'Day completed' : `${completed} of 2 missions complete`}
           </span>
@@ -100,21 +102,23 @@ function MissionDetails({ checkpoint, inline, reveal, onClose }) {
         {missions.map((mission) => {
           const done = mission.status === 'Completed';
           const upcoming = state === 'upcoming';
+          const action = done || mission.viewOnly ? 'View' : 'Go';
           return (
             <li className={styles.mission} key={mission.path}>
               <div className={styles.missionHeading}>
                 <h3>{mission.label}</h3>
                 <span data-status={mission.status}>{upcoming ? 'Upcoming' : mission.status}</span>
+                {mission.path === 'daily-documentation' && documentation.expected === false && (
+                  <small>Optional for your current hours requirement</small>
+                )}
               </div>
-              {done ? (
-                <span className={styles.checkDone} aria-hidden="true"><Check size={19} /></span>
-              ) : !upcoming ? (
+              {!upcoming ? (
                 <Link
                   className={styles.missionLink}
                   to={`${BASE}/${mission.path}?${query}`}
-                  aria-label={`Go to ${mission.label}`}
+                  aria-label={action === 'View' ? `View ${mission.label}` : `Go to ${mission.label}`}
                 >
-                  Go <ArrowRight size={15} aria-hidden="true" />
+                  {action} {done ? <Check size={15} aria-hidden="true" /> : <ArrowRight size={15} aria-hidden="true" />}
                 </Link>
               ) : (
                 <Clock3 className={styles.missionClock} size={19} aria-hidden="true" />
@@ -129,11 +133,12 @@ function MissionDetails({ checkpoint, inline, reveal, onClose }) {
 
 export default function DailyMissionRoadmap({ journey }) {
   const { days, attendance, documentation, hours } = journey;
+  const expectedDocumentation = journey.expectedDocumentation ?? documentation;
   const isMobile = useIsMobile();
   const [selected, setSelected] = useState(null);
   const viewportRef = useRef(null);
   const priorityRef = useRef(null);
-  const today = dateKey.format(new Date());
+  const today = journey.asOfDate ?? dateKey.format(new Date());
   const checkpoints = days.map((day, index) => ({
     key: `${day.teacher_batch_id}:${day.date}`,
     day,
@@ -141,14 +146,17 @@ export default function DailyMissionRoadmap({ journey }) {
     position: checkpointPosition(index, isMobile),
   }));
   const last = checkpoints.at(-1);
-  const priority = checkpoints.find(({ day }) => day.date >= today) ?? last;
+  const priority = checkpoints.find(({ state }) => state === 'current')
+    ?? checkpoints.find(({ state }) => state === 'revision' || state === 'progress')
+    ?? checkpoints.find(({ state }) => state === 'upcoming')
+    ?? checkpoints.findLast(({ state }) => state === 'review')
+    ?? last;
   const priorityKey = priority?.key;
   const chosen = checkpoints.find((checkpoint) => checkpoint.key === selected);
   const active = chosen ?? (isMobile ? priority : null);
   const height = isMobile ? 172 : (last?.position.y ?? 0) + 116;
   const viewWidth = isMobile ? (last?.position.x ?? 0) + 72 : 1000;
   const credited = Math.min(hours.credited, hours.required);
-  const documentationCompleted = days.filter((day) => documentationTaskStatus(day.documentation.status) === 'Completed').length;
 
   useLayoutEffect(() => {
     if (!isMobile || !priorityKey) return;
@@ -166,7 +174,7 @@ export default function DailyMissionRoadmap({ journey }) {
         </div>
         <dl className={styles.totals}>
           <div><dt>Attendance days</dt><dd>{attendance.completed}/{attendance.total}</dd></div>
-          <div><dt>Documentation entries</dt><dd>{documentationCompleted}/{documentation.total}</dd></div>
+          <div><dt>Expected documentation reviewed</dt><dd>{expectedDocumentation.completed}/{expectedDocumentation.total}</dd></div>
         </dl>
         <div className={styles.hours}>
           <label htmlFor="credited-immersion-hours">
@@ -174,6 +182,9 @@ export default function DailyMissionRoadmap({ journey }) {
           </label>
           <progress id="credited-immersion-hours" value={credited} max={hours.required || 1} />
           <p>{hourLabel.format(hours.remaining ?? Math.max(0, hours.required - hours.credited))} hours remaining</p>
+          {journey.makeup?.unscheduledHours > 0 && (
+            <p>{hourLabel.format(journey.makeup.unscheduledHours)} make-up hours still to schedule. <Link to={`${BASE}/attendance`}>View attendance</Link></p>
+          )}
           {hours.byDeployment?.length > 1 && <ul>
             {hours.byDeployment.map((placement) => <li key={placement.deployment_request_id}>
               {placement.partner_name} · {hourLabel.format(placement.credited)} hours credited

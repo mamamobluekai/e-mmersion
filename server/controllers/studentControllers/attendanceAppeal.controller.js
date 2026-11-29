@@ -1,12 +1,12 @@
 // Student-facing attendance appeals.
 const multer = require('multer');
-const path = require('path');
+
 const streamifier = require('streamifier');
 const cloudinary = require('../../db/cloudinary');
 const pool = require('../../db');
 const { getIO } = require('../../sockets');
 const { nowInManilaDateOnly, isValidManilaDate } = require('../../utils/manilaDate');
-const { buildImmersionDateList, loadExcludedDates } = require('../../utils/immersionDays');
+const { getStudentSchedules } = require('../teacherControllers/immersionSchedule.controller');
 const { resolveAttendanceState, nowInTz } = require('../teacherControllers/attendanceSettings.controller');
 
 // Render a stored 'HH:MM[:SS]' window time for a user-facing message.
@@ -44,22 +44,6 @@ function formatAppealDates(appeal) {
   return { ...appeal, appeal_date: formatDateColumn(appeal.appeal_date) };
 }
 
-const TZ = 'Asia/Manila';
-
-function nowLocalDate(timezone = TZ) {
-  // Backwards-compat shim — delegates to the shared Manila helper.
-  if (timezone === TZ) return nowInManilaDateOnly();
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date());
-  const map = {};
-  for (const p of parts) map[p.type] = p.value;
-  return `${map.year}-${map.month}-${map.day}`;
-}
-
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
@@ -83,6 +67,7 @@ async function ensureAppealDateColumn(client = pool) {
 // POST /api/attendance/appeal  (multipart: attendance_type, excuse, file?)
 const submitAppeal = async (req, res) => {
   const client = await pool.connect();
+  let transactionOpen = false;
   try {
     await ensureAppealDateColumn(client);
     const userId = req.user.id;
@@ -91,7 +76,7 @@ const submitAppeal = async (req, res) => {
     if (!['time_in', 'time_out'].includes(attendance_type)) {
       return res.status(400).json({ message: 'attendance_type must be time_in or time_out.' });
     }
-    if (!excuse || !excuse.trim()) {
+    if (typeof excuse !== 'string' || !excuse.trim()) {
       return res.status(400).json({ message: 'An excuse message is required.' });
     }
 
@@ -99,129 +84,46 @@ const submitAppeal = async (req, res) => {
     const student = studentRes.rows[0];
     if (!student) return res.status(404).json({ message: 'Student profile not found.' });
 
-    // Pick the batch this appeal belongs to.
-    //
-    // A student can be linked to several teacher batches, and only some of
-    // them have a work immersion schedule. `ORDER BY assigned_at DESC LIMIT 1`
-    // used to pick whichever row was inserted most recently, which could be a
-    // batch with no schedule at all. The appeal was then filed against that
-    // batch, its schedule lookup returned zero rows, and the date silently
-    // fell back to "today" — so an appeal for Sep 28 was stored as Sep 29 and
-    // the student's Day 1 card never showed it as filed.
-    //
-    // Mirror getActiveBatch() in attendance.controller: prefer the batch whose
-    // schedule actually covers the date being appealed, then fall back to the
-    // most recent assignment.
-    const sentDateForBatch = String(appeal_date || '').trim();
-    const preferredDate = isValidManilaDate(sentDateForBatch)
-      ? sentDateForBatch
-      : nowLocalDate();
+    const today = nowInManilaDateOnly();
+    const appealDate = appeal_date === undefined ? today : appeal_date;
+    if (!isValidManilaDate(appealDate) || appealDate > today) {
+      return res.status(400).json({ message: 'Choose a valid scheduled workday on or before today.' });
+    }
+    const requestedBatchId = req.body.teacher_batch_id === undefined ? null : Number(req.body.teacher_batch_id);
+    if (requestedBatchId !== null && (!Number.isInteger(requestedBatchId) || requestedBatchId <= 0 || requestedBatchId > 2147483647)) {
+      return res.status(400).json({ message: 'Choose a valid batch for this appeal.' });
+    }
+    const schedules = await getStudentSchedules(student.id, { includeHistoricalDays: true, today, db: client });
+    const scheduledBatchIds = schedules
+      .filter((schedule) => (!schedule.historical || schedule.transferred) &&
+        (requestedBatchId === null || requestedBatchId === schedule.teacher_batch_id) &&
+        schedule.attendance_dates.split(',').includes(appealDate))
+      .map((schedule) => schedule.teacher_batch_id);
 
-    const batchRes = await client.query(
-      `SELECT tbs.teacher_batch_id,
-              tb.teacher_id, tb.supervisor_id,
-              EXISTS (
-                SELECT 1 FROM work_immersion_schedules wis
-                WHERE wis.teacher_batch_id = tbs.teacher_batch_id
-              ) AS has_schedule,
-              (EXISTS (
-                SELECT 1 FROM work_immersion_schedules wis
-                WHERE wis.teacher_batch_id = tbs.teacher_batch_id
-                  AND (
-                    $2::date BETWEEN wis.start_date AND wis.end_date
-                    OR (wis.end_date IS NULL AND wis.start_date <= $2::date)
-                  )
-              ) OR $2::date = ANY(scheduled_makeup_dates(tb.id, s.id))) AS covers_date
+    const { rows: [batch] } = await client.query(
+      `SELECT tb.id AS teacher_batch_id, tb.teacher_id, tb.supervisor_id
        FROM teacher_batch_students tbs
-       JOIN students s ON s.id = tbs.student_id
-       JOIN teacher_batches tb ON tb.id = tbs.teacher_batch_id
+       JOIN teacher_batches tb ON tb.id = tbs.teacher_batch_id AND tb.archived_at IS NULL
        JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
-       WHERE s.user_id = $1
-         AND (to_jsonb(tbs)->>'deployment_started_on' IS NULL OR
-           $2::date >= (to_jsonb(tbs)->>'deployment_started_on')::date)
-         AND (to_jsonb(tbs)->>'deployment_ended_on' IS NULL OR
-           $2::date < (to_jsonb(tbs)->>'deployment_ended_on')::date)
-         AND tb.archived_at IS NULL
-       ORDER BY covers_date DESC, has_schedule DESC, tbs.assigned_at DESC
+       LEFT JOIN student_attendance sa ON sa.student_id = tbs.student_id
+         AND sa.teacher_batch_id = tb.id AND sa.date = $3
+       WHERE tbs.student_id = $1 AND tb.id = ANY($2::int[])
+         AND (tbs.deployment_started_on IS NULL OR tbs.deployment_started_on <= $3)
+         AND (tbs.deployment_ended_on IS NULL OR tbs.deployment_ended_on > $3)
+       ORDER BY (sa.id IS NOT NULL) DESC, tbs.assigned_at DESC, tbs.id DESC
        LIMIT 1`,
-      [userId, preferredDate]
+      [student.id, scheduledBatchIds, appealDate]
     );
-    if (batchRes.rows.length === 0) {
-      return res.status(400).json({ message: 'You are not assigned to a batch yet.' });
+    if (!batch) {
+      return res.status(400).json({ message: 'That day is not part of the selected immersion schedule.' });
     }
-    const { teacher_batch_id, teacher_id, supervisor_id } = batchRes.rows[0];
-
-    // The appeal date is the date the student is appealing FOR, not today.
-    // The client always sends the day that was clicked in the calendar; we
-    // validate it against the student's actual batch attendance dates
-    // (mirroring the same weekday-skipping logic that generates the
-    // student's My Schedule list) and fall back to Manila today only if
-    // the client didn't send one. This makes the audit trail accurate:
-    // "appealed Aug 28" really is Aug 28, and the teacher can see exactly
-    // which day the student is appealing for.
-    //
-    // We deliberately do NOT trust work_immersion_schedules.end_date here:
-    // older rows may have end_date = NULL (the column was added in a
-    // later migration), and using a stored end_date would also mis-validate
-    // whenever the stored range is wider than the actual attendance dates
-    // (e.g. a schedule that includes a holiday that the teacher removed).
-    let appealDate = null;
-    const sentDate = String(appeal_date || '').trim();
-    if (isValidManilaDate(sentDate)) {
-      const batchSchedules = await client.query(
-        `SELECT start_date, duration_type, duration_value
-         FROM work_immersion_schedules
-         WHERE teacher_batch_id = $1`,
-        [teacher_batch_id]
-      );
-      // Build the same immersion date list every other view uses, so a date
-      // that is a holiday or supervisor-blocked cannot be appealed as an
-      // immersion day. The shared helper works in 'YYYY-MM-DD' strings, which
-      // removes the UTC/local mismatch the old inline loop risked.
-      const { blocked } = await loadExcludedDates(teacher_batch_id, null);
-      const { rows: [makeup] } = await client.query(
-        'SELECT $3::date = ANY(scheduled_makeup_dates($1, $2)) AS allowed', [teacher_batch_id, student.id, sentDate]);
-      const isInAnySchedule = makeup.allowed || batchSchedules.rows.some((r) =>
-        buildImmersionDateList(r.start_date, r.duration_type, r.duration_value, {
-          blockedDates: blocked,
-        }).includes(sentDate)
-      );
-
-      // The batch has no schedule rows at all, so there is no way to validate
-      // which day this appeal is for. Filing it against "today" is what caused
-      // appeals to be stored on the wrong date and then never appear as filed
-      // on the student's day card. Refuse instead of guessing.
-      if (batchSchedules.rows.length === 0) {
-        return res.status(400).json({
-          message: 'Your batch has no immersion schedule yet, so this day cannot be appealed.',
-        });
-      }
-
-      // The schedule has rows but none of them covers the requested day.
-      // Previously this fell through to "today", which silently filed the
-      // appeal against the wrong date: the student's day card then never
-      // showed an "already appealed" state (the dates did not match), so the
-      // same appeal appeared to vanish and the button came back. Rejecting is
-      // honest — the client should only ever send a date from its own
-      // schedule list.
-      if (!isInAnySchedule) {
-        return res.status(400).json({
-          message: 'That day is not part of your immersion schedule, so it cannot be appealed.',
-        });
-      }
-
-      appealDate = sentDate;
-    }
-
-    // No usable date from the client (missing or malformed). Only now fall
-    // back to Manila today, which covers appeals filed from the "today" cards.
-    if (!appealDate) appealDate = nowLocalDate();
+    const { teacher_batch_id, teacher_id, supervisor_id } = batch;
 
     // An appeal disputes a window that has already closed, so for TODAY the
     // relevant window must have passed. Without this a student could appeal a
     // Time Out hours before its window opened, or while it was still running,
     // simply by calling the endpoint directly. Past days are always allowed.
-    if (appealDate === nowLocalDate()) {
+    if (appealDate === today) {
       const state = await resolveAttendanceState(teacher_batch_id);
       const sched = state?.schedule || null;
       const label = attendance_type === 'time_in' ? 'Time In' : 'Time Out';
@@ -244,9 +146,9 @@ const submitAppeal = async (req, res) => {
       }
     }
 
-    // Guard against duplicate appeals for the same day and type. The student
-    // dashboard suppresses the button once an appeal exists, but two tabs or
-    // a double tap could still race past that, so enforce it here too.
+    await client.query('BEGIN');
+    transactionOpen = true;
+    await client.query('SELECT id FROM students WHERE id = $1 FOR UPDATE', [student.id]);
     const duplicate = await client.query(
       `SELECT id FROM attendance_appeals
        WHERE student_id = $1 AND attendance_type = $2 AND appeal_date = $3`,
@@ -281,10 +183,12 @@ const submitAppeal = async (req, res) => {
        WHERE a.id = $1`,
       [insert.rows[0].id]
     );
+    await client.query('COMMIT');
+    transactionOpen = false;
 
     getIO().to(`batch:${teacher_batch_id}`).emit('attendance:appeal_submitted', formatAppealDates(full.rows[0]));
 
-    const reviewerId = await getBatchTeacherUserId(teacher_batch_id) || supervisor_id;
+    const reviewerId = await getBatchTeacherUserId(teacher_batch_id).catch(() => null) || supervisor_id;
     void createNotification({
       userId: reviewerId,
       title: 'Attendance appeal submitted',
@@ -304,6 +208,7 @@ const submitAppeal = async (req, res) => {
     console.error('submitAppeal error:', err);
     res.status(500).json({ message: 'Failed to submit appeal.' });
   } finally {
+    if (transactionOpen) await client.query('ROLLBACK').catch(() => {});
     client.release();
   }
 };

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../../context/AuthContext';
 import {
@@ -27,9 +27,12 @@ function workdayKey(batchId, date) {
 function formatDateLabel(value) {
   const key = normalizeDateKey(value);
   if (!key) return '';
-  const d = new Date(`${key}T00:00:00`);
+  const [year, month, day] = key.split('-').map(Number);
+  if (!year || !month || !day) return key;
+  const d = new Date(Date.UTC(year, month - 1, day));
   if (Number.isNaN(d.getTime())) return key;
   return d.toLocaleDateString('en-US', {
+    timeZone: 'UTC',
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -42,21 +45,20 @@ function formatTime(value) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString('en-US', {
+    timeZone: 'Asia/Manila',
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
   });
 }
 
-function todayKey() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
+const manilaDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
+});
 
-function DailyDocumentation() {
+const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB, matches the server multer cap
+
+function DailyDocumentation({ asOfDate, journeyDays, onDocumentationChanged }) {
   const { token } = useAuth();
   const [searchParams] = useSearchParams();
   const requestedDate = searchParams.get('date');
@@ -76,6 +78,7 @@ function DailyDocumentation() {
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [modalError, setModalError] = useState('');
+  const [overwriteConfirm, setOverwriteConfirm] = useState(false);
   // Which day card is expanded (2x2 grid; click a card to open it).
   const [expandedDay, setExpandedDay] = useState(requestedDay);
 
@@ -85,7 +88,7 @@ function DailyDocumentation() {
     setError('');
     try {
       const [scheduleRes, attendanceRes, docsRes] = await Promise.all([
-        getMySchedule(token),
+        getMySchedule(token, { includeHistoricalDays: true }),
         getMyAttendanceRecords(token),
         getMyDailyDocs({}),
       ]);
@@ -107,12 +110,13 @@ function DailyDocumentation() {
           : [];
         dates.forEach((date, idx) => {
           days.push({
-            key: `${s.id}-${date}`,
+            key: workdayKey(s.teacher_batch_id, date),
             batchId: s.teacher_batch_id,
             batchLabel: s.batch_label,
             supervisorName: [s.supervisor_first_name, s.supervisor_last_name].filter(Boolean).join(' '),
             date,
-            dayNumber: idx + (s.first_day_number || 1),
+            dayNumber: s.day_numbers?.[date] ?? idx + (s.first_day_number || 1),
+            canSubmit: !s.historical || s.transferred,
           });
         });
       });
@@ -134,20 +138,26 @@ function DailyDocumentation() {
   }, [loadAll]);
 
   useEffect(() => {
+    setExpandedDay(requestedDay);
+  }, [requestedDay]);
+
+  useEffect(() => {
     if (!requestedDay || loading) return;
     document.getElementById(`documentation-day-${requestedDay}`)?.scrollIntoView({ block: 'center' });
   }, [requestedDay, loading]);
 
-  const today = useMemo(() => todayKey(), []);
+  const today = asOfDate ?? manilaDate.format(new Date());
 
-  const scheduledCount = scheduleDays.filter((day) => day.date).length;
-  const submittedCount = scheduleDays.filter((day) => {
-    const doc = docMap[workdayKey(day.batchId, day.date)];
-    return doc && ['submitted', 'reviewed', 'graded'].includes(doc.status);
+  const expectedDays = journeyDays?.filter((day) => day.documentation.expected !== false)
+    .map((day) => ({ key: workdayKey(day.teacher_batch_id, day.date), date: day.date })) ?? scheduleDays;
+  const scheduledCount = expectedDays.length;
+  const submittedCount = expectedDays.filter((day) => {
+    const doc = docMap[day.key];
+    return day.date <= today && ['submitted', 'reviewed', 'graded'].includes(doc?.status);
   }).length;
-  const gradedCount = scheduleDays.filter((day) => {
-    const doc = docMap[workdayKey(day.batchId, day.date)];
-    return doc && ['reviewed', 'graded'].includes(doc.status);
+  const gradedCount = expectedDays.filter((day) => {
+    const doc = docMap[day.key];
+    return day.date <= today && ['reviewed', 'graded'].includes(doc?.status);
   }).length;
   const progressLabel = scheduledCount > 0 && gradedCount >= scheduledCount ? 'Completed' : 'In Progress';
 
@@ -156,6 +166,7 @@ function DailyDocumentation() {
     setDocFile(null);
     setReasoning('');
     setModalError('');
+    setOverwriteConfirm(false);
     setShowModal(true);
   }
 
@@ -166,6 +177,7 @@ function DailyDocumentation() {
     setDocFile(null);
     setReasoning('');
     setModalError('');
+    setOverwriteConfirm(false);
   }
 
   async function handleSubmit(e) {
@@ -178,8 +190,19 @@ function DailyDocumentation() {
       return;
     }
 
+    if (docFile.size > MAX_FILE_SIZE) {
+      setModalError('File is too large. Maximum size is 20 MB.');
+      return;
+    }
+
     if (!reasoning.trim()) {
       setModalError('Please describe your activities and what you learned.');
+      return;
+    }
+
+    const existingDoc = docMap[workdayKey(activeDay.batchId, activeDay.date)];
+    if (existingDoc && existingDoc.status === 'submitted' && !overwriteConfirm) {
+      setOverwriteConfirm(true);
       return;
     }
 
@@ -202,8 +225,12 @@ function DailyDocumentation() {
         batchId: activeDay.batchId,
         day_number: activeDay.dayNumber,
       });
+      setShowModal(false);
+      setActiveDay(null);
+      setDocFile(null);
+      setReasoning('');
+      void onDocumentationChanged?.();
       await loadAll();
-      closeModal();
     } catch (err) {
       setUploading(false);
       setModalError(err.message || 'Failed to submit documentation.');
@@ -216,7 +243,7 @@ function DailyDocumentation() {
     if (!doc) return 'Not Submitted';
     switch (doc.status) {
       case 'pending':
-        return 'Pending Review';
+        return 'Draft';
       case 'submitted':
         return 'Submitted';
       case 'reviewed':
@@ -253,7 +280,8 @@ function DailyDocumentation() {
 
           <h1 className={styles.title}>Daily Documentation</h1>
         </div>
-        <p className={styles.error}>{error}</p>
+        <p className={styles.error} role="alert">{error}</p>
+        <button type="button" className={styles.secondaryBtn} onClick={loadAll}>Try again</button>
       </div>
     );
   }
@@ -269,10 +297,14 @@ function DailyDocumentation() {
 
           <h1 className={styles.title}>Daily Documentation</h1>
           <p className={styles.subtitle}>
-            Upload your daily work immersion documentation. You must be present (Time In or Time Out) for the day to upload.
+            Upload a reflection and evidence for a scheduled workday.
           </p>
         </div>
       </div>
+
+      {requestedDay && !scheduleDays.some((day) => day.key === requestedDay) && (
+        <p role="status">This workday is no longer on your schedule.</p>
+      )}
 
       <div className={styles.progressOverview}>
         <div className={styles.progressSummary}>
@@ -285,7 +317,7 @@ function DailyDocumentation() {
 
           <div className={styles.progressStats}>
             <div className={styles.progressStat}>
-              <span className={styles.progressStatLabel}>Scheduled Days</span>
+              <span className={styles.progressStatLabel}>Expected Entries</span>
               <strong>{scheduledCount}</strong>
             </div>
             <div className={`${styles.progressStat} ${styles.progressStatDone}`}>
@@ -293,7 +325,7 @@ function DailyDocumentation() {
               <strong>{submittedCount}</strong>
             </div>
             <div className={`${styles.progressStat} ${styles.progressStatGraded}`}>
-              <span className={styles.progressStatLabel}>Graded</span>
+              <span className={styles.progressStatLabel}>Reviewed</span>
               <strong>{gradedCount}</strong>
             </div>
           </div>
@@ -319,17 +351,11 @@ function DailyDocumentation() {
             const isExpanded = expandedDay === missionKey;
             // A submitted/reviewed/graded doc turns the status text green.
             const isSubmittedNow = ['submitted', 'reviewed', 'graded'].includes(doc?.status);
-            // Upload is allowed for any scheduled (non-future) day where the
-            // student was present (at least Time In OR Time Out). Days where
-            // the student was absent (neither recorded) or future days are locked.
-            // Finalized (graded/rejected) docs also block the action.
-            const isPresent = !!inTime || !!outTime || rec?.status === 'present';
-            const editable = !isFuture && isPresent && (!doc || doc.status === 'pending' || doc.status === 'submitted');
+            const finalized = ['reviewed', 'graded'].includes(doc?.status);
+            const editable = !isFuture && day.canSubmit && !finalized;
             const lockedReason = isFuture
               ? 'Not yet scheduled'
-              : !isPresent
-                ? 'Attendance required to upload'
-                : '';
+              : 'This placement has ended';
 
             return (
               <div
@@ -376,6 +402,13 @@ function DailyDocumentation() {
                       </span>
                     </div>
 
+                    {doc?.teacher_feedback && (
+                      <div className={styles.feedback}>
+                        <strong>Teacher feedback</strong>
+                        <p>{doc.teacher_feedback}</p>
+                      </div>
+                    )}
+
                     <div className={styles.itemActions}>
                       {editable ? (
                         <button
@@ -383,9 +416,9 @@ function DailyDocumentation() {
                           className={styles.primaryBtn}
                           onClick={() => openModal(day)}
                         >
-                          {doc ? 'Already Submitted · Edit' : 'Upload Documentation'}
+                          {doc ? 'Edit Documentation' : 'Upload Documentation'}
                         </button>
-                      ) : isFuture || !isPresent ? (
+                      ) : !finalized ? (
                         <div className={styles.locked}>
                           <span className={styles.lockedBadge}>Locked</span>
                           <span className={styles.lockedReason}>{lockedReason}</span>
@@ -432,45 +465,74 @@ function DailyDocumentation() {
 
               {modalError && <div className={styles.error}>{modalError}</div>}
 
-              <label className={styles.label}>
-                Description / Reflection
-                <textarea
-                  rows={5}
-                  value={reasoning}
-                  onChange={(e) => setReasoning(e.target.value)}
-                  placeholder="Describe the activities, what you learned, and any challenges faced today."
-                />
-              </label>
+              {overwriteConfirm ? (
+                <div className={styles.modalOverwriteConfirm}>
+                  <p>
+                    You already submitted documentation for this day. Submitting again will overwrite your previous submission.
+                  </p>
+                  <div className={styles.modalActions}>
+                    <button
+                      type="button"
+                      className={styles.secondaryBtn}
+                      onClick={() => setOverwriteConfirm(false)}
+                      disabled={submitting || uploading}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.primaryBtn}
+                      onClick={handleSubmit}
+                      disabled={submitting || uploading}
+                    >
+                      Confirm & Submit
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <label className={styles.label}>
+                    Description / Reflection
+                    <textarea
+                      rows={5}
+                      maxLength={2000}
+                      value={reasoning}
+                      onChange={(e) => setReasoning(e.target.value)}
+                      placeholder="Describe the activities, what you learned, and any challenges faced today."
+                    />
+                  </label>
 
-              <label className={styles.label}>
-                Attach File (required)
-                <input
-                  type="file"
-                  accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx"
-                  onChange={(e) => setDocFile(e.target.files?.[0] || null)}
-                />
-                <span className={styles.labelHint}>
-                  Upload a photo, PDF, Word or Excel file as evidence for the day.
-                </span>
-              </label>
+                  <label className={styles.label}>
+                    Attach File (required)
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx"
+                      onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                    />
+                    <span className={styles.labelHint}>
+                      Upload a photo, PDF, Word or Excel file as evidence for the day.
+                    </span>
+                  </label>
 
-              <div className={styles.modalActions}>
-                <button
-                  type="button"
-                  className={styles.secondaryBtn}
-                  onClick={closeModal}
-                  disabled={submitting || uploading}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className={styles.primaryBtn}
-                  disabled={submitting || uploading}
-                >
+                  <div className={styles.modalActions}>
+                    <button
+                      type="button"
+                      className={styles.secondaryBtn}
+                      onClick={closeModal}
+                      disabled={submitting || uploading}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className={styles.primaryBtn}
+                      disabled={submitting || uploading}
+                    >
                   {uploading ? 'Uploading…' : submitting ? 'Submitting…' : 'Submit Documentation'}
                 </button>
               </div>
+              </>
+            )}
             </form>
           </div>
         </div>

@@ -327,9 +327,6 @@
   font-weight: 450;
 }
 .field textarea { min-height: auto; resize: vertical; }
-.addressHelp { color: var(--muted); font-size: 0.74rem; font-weight: 450; line-height: 1.5; }
-.addressSuggestions { display: flex; flex-wrap: wrap; gap: 6px; }
-.addressSuggestions button { min-height: 32px; white-space: normal; }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--maroon); box-shadow: 0 0 0 3px rgb(139 30 45 / 11%); }
 .supervisorFormSection { padding-top: 17px; margin-top: 19px; border-top: 1px solid var(--border); }
 .supervisorFormSection h3 { margin: 0 0 4px; color: var(--ink); font-size: 0.9rem; }

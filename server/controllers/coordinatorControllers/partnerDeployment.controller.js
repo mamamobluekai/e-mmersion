@@ -10,7 +10,7 @@ const { getActiveDocumentTypes, ensureRequirementReviewSchema } = require('./reg
 const {
   requireThat, positiveId, note, dateAfter, capacity, strandKey, acceptedStrands,
   CREDITABLE_HOURS_PER_DAY,
-  buildFixedDurationDates, proposalStudents,
+  buildFixedDurationDates, proposalStudents, placementIsOngoing,
 } = require('../../services/partnerDeploymentPolicy');
 
 const requestingStages = {
@@ -1510,8 +1510,8 @@ const requestReassignment = endpoint(async (req) => {
     await lockStudents(client, [studentId]);
     const student = await activePlacementStudent(client, source, studentId);
     const today = nowInManilaDateOnly();
-    requireThat(today >= (student.deployment_started_on || source.confirmed_schedule.start) &&
-      today <= source.confirmed_schedule.end, 'Reassignment is available during an ongoing placement.', 409);
+    requireThat(placementIsOngoing(today, student.deployment_started_on || source.confirmed_schedule.start,
+      source.confirmed_schedule.end), 'Reassignment is available during an ongoing placement.', 409);
     if (targetId) await verifyTransferDestination(client, source, target, student, dateAfter(today, 1));
     const { rows: [request] } = await client.query(`
       INSERT INTO student_reassignment_requests (student_id, from_deployment_request_id, to_deployment_request_id, reason, requested_by)

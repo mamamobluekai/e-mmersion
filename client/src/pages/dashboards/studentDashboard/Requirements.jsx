@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   getMyRequirements,
@@ -7,7 +7,6 @@ import {
   submitMyRequirements,
   uploadMyDocument,
   deleteMyDocument,
-  getActiveRequirements,
 } from '../../../api/studentApi';
 import { ArrowRight, Camera, CheckCircle2, Circle, CircleAlert } from 'lucide-react';
 import RequirementCamera from './RequirementCamera';
@@ -33,19 +32,6 @@ const SECTION_META = {
 };
 
 const STAFF_MANAGED_FIELDS = new Set(['first_name', 'middle_name', 'last_name', 'email', 'section', 'track_strand', 'school']);
-
-const FALLBACK_DOCS = [
-  { code: 'guardian_consent', section: 'guardian', name: 'Guardian Consent' },
-  { code: 'medical_certificate', section: 'medical', name: 'Medical Certificate' },
-  { code: 'accident_insurance', section: 'medical', name: 'Accident Insurance' },
-  { code: 'vaccination_record', section: 'medical', name: 'Vaccination Record' },
-  { code: 'emergency_contact_form', section: 'medical', name: 'Emergency Contact Form' },
-  { code: 'form_138', section: 'academic', name: 'Form 138' },
-  { code: 'good_moral', section: 'academic', name: 'Good Moral Certificate' },
-  { code: 'psa_birth_certificate', section: 'academic', name: 'PSA Birth Certificate' },
-  { code: 'id_picture', section: 'academic', name: 'ID Picture' },
-  { code: 'student_profile_form', section: 'academic', name: 'Student Profile Form' },
-];
 
 // Philippine mobile numbers: 09XXXXXXXXX. Whatever is typed or pasted, the
 // stored value is reduced to those 11 digits - spaces, dashes, brackets and a
@@ -134,8 +120,9 @@ function Requirements({ checklistOnly = false }) {
   const requestedSection = searchParams.get('section');
   const requestedRequirement = searchParams.get('requirement');
   const [data, setData] = useState(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [formEdits, setFormEdits] = useState({});
   const [partnerInstitutions, setPartnerInstitutions] = useState([]);
-  const [docTypes, setDocTypes] = useState(FALLBACK_DOCS);
   const [activeTab, setActiveTab] = useState(() =>
     Object.hasOwn(SECTION_META, requestedSection) ? requestedSection : 'personal'
   );
@@ -145,6 +132,8 @@ function Requirements({ checklistOnly = false }) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState({});
+  const pendingUploads = useRef(new Set());
+  const [uploadRefresh, setUploadRefresh] = useState(null);
   const [uploadFile, setUploadFile] = useState({});
   const [deleting, setDeleting] = useState(null);
   const [phoneErrors, setPhoneErrors] = useState({});
@@ -155,6 +144,10 @@ function Requirements({ checklistOnly = false }) {
   // The uploaded document a removal is waiting on, if any.
   const [confirmRemove, setConfirmRemove] = useState(null);
   const [cameraItem, setCameraItem] = useState(null);
+  const formBusy = saving || submitting || savingPreference;
+  const uploadsPending = Object.values(uploading).some(Boolean);
+  const documentBusy = Boolean(uploadRefresh || deleting || uploadsPending);
+  const uploadLocked = formBusy || Boolean(uploadRefresh || deleting);
 
   // Live-check every phone field. The message says what is actually wrong - an
   // all-digit number of the wrong length used to read as "numbers only", which
@@ -178,32 +171,18 @@ function Requirements({ checklistOnly = false }) {
       setError('');
       setMessage('');
       try {
-        const [reqResult, typesResult] = await Promise.all([
-          getMyRequirements(),
-          checklistOnly ? null : getActiveRequirements().catch(() => null),
-        ]);
+        const reqResult = await getMyRequirements();
         if (!cancelled) {
           setData(reqResult);
           setPartnerInstitutions(reqResult.partnerInstitutions || []);
-          if (typesResult?.documentTypes && typesResult.documentTypes.length > 0) {
-            setDocTypes(typesResult.documentTypes.map((dt) => ({
-              code: dt.code,
-              name: dt.name,
-              section: dt.section || 'academic',
-              description: dt.description || '',
-              // 'form' requirements are typed into the tabs above, never
-              // uploaded, so the document lists have to skip them.
-              inputType: dt.input_type || 'file',
-            })));
-          }
         }
       } catch (err) {
-        if (!cancelled) setError(err.message);
+        if (!cancelled) setError(err.message || 'Could not load your requirements.');
       }
     }
     init();
     return () => { cancelled = true; };
-  }, [checklistOnly]);
+  }, [loadAttempt]);
 
   const requirementsLoaded = Boolean(data);
   useEffect(() => {
@@ -211,7 +190,7 @@ function Requirements({ checklistOnly = false }) {
     document.getElementById(`requirement-${requestedRequirement}`)?.scrollIntoView({ block: 'nearest' });
   }, [checklistOnly, requirementsLoaded, requestedRequirement, requestedSection, activeTab]);
 
-  const student = data?.student || {};
+  const student = { ...data?.student, ...formEdits };
   const submission = data?.submission || {};
   const documents = data?.documents || [];
   const progress = data?.progress ?? 0;
@@ -252,10 +231,6 @@ function Requirements({ checklistOnly = false }) {
     return styles.badgePending;
   };
 
-  const uploadCount = docTypes.filter((d) =>
-    documents.some((sd) => sd.code === d.code)
-  ).length;
-
   // Every active requirement with whether the student has satisfied it. File
   // requirements are done when uploaded; form requirements (Personal
   // Information, Guardian & Emergency) when their fields are filled in, so the
@@ -280,8 +255,8 @@ function Requirements({ checklistOnly = false }) {
       })),
   ];
   const requirementSummary = data?.requirementSummary || null;
-  const totalRequirements = requirementSummary?.total ?? docTypes.length;
-  const completedRequirements = requirementSummary?.completed ?? uploadCount;
+  const totalRequirements = requirementSummary?.total ?? requirementStatuses.length;
+  const completedRequirements = requirementSummary?.completed ?? requirementStatuses.filter((item) => item.completed).length;
   const missingRequirements =
     requirementSummary?.missing ?? totalRequirements - completedRequirements;
 
@@ -320,11 +295,7 @@ function Requirements({ checklistOnly = false }) {
     const raw = String(value ?? '');
     // Drop invalid characters as they are typed so the box stays clean.
     const cleaned = field === 'student_number' ? raw.replace(/[^\d\-/]/g, '') : raw.replace(/\D/g, '');
-    // Always write the cleaned value back, even when it is unchanged: these
-    // inputs are controlled, so a keystroke that leaves state untouched gives
-    // React nothing to render and it puts the old value straight back - which
-    // reads as "the field will not accept typing".
-    setData((prev) => ({ ...prev, student: { ...prev.student, [field]: cleaned } }));
+    setFormEdits((prev) => ({ ...prev, [field]: cleaned }));
 
     // An invalid age is flagged as soon as it is typed, not only after saving.
     const problem = intProblem(field, cleaned);
@@ -364,10 +335,7 @@ function Requirements({ checklistOnly = false }) {
   };
 
   const handleFieldChange = (field, value) => {
-    setData((prev) => ({
-      ...prev,
-      student: { ...prev.student, [field]: value },
-    }));
+    setFormEdits((prev) => ({ ...prev, [field]: value }));
     if (PHONE_FIELDS.includes(field)) validatePhone(field, value);
   };
 
@@ -416,6 +384,21 @@ function Requirements({ checklistOnly = false }) {
     return null;
   };
 
+  const saveForm = async () => {
+    const phoneValues = PHONE_FIELDS.reduce(
+      (acc, field) => ({ ...acc, [field]: normalizePhoneInput(student[field]) }),
+      {}
+    );
+    const result = await updateMyRequirements({
+      ...Object.fromEntries(Object.entries(student).filter(([field]) => !STAFF_MANAGED_FIELDS.has(field))),
+      ...phoneValues,
+      suffix: suffixValue,
+    });
+    setData((prev) => ({ ...prev, ...result }));
+    setFormEdits({});
+    return result;
+  };
+
   const handleSave = async () => {
     const blocked = guardFields();
     if (blocked) {
@@ -426,18 +409,7 @@ function Requirements({ checklistOnly = false }) {
     setError('');
     setMessage('');
     try {
-      // The suffix select only offers the list values, so whatever is on screen
-      // is what gets stored (older free-text values become None). Phone numbers
-      // are stored as the 11 digits the field shows, whatever the row held.
-      const phoneValues = PHONE_FIELDS.reduce(
-        (acc, field) => ({ ...acc, [field]: normalizePhoneInput(student[field]) }),
-        {}
-      );
-      const result = await updateMyRequirements({
-        ...Object.fromEntries(Object.entries(student).filter(([field]) => !STAFF_MANAGED_FIELDS.has(field))),
-        ...phoneValues,
-        suffix: suffixValue,
-      });
+      const result = await saveForm();
       const correctedForm = requirementStatuses.some((status) => {
         const code = String(status.code || '').toLowerCase();
         const previousStatus = String(status.requirement_status || '').toUpperCase();
@@ -450,7 +422,6 @@ function Requirements({ checklistOnly = false }) {
           nextStatus === 'RESUBMITTED - AWAITING REVIEW'
         );
       });
-      setData((prev) => ({ ...prev, ...result }));
       setMessage(
         isSubmitted
           ? correctedForm
@@ -471,24 +442,22 @@ function Requirements({ checklistOnly = false }) {
       setError(blocked);
       return;
     }
-    // Form requirements are satisfied by the fields above, so a student can be
-    // blocked here with nothing left to upload. Name what is outstanding instead
-    // of letting the request fail with a generic message.
-    if (missingRequirements > 0) {
-      const outstanding = requirementStatuses
-        .filter((status) => !status.completed)
-        .map((status) => status.name);
-      setError(
-        outstanding.length > 0
-          ? `Complete every required section before submitting. Still missing: ${outstanding.join(', ')}.`
-          : 'Complete every required section before submitting.'
-      );
-      return;
-    }
     setSubmitting(true);
     setError('');
     setMessage('');
     try {
+      const saved = Object.keys(formEdits).length ? await saveForm() : null;
+      if ((saved?.requirementSummary?.missing ?? missingRequirements) > 0) {
+        const outstanding = (saved?.requirementStatuses ?? requirementStatuses)
+          .filter((status) => !status.completed)
+          .map((status) => status.name);
+        setError(
+          outstanding.length > 0
+            ? `Complete every required section before submitting. Still missing: ${outstanding.join(', ')}.`
+            : 'Complete every required section before submitting.'
+        );
+        return;
+      }
       const result = await submitMyRequirements();
       setData((prev) => ({ ...prev, ...result }));
       setMessage(result.message);
@@ -499,35 +468,42 @@ function Requirements({ checklistOnly = false }) {
     }
   };
 
+  const refreshAfterUploads = async () => {
+    setUploadRefresh('loading');
+    try {
+      const latest = await getMyRequirements();
+      setData(latest);
+      setPartnerInstitutions(latest.partnerInstitutions || []);
+      setUploading({});
+      setUploadRefresh(null);
+    } catch {
+      setUploadRefresh('failed');
+    }
+  };
+
   const handleUpload = async (docCode) => {
     const file = uploadFile[docCode];
-    if (!file) return;
-    // Tracked per document: a single flag would be overwritten by the next
-    // upload, so the first file's spinner would stop while it was still going.
-    setUploading((prev) => ({ ...prev, [docCode]: true }));
+    if (!file || uploadLocked || uploading[docCode] || pendingUploads.current.has(docCode)) return;
+    pendingUploads.current.add(docCode);
+    setUploading((prev) => ({ ...prev, [docCode]: 'uploading' }));
     setError('');
     setMessage('');
     try {
       const result = await uploadMyDocument(file, docCode);
-      setData((prev) => ({
-        ...prev,
-        ...result,
-        documents: result.documents || [
-          ...prev.documents.filter((doc) => doc.code !== result.document.code),
-          result.document,
-        ],
-      }));
       setMessage(result.message || `${file.name} uploaded successfully.`);
       setUploadFile((p) => ({ ...p, [docCode]: null }));
     } catch (err) {
       setError(err.message);
     } finally {
-      setUploading((prev) => ({ ...prev, [docCode]: false }));
+      pendingUploads.current.delete(docCode);
+      setUploading((prev) => ({ ...prev, [docCode]: 'finished' }));
+      // Each upload returns a snapshot that can arrive after a newer one.
+      if (pendingUploads.current.size === 0) void refreshAfterUploads();
     }
   };
 
   const handleDelete = (doc) => {
-    if (!doc) return;
+    if (!doc || documentBusy || formBusy) return;
     setError('');
     setMessage('');
     // A confirmation panel, not a browser pop-up: the row stays readable behind
@@ -537,7 +513,7 @@ function Requirements({ checklistOnly = false }) {
 
   const confirmRemoveFile = async () => {
     const doc = confirmRemove;
-    if (!doc) return;
+    if (!doc || documentBusy || formBusy) return;
     setConfirmRemove(null);
     setDeleting(doc.id);
     setError('');
@@ -562,10 +538,12 @@ function Requirements({ checklistOnly = false }) {
       ['image/png', 'image/jpeg'].includes(String(file.type || '').toLowerCase()) &&
       /\.(png|jpe?g)$/i.test(file.name || '');
     if (!isAllowedImage) {
+      setUploadFile((prev) => ({ ...prev, [docCode]: null }));
       setError('Only PNG and JPG images can be uploaded.');
       return;
     }
     if (file.size > 10 * 1024 * 1024) {
+      setUploadFile((prev) => ({ ...prev, [docCode]: null }));
       setError('File must be under 10MB.');
       return;
     }
@@ -581,8 +559,8 @@ function Requirements({ checklistOnly = false }) {
   };
 
   const docsBySection = (section) => {
-    return docTypes
-      .filter((d) => d.section === section && String(d.inputType || 'file') !== 'form')
+    return requirementStatuses
+      .filter((item) => (item.section || 'academic') === section && item.input_type === 'file')
       .map((type) => ({
         ...type,
         doc: documents.find((sd) => sd.code === type.code) || null,
@@ -593,17 +571,16 @@ function Requirements({ checklistOnly = false }) {
     const doc = item.doc;
     // Per document, so several files can be uploading at once and each keeps its
     // own spinner.
-    const isUploadingDoc = !!uploading[item.code];
+    const isUploadingDoc = uploading[item.code] === 'uploading';
     const currentFile = uploadFile[item.code];
     const hasExisting = !!doc;
     const code = String(item.code || '').toLowerCase();
-    const requirement = requirementStatusByCode.get(code);
-    const status = requirement?.requirement_status ||
+    const status = item.requirement_status ||
       (revisionCodes.has(code) ? 'NEEDS REVISION' : (doc ? 'PENDING' : null));
     const needsRevision = status === 'NEEDS REVISION';
-    const canEditRequirement = requirement?.can_upload ?? (!isOnHold && (
-      (!hasExisting && (!status || status === 'PENDING')) || (!isApproved && needsRevision)
-    ));
+    const canEditRequirement = item.can_upload && !uploadLocked;
+    const canPickFile = canEditRequirement && !uploading[item.code];
+    const feedback = needsRevision && (item.requirement_feedback || doc?.remarks);
 
     return (
       <div
@@ -629,6 +606,10 @@ function Requirements({ checklistOnly = false }) {
           {currentFile && (
             <div className={styles.docMeta}>New: {currentFile.name}</div>
           )}
+          {feedback && <div className={styles.feedbackNotice}>
+            <strong>Teacher feedback</strong>
+            <p>{feedback}</p>
+          </div>}
         </div>
         <div className={styles.docActions}>
           {hasExisting ? (
@@ -650,10 +631,10 @@ function Requirements({ checklistOnly = false }) {
           ) : null}
           {canEditRequirement && (
             <>
-              {hasExisting && (
+              {hasExisting && needsRevision && (
                 <button
                   className={styles.btnDanger}
-                  disabled={deleting === doc.id}
+                  disabled={documentBusy}
                   onClick={() => handleDelete(doc)}
                 >
                   {deleting === doc.id ? 'Removing...' : 'Remove'}
@@ -661,7 +642,7 @@ function Requirements({ checklistOnly = false }) {
               )}
             <button
               className={styles.btnSuccess}
-              disabled={isUploadingDoc || !currentFile}
+              disabled={!canPickFile || !currentFile}
               onClick={() => handleUpload(item.code)}
               aria-busy={isUploadingDoc}
             >
@@ -671,7 +652,7 @@ function Requirements({ checklistOnly = false }) {
                   Uploading...
                 </>
               ) : (
-                needsRevision ? 'Upload Corrected File' : 'Upload'
+                needsRevision ? 'Upload Corrected File' : hasExisting ? 'Replace File' : 'Upload'
               )}
             </button>
             </>
@@ -685,14 +666,14 @@ function Requirements({ checklistOnly = false }) {
               type="file"
               accept=".png,.jpg,.jpeg,image/png,image/jpeg"
               onChange={(e) => handleFileChange(item.code, e)}
-              disabled={!canEditRequirement || isUploadingDoc}
+              disabled={!canPickFile}
             />
             <label
               htmlFor={`requirement-file-${item.code}`}
               className={[
                 styles.fileButton,
                 currentFile ? styles.fileButtonEdit : '',
-                !canEditRequirement || isUploadingDoc ? styles.fileButtonDisabled : '',
+                !canPickFile ? styles.fileButtonDisabled : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
@@ -704,7 +685,7 @@ function Requirements({ checklistOnly = false }) {
           <button
             type="button"
             className={styles.cameraButton}
-            disabled={!canEditRequirement || isUploadingDoc}
+            disabled={!canPickFile}
             onClick={() => setCameraItem(item)}
           >
             <Camera size={17} aria-hidden="true" />
@@ -722,6 +703,11 @@ function Requirements({ checklistOnly = false }) {
     try {
       const saved = await updateMyPartnerPreference(student.preferred_partner_institution_id || null);
       setData((current) => ({ ...current, student: { ...current.student, ...saved } }));
+      setFormEdits((current) => {
+        const remaining = { ...current };
+        delete remaining.preferred_partner_institution_id;
+        return remaining;
+      });
       setMessage('Preferred partner institution saved.');
     } catch (failure) {
       setError(failure.message);
@@ -731,9 +717,10 @@ function Requirements({ checklistOnly = false }) {
   };
 
   const renderPersonalForm = () => {
-    const lockFields = !canEditFormRequirement('personal_information');
+    const lockFields = saving || submitting || !canEditFormRequirement('personal_information');
     return (
       <div id="requirement-personal_information" className={styles.grid2}>
+      {renderFormRevisionFeedback('personal_information')}
       <p className={styles.identityNote}>Contact your administrator to correct your name, email, section, or strand.</p>
       <div className={styles.field}>
         <label>Student Number <span className={styles.requiredDiamond}>*</span></label>
@@ -882,12 +869,12 @@ function Requirements({ checklistOnly = false }) {
         <select id="preferred-partner" className={styles.input}
           value={student.preferred_partner_institution_id || ''}
           onChange={(event) => handleFieldChange('preferred_partner_institution_id', event.target.value)}
-          disabled={savingPreference}>
+          disabled={savingPreference || saving || submitting}>
           <option value="">No preference</option>
           {partnerInstitutions.map(({ id, name, is_active }) =>
             <option key={id} value={id} disabled={!is_active}>{name}</option>)}
         </select>
-        {lockFields && <button type="button" className={styles.btn} disabled={savingPreference}
+        {!canEditFormRequirement('personal_information') && <button type="button" className={styles.btn} disabled={formBusy || documentBusy}
           onClick={savePreference}>{savingPreference ? 'Saving…' : 'Save preference'}</button>}
       </div>
       <div className={styles.field} style={{ gridColumn: '1 / -1' }}>
@@ -917,9 +904,10 @@ function Requirements({ checklistOnly = false }) {
   };
 
   const renderGuardianForm = () => {
-    const lockFields = !canEditFormRequirement('guardian_emergency');
+    const lockFields = saving || submitting || !canEditFormRequirement('guardian_emergency');
     return (
       <div id="requirement-guardian_emergency" className={styles.grid2}>
+      {renderFormRevisionFeedback('guardian_emergency')}
       <div className={styles.field}>
         <label>Guardian/Parent Name <span className={styles.requiredDiamond}>*</span></label>
         <input
@@ -1039,6 +1027,16 @@ function Requirements({ checklistOnly = false }) {
     );
   };
 
+  const renderFormRevisionFeedback = (code) => {
+    const feedback = revisionCodes.has(code) && requirementStatusByCode.get(code)?.requirement_feedback;
+    return feedback && (
+      <div className={styles.feedbackNotice} style={{ gridColumn: '1 / -1' }}>
+        <strong>Teacher feedback</strong>
+        <p>{feedback}</p>
+      </div>
+    );
+  };
+
   const renderAcademicDocs = () => {
     const items = docsBySection('academic');
     if (items.length === 0) {
@@ -1047,15 +1045,18 @@ function Requirements({ checklistOnly = false }) {
     return <div>{(items).map(renderDocItem)}</div>;
   };
 
-  if (!data && !error) {
-    return <p className={styles.loading}>Loading requirements...</p>;
+  if (!data) {
+    return error ? (
+      <div className={styles.page}>
+        <p className={styles.error} role="alert">{error}</p>
+        <button type="button" className={styles.btn} onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+          Try again
+        </button>
+      </div>
+    ) : <p className={styles.loading} role="status">Loading requirements...</p>;
   }
 
-  // "Pending Review" is the value older submissions were saved with; both it and
-  // the current "Pending" mean the student has submitted and is waiting. "Hold"
-  // is a coordinator pause, so the submission still counts as filed.
-  const isSubmitted = ['Pending', 'Pending Review', 'Under Review', 'Needs Revision', 'Approved', 'Hold'].includes(submission?.status) &&
-    !!submission?.submitted_at;
+  const isSubmitted = Boolean(submission.submitted_at);
 
   const submissionStatus = String(submission?.status || '').trim().toLowerCase();
   const isApproved = submissionStatus === 'approved';
@@ -1213,6 +1214,13 @@ function Requirements({ checklistOnly = false }) {
 
       {message && <div className={styles.message}>{message}</div>}
       {error && <div className={styles.error}>{error}</div>}
+      {uploadRefresh === 'loading' && <p role="status" className={styles.muted}>Refreshing uploaded files…</p>}
+      {uploadRefresh === 'failed' && (
+        <div className={styles.error} role="alert">
+          Could not refresh your uploaded files.
+          <button type="button" className={styles.btn} onClick={refreshAfterUploads}>Try again</button>
+        </div>
+      )}
 
       {/* Only these requirements are unlocked for individual correction. */}
       {revisionDocuments.length > 0 && (
@@ -1314,18 +1322,18 @@ function Requirements({ checklistOnly = false }) {
               <div className={styles.saveBarActions}>
                 <button
                   className={styles.submitBtn}
-                  disabled={submitting}
+                  disabled={formBusy || documentBusy}
                   onClick={handleSubmit}
                 >
                   {submitting ? 'Submitting...' : 'Submit Requirements'}
                 </button>
-                <button className={styles.btn} disabled={saving} onClick={handleSave}>
+                <button className={styles.btn} disabled={formBusy || documentBusy} onClick={handleSave}>
                   {saving ? 'Saving...' : 'Save Progress'}
                 </button>
               </div>
             ) : hasEditableFormRevision ? (
               <div className={styles.saveBarActions}>
-                <button className={styles.btn} disabled={saving} onClick={handleSave}>
+                <button className={styles.btn} disabled={formBusy || documentBusy} onClick={handleSave}>
                   {saving ? 'Saving...' : 'Save Corrected Form'}
                 </button>
               </div>
@@ -1382,7 +1390,7 @@ function Requirements({ checklistOnly = false }) {
                 type="button"
                 className={styles.btnDanger}
                 onClick={confirmRemoveFile}
-                disabled={deleting === confirmRemove.id}
+                disabled={documentBusy || formBusy}
               >
                 {deleting === confirmRemove.id ? 'Removing...' : 'Remove File'}
               </button>

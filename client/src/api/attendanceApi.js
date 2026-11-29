@@ -119,8 +119,11 @@ export async function getBatchSchedules(batchId, token) {
   return res.data;
 }
 
-export async function getMySchedule(token) {
-  const res = await axios.get(`${API_BASE}/attendance/student/schedule`, { headers: authHeaders(token) });
+export async function getMySchedule(token, { includeHistoricalDays = false } = {}) {
+  const res = await axios.get(`${API_BASE}/attendance/student/schedule`, {
+    headers: authHeaders(token),
+    params: includeHistoricalDays ? { includeHistoricalDays: 'true' } : undefined,
+  });
   return res.data;
 }
 

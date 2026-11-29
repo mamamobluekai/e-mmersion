@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ExternalLink, FileText, Search, Star, X } from 'lucide-react';
+import { AlertTriangle, Search, Star, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
 import {
@@ -10,7 +10,8 @@ import {
   getDocumentationCriteria,
   saveDocumentationCriteria,
 } from '../../../api/teacherApi';
-import { fileDownloadUrl } from '../../../api/fileApi';
+import { downloadFile } from '../../../api/fileApi';
+import { useFilePreview } from '../../../hooks/useFilePreview';
 import styles from './TeacherStudentDocumentation.module.css';
 
 const MAX_CRITERION_STARS = 5;
@@ -24,25 +25,6 @@ const RATING_BANDS = [
 
 function ratingForScore(score) {
   return RATING_BANDS.find((band) => score >= band.min) || RATING_BANDS[RATING_BANDS.length - 1];
-}
-
-function getPreviewUrl(url) {
-  if (!url) return '';
-  // Stored URLs force a download (fl_attachment); the preview needs the plain
-  // delivery URL so the browser renders it inline.
-  return url
-    .replace('/upload/fl_attachment/', '/upload/')
-    .replace('/fl_attachment/', '/');
-}
-
-// Browsers cannot render Word/Excel at all, so those get a download panel
-// instead of an empty frame.
-function isImage(mime) {
-  return String(mime || '').startsWith('image/');
-}
-
-function isPdf(mime, name) {
-  return mime === 'application/pdf' || /\.pdf$/i.test(String(name || ''));
 }
 
 function StarRating({ value, onChange, size = 22 }) {
@@ -70,69 +52,25 @@ function StarRating({ value, onChange, size = 22 }) {
   );
 }
 
-// Evidence preview. Images and PDFs render inline; Word/Excel cannot be
-// rendered by a browser, so they get a clear download panel. If the stored file
-// is not publicly readable the preview falls back to Open/Download actions
-// instead of showing an empty frame.
 function FilePreview({ doc }) {
-  const [failed, setFailed] = useState(false);
-  const src = getPreviewUrl(doc.cloudinary_url);
-  const downloadUrl = fileDownloadUrl(doc.cloudinary_url);
-  const image = isImage(doc.mime_type);
-  const pdf = isPdf(doc.mime_type, doc.original_name);
+  const image = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(doc.mime_type);
+  const pdf = doc.mime_type === 'application/pdf';
+  const { url, error } = useFilePreview(image || pdf ? doc.file_id : null);
+  const [downloadError, setDownloadError] = useState('');
 
   return (
     <div className={styles.filePreview}>
-      <p>
-        <strong>Student:</strong> {doc.first_name} {doc.last_name}
-      </p>
-      <p>
-        <strong>File:</strong> {doc.original_name || 'Documentation'}
-      </p>
-
-      {!failed && image && (
-        <img
-          src={src}
-          alt="Documentation"
-          className={styles.previewImage}
-          onError={() => setFailed(true)}
-        />
-      )}
-
-      {!failed && pdf && (
-        <object data={src} type="application/pdf" className={styles.previewFrame}>
-          <iframe src={src} className={styles.previewIframe} title="PDF preview" />
-        </object>
-      )}
-
-      {(!image && !pdf) || failed ? (
-        <div className={styles.previewNotice}>
-          <FileText size={16} strokeWidth={2} />
-          {failed
-            ? 'The preview could not be loaded. The file may not be publicly accessible.'
-            : 'This file type cannot be previewed in the browser.'}
-        </div>
-      ) : null}
-
+      <p><strong>Student:</strong> {doc.first_name} {doc.last_name}</p>
+      <p><strong>File:</strong> {doc.original_name || 'Documentation'}</p>
+      {url && image && <img src={url} alt="Documentation evidence" className={styles.previewImage} />}
+      {url && pdf && <iframe src={url} className={styles.previewIframe} title="PDF preview" />}
+      {(error || downloadError) && <p role="alert">{downloadError || error}</p>}
+      {(image || pdf) && !url && !error && <p role="status">Loading evidence…</p>}
       <div className={styles.previewActions}>
-        <a
-          href={src}
-          target="_blank"
-          rel="noreferrer"
-          className={styles.previewActionBtn}
-        >
-          <ExternalLink size={14} strokeWidth={2} />
-          Open
-        </a>
-        <a
-          href={downloadUrl}
-          target="_blank"
-          rel="noreferrer"
-          className={styles.previewActionBtn}
-          download
-        >
-          Download
-        </a>
+        <button type="button" className={styles.previewActionBtn} onClick={() => {
+          setDownloadError('');
+          void downloadFile(doc.file_id, doc.original_name).catch((failure) => setDownloadError(failure.message));
+        }}>Download</button>
       </div>
     </div>
   );
@@ -317,7 +255,7 @@ export function StudentDocumentation({ institutionId, batchId, scopeLoading, sco
 
   const submitGrade = async (e) => {
     e.preventDefault();
-    if (readOnly || !reviewModal || grading) return;
+    if (readOnly || !reviewModal || reviewModal.status === 'graded' || grading) return;
     if (!allRated) {
       setGradeError(`Rate all ${criteria.length} criteria with stars before submitting.`);
       return;
@@ -326,7 +264,9 @@ export function StudentDocumentation({ institutionId, batchId, scopeLoading, sco
     setGradeError('');
     try {
       const criteriaRatings = criteria.map((c) => ({ id: c.id, stars: criterionRatings[c.id] }));
-      const result = await gradeDailyDoc(reviewModal.id, { criteriaRatings, teacherFeedback: feedback, rubricVersion }, token);
+      const result = await gradeDailyDoc(reviewModal.id, {
+        criteriaRatings, teacherFeedback: feedback, rubricVersion, submissionVersion: reviewModal.submission_version,
+      }, token);
       const grade = result?.grade;
       flash(
         'success',
@@ -337,6 +277,12 @@ export function StudentDocumentation({ institutionId, batchId, scopeLoading, sco
       closeReview();
       setRefreshVersion((version) => version + 1);
     } catch (err) {
+      if (err.response?.data?.code === 'DOCUMENTATION_CHANGED') {
+        closeReview();
+        setRefreshVersion((version) => version + 1);
+        flash('error', errorText(err, 'The submission changed. Open the latest version.'));
+        return;
+      }
       setGradeError(errorText(err, 'Could not save the grade.'));
       if (err.response?.status === 409) {
         setCriterionRatings({});
@@ -647,15 +593,16 @@ export function StudentDocumentation({ institutionId, batchId, scopeLoading, sco
                           {doc.batch_label && <small className={styles.docBatch}>{doc.batch_label}</small>}
                         </td>
                         <td>
-                          {doc.cloudinary_url ? (
+                          {doc.file_id && doc.original_name ? (
                             <>
-                              <a href={fileDownloadUrl(doc.cloudinary_url)} target="_blank" rel="noreferrer" className={styles.fileLink}>
+                              <button type="button" onClick={() => openReview(doc)} className={styles.fileLink}>
                                 {doc.original_name || 'View file'}
-                              </a>
+                              </button>
                               <br />
-                              <a href={fileDownloadUrl(doc.cloudinary_url)} target="_blank" rel="noreferrer" className={styles.downloadLinkSmall} download>
+                              <button type="button" onClick={() => void downloadFile(doc.file_id, doc.original_name)
+                                .catch((error) => flash('error', error.message))} className={styles.downloadLinkSmall}>
                                 Download
-                              </a>
+                              </button>
                             </>
                           ) : (
                             <span className={styles.noFile}>No file</span>
@@ -679,7 +626,7 @@ export function StudentDocumentation({ institutionId, batchId, scopeLoading, sco
                         <td>
                           {(readOnly || doc.status !== 'pending') && (
                             <button className={styles.reviewBtnSmall} onClick={() => openReview(doc)}>
-                              {readOnly ? 'View' : doc.status === 'graded' ? 'Update Grade' : 'Review & Grade'}
+                              {readOnly || doc.status === 'graded' ? 'View' : 'Review & Grade'}
                             </button>
                           )}
                         </td>
@@ -698,12 +645,12 @@ export function StudentDocumentation({ institutionId, batchId, scopeLoading, sco
         <div className={styles.modal} onClick={closeReview}>
           <div className={styles.reviewModalContent} onClick={(e) => e.stopPropagation()}>
             <div className={styles.modalHeader}>
-              <h3>{readOnly ? 'Daily Documentation' : 'Review & Grade'} — Day {reviewModal.day_number} ({reviewModal.date})</h3>
+              <h3>{readOnly || reviewModal.status === 'graded' ? 'Daily Documentation' : 'Review & Grade'} — Day {reviewModal.day_number} ({reviewModal.date})</h3>
               <button className={styles.closeBtn} onClick={closeReview}>×</button>
             </div>
             <div className={styles.modalBody}>
-              {reviewModal.cloudinary_url ? (
-                <FilePreview doc={reviewModal} />
+              {reviewModal.file_id && reviewModal.original_name ? (
+                <FilePreview key={reviewModal.file_id} doc={reviewModal} />
               ) : (
                 <div className={styles.previewNotice}>
                   <AlertTriangle size={16} strokeWidth={2} />
@@ -717,7 +664,7 @@ export function StudentDocumentation({ institutionId, batchId, scopeLoading, sco
                     <p>{reviewModal.reasoning}</p>
                   </div>
                 )}
-                {!readOnly && (
+                {!readOnly && reviewModal.status !== 'graded' && (
                   <form onSubmit={submitGrade} className={styles.gradeForm}>
                     {reviewModal.teacher_score != null && <p>Saved grade {reviewModal.teacher_score}/100
                       {reviewModal.final_stars != null && ` · ${reviewModal.final_stars}/4 · ${reviewModal.final_label}`}</p>}

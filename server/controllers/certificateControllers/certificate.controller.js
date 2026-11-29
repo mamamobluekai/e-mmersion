@@ -1,5 +1,3 @@
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
 const PDFDocument = require('pdfkit');
 const cloudinary = require('../../db/cloudinary');
 const streamifier = require('streamifier');
@@ -7,6 +5,7 @@ const pool = require('../../db');
 const { createNotification } = require('../../services/notification.service');
 const { listDeploymentAttendance } = require('../../services/deploymentAttendance');
 const { getStudentJourney } = require('../../services/studentJourney.service');
+const { ensureCertificateSchema } = require('../../services/certificateSchema');
 const { nowInManilaDateOnly } = require('../../utils/manilaDate');
 
 async function uploadPdfToCloudinary(buffer, publicId) {
@@ -15,8 +14,9 @@ async function uploadPdfToCloudinary(buffer, publicId) {
       {
         resource_type: 'raw',
         folder: 'certificates',
-        public_id: publicId,
-        format: 'pdf',
+        public_id: `${publicId}.pdf`,
+        type: 'authenticated',
+        overwrite: false,
       },
       (err, result) => (err ? reject(err) : resolve(result))
     );
@@ -24,9 +24,17 @@ async function uploadPdfToCloudinary(buffer, publicId) {
   });
 }
 
-function cloudinaryDownloadUrl(secureUrl) {
-  if (!secureUrl) return secureUrl;
-  return secureUrl.replace('/upload/', '/upload/fl_attachment/');
+const certificateDeliveryType = (url) => url?.match(/\/raw\/(authenticated|private|upload)\//)?.[1] ?? 'upload';
+
+async function readIssuedPdf(certificate) {
+  const storageUrl = cloudinary.private_download_url(certificate.cloudinary_public_id, '', {
+    resource_type: 'raw', type: 'authenticated', secure: true, expires_at: Math.floor(Date.now() / 1000) + 60,
+  });
+  const response = await fetch(storageUrl, { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error('Certificate storage returned an error.');
+  const pdf = Buffer.from(await response.arrayBuffer());
+  if (pdf.subarray(0, 5).toString() !== '%PDF-') throw new Error('Certificate storage did not return a PDF.');
+  return pdf;
 }
 
 /**
@@ -273,6 +281,7 @@ function buildCertificatePdf(student, issuedBy, template = {}) {
       // merely being the middle child of a justify-between row.
       const dateText = student.completion_date
         ? new Date(student.completion_date).toLocaleDateString('en-US', {
+            timeZone: 'UTC',
             year: 'numeric',
             month: 'long',
             day: 'numeric',
@@ -327,17 +336,6 @@ const DEFAULT_TEMPLATE = {
 };
 
 const TEMPLATE_FIELDS = Object.keys(DEFAULT_TEMPLATE).join(', ');
-let certificateSchema;
-
-function ensureCertificateSchema() {
-  certificateSchema ||= pool.query(readFileSync(join(__dirname, '../../db/migrations/048_partner_institution_certificates.sql'), 'utf8'))
-    .catch((error) => {
-      certificateSchema = undefined;
-      throw error;
-    });
-  return certificateSchema;
-}
-
 function buildFullName(row) {
   return row.full_name || [row.first_name, row.middle_name, row.last_name, row.suffix]
     .map((part) => String(part ?? '').trim()).filter(Boolean).join(' ');
@@ -385,6 +383,7 @@ function completedPlacementDays(journey, placement) {
 }
 
 const getEligibleStudents = async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     await ensureCertificateSchema();
     const showAll = String(req.query.all || '').toLowerCase() === 'true';
@@ -398,7 +397,7 @@ const getEligibleStudents = async (req, res) => {
       SELECT DISTINCT ON (student_id, deployment_request_id)
         student_id, deployment_request_id, certificate_number, issued_by
       FROM certificates
-      WHERE student_id = ANY($1::int[]) AND deployment_request_id IS NOT NULL
+      WHERE student_id = ANY($1::int[]) AND deployment_request_id IS NOT NULL AND NULLIF(cloudinary_url, '') IS NOT NULL
       ORDER BY student_id, deployment_request_id, created_at DESC, id DESC`, [studentIds]);
     const issued = new Map(certificates.map((row) => [`${row.student_id}:${row.deployment_request_id}`, row]));
     const journeys = new Map();
@@ -409,9 +408,10 @@ const getEligibleStudents = async (req, res) => {
       const journey = await journeys.get(user_id);
       const certificate = issued.get(`${student_id}:${deployment_request_id}`);
       const forced = certificate?.certificate_number.startsWith('CERT-FORCE-') || false;
+      const current = journey.currentDeploymentId === deployment_request_id;
       return { user_id, student_id, deployment_request_id, partner_institution_id, partner_institution_name,
         first_name, last_name, student_number, email, attendance_days: completedPlacementDays(journey, placement),
-        completed: journey.stages.post !== 'locked',
+        current, completed: current && journey.stages.post !== 'locked',
         certificate_number: certificate?.certificate_number ?? null,
         forced, can_undo: forced && (certificate.issued_by === supervisorId || req.user.role === 'admin') };
     }));
@@ -445,6 +445,7 @@ async function getCertificatePlacement(client, req) {
 
 function issueCertificate(forced) {
   return async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
     let client;
     let uploaded;
     try {
@@ -458,12 +459,16 @@ function issueCertificate(forced) {
       if (error) return res.status(status).json({ error });
 
       const { rows: [existing] } = await client.query(`
-        SELECT id, certificate_number, cloudinary_url FROM certificates
+        SELECT id, certificate_number FROM certificates
         WHERE student_id = $1 AND deployment_request_id = $2
+          AND NULLIF(cloudinary_url, '') IS NOT NULL
         ORDER BY created_at DESC, id DESC LIMIT 1`, [student.id, placement.deployment_request_id]);
       if (existing) {
         return res.json({ message: 'Certificate already issued for this deployment.', certificate: existing,
           forced: existing.certificate_number.startsWith('CERT-FORCE-') });
+      }
+      if (journey.currentDeploymentId !== placement.deployment_request_id) {
+        return res.status(409).json({ error: 'Certificates can be issued only for the student’s current placement.' });
       }
       if (!forced && journey.stages.post === 'locked') {
         return res.status(400).json({ error: 'The student has not completed the required immersion milestones.' });
@@ -486,10 +491,10 @@ function issueCertificate(forced) {
           documentation_status, attendance_days, issued_by, cloudinary_public_id, cloudinary_url, teacher_batch_id,
           deployment_request_id, partner_institution_id, template_snapshot)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-        RETURNING id, certificate_number, cloudinary_url`,
+        RETURNING id, certificate_number`,
       [student.id, studentRecord.full_name, certificateNumber, completionDate, forced ? 'Forced' : 'Approved',
-        journey.documentation.total > 0 && journey.documentation.completed === journey.documentation.total ? 'Graded' : 'Pending',
-        attendanceDays, supervisorId, uploaded.public_id, cloudinaryDownloadUrl(uploaded.secure_url),
+        journey.expectedDocumentation.completed === journey.expectedDocumentation.total ? 'Graded' : 'Pending',
+        attendanceDays, supervisorId, uploaded.public_id, uploaded.secure_url,
         placement.batch_id, placement.deployment_request_id, institution.id, template]);
       await client.query('COMMIT');
       uploaded = null;
@@ -501,7 +506,7 @@ function issueCertificate(forced) {
         type: 'certificate',
         category: 'certificate',
         priority: 'high',
-        actionUrl: '/dashboard/student/post-immersion/documents',
+        actionUrl: '/dashboard/student/post-immersion/certifications',
         relatedUserId: supervisorId,
         entityType: 'certificate',
         entityId: certificate.id,
@@ -512,7 +517,7 @@ function issueCertificate(forced) {
     } catch (err) {
       console.error('issueCertificate error:', err);
       if (uploaded?.public_id) {
-        await cloudinary.uploader.destroy(uploaded.public_id, { resource_type: 'raw' })
+        await cloudinary.uploader.destroy(uploaded.public_id, { resource_type: 'raw', type: 'authenticated' })
           .catch((error) => console.error('Certificate upload cleanup failed:', error.message));
       }
       res.status(500).json({ error: 'Could not issue the certificate.' });
@@ -542,12 +547,14 @@ const undoForceIssue = async (req, res) => {
       WHERE student_id = $1 AND deployment_request_id = $2
         AND certificate_number LIKE 'CERT-FORCE-%'
         AND ($3::int IS NULL OR issued_by = $3)
-      RETURNING cloudinary_public_id`,
+      RETURNING cloudinary_public_id, cloudinary_url`,
     [student.id, placement.deployment_request_id, req.user.role === 'admin' ? null : req.user.id]);
     if (!rows.length) return res.status(404).json({ error: 'No force-issued certificate found for this deployment.' });
     await client.query('COMMIT');
-    for (const { cloudinary_public_id } of rows) {
-      await cloudinary.uploader.destroy(cloudinary_public_id, { resource_type: 'raw' })
+    for (const { cloudinary_public_id, cloudinary_url } of rows) {
+      await cloudinary.uploader.destroy(cloudinary_public_id, {
+        resource_type: 'raw', type: certificateDeliveryType(cloudinary_url), invalidate: true,
+      })
         .catch((err) => console.error('Certificate upload cleanup failed:', err.message));
     }
     res.json({ message: 'Certificate removed successfully.' });
@@ -563,12 +570,18 @@ const undoForceIssue = async (req, res) => {
 };
 
 const getMyCertificate = async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
+    const certificateId = res.locals.studentJourney?.certificate.id ?? null;
+    if (req.user.role === 'student' && !certificateId) {
+      return res.status(404).json({ error: 'No certificate issued for your current placement yet.' });
+    }
     const { rows: [certificate] } = await pool.query(`
-      SELECT c.id, c.certificate_number, c.full_name, c.completion_date, c.cloudinary_url
+      SELECT c.id, c.certificate_number, c.full_name, c.completion_date
       FROM certificates c JOIN students s ON s.id = c.student_id
       WHERE s.user_id = $1 AND NULLIF(c.cloudinary_url, '') IS NOT NULL
-      ORDER BY c.created_at DESC, c.id DESC LIMIT 1`, [req.user.id]);
+        AND ($2::int IS NULL OR c.id = $2)
+      ORDER BY c.created_at DESC, c.id DESC LIMIT 1`, [req.user.id, certificateId]);
     if (!certificate) return res.status(404).json({ error: 'No certificate generated yet.' });
     res.json({ certificate });
   } catch (err) {
@@ -578,24 +591,37 @@ const getMyCertificate = async (req, res) => {
 };
 
 const downloadMyCertificate = async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
-    await ensureCertificateSchema();
+    const certificateId = res.locals.studentJourney.certificate.id;
+    if (!certificateId) return res.status(404).json({ error: 'No certificate issued for your current placement yet.' });
+    if (req.query.certificateId != null && positiveId(req.query.certificateId) !== certificateId) {
+      return res.status(409).json({ error: 'Your certificate status changed. Refresh the page before downloading.' });
+    }
     const { rows: [certificate] } = await pool.query(`
       SELECT c.*, s.student_number, s.grade_level, s.track_strand, issuer.email AS issuer_email,
         pi.name AS partner_institution_name
       FROM students s JOIN certificates c ON c.student_id = s.id
       LEFT JOIN partner_institutions pi ON pi.id = c.partner_institution_id
       LEFT JOIN users issuer ON issuer.id = c.issued_by
-      WHERE s.user_id = $1 AND NULLIF(c.cloudinary_url, '') IS NOT NULL
-      ORDER BY c.created_at DESC, c.id DESC LIMIT 1`, [req.user.id]);
+      WHERE s.user_id = $1 AND c.id = $2 AND NULLIF(c.cloudinary_url, '') IS NOT NULL`, [req.user.id, certificateId]);
     if (!certificate) return res.status(404).json({ error: 'No certificate generated yet.' });
 
-    const template = certificate.template_snapshot || await resolveTemplate(pool, certificate.issued_by,
-      { id: certificate.partner_institution_id, name: certificate.partner_institution_name }, certificate.teacher_batch_id);
-    const issuer = await getIssuerDisplayName(pool, certificate.issued_by, certificate.issuer_email);
-    const pdf = await buildCertificatePdf(certificate, issuer, template);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="Certificate_${certificate.certificate_number}.pdf"`);
+    let pdf;
+    if (certificateDeliveryType(certificate.cloudinary_url) === 'authenticated') {
+      try {
+        pdf = await readIssuedPdf(certificate);
+      } catch (error) {
+        console.error('Certificate storage download failed:', certificate.id, error.name);
+        return res.status(502).json({ error: 'Could not retrieve the issued PDF. Try again.' });
+      }
+    } else {
+      const template = certificate.template_snapshot || await resolveTemplate(pool, certificate.issued_by,
+        { id: certificate.partner_institution_id, name: certificate.partner_institution_name }, certificate.teacher_batch_id);
+      const issuer = await getIssuerDisplayName(pool, certificate.issued_by, certificate.issuer_email);
+      pdf = await buildCertificatePdf(certificate, issuer, template);
+    }
+    res.attachment(`Certificate_${certificate.certificate_number}.pdf`);
     res.send(pdf);
   } catch (err) {
     console.error('downloadMyCertificate error:', err);

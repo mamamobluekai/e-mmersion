@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { progressForDays, summarizeJourney } = require('../services/studentJourney.service');
+const { progressForDays, summarizeJourney, selectJourneyWorkdays } = require('../services/studentJourney.service');
 const { planPlacementWorkdays } = require('../services/studentPlacementHours');
 const { dateAfter } = require('../services/partnerDeploymentPolicy');
 
@@ -48,8 +48,68 @@ test('counts reviewed documentation and validated appeals without fabricating at
       credited: 12, completed_days: 2, total_days: 2 }] });
   assert.equal(summarizeJourney(approved, days, { recordedHoursOnly: true }).stages.post, 'locked');
   assert.equal(summarizeJourney(approved, days, { schoolHours: 13 }).stages.post, 'locked');
-  assert.equal(summarizeJourney(approved, days, { evaluationBeforePost: true }).awaitingEvaluation, true);
+  const awaitingEvaluation = summarizeJourney(approved, days, { evaluationBeforePost: true });
+  assert.equal(awaitingEvaluation.awaitingEvaluation, true);
+  assert.deepEqual(awaitingEvaluation.stages, { pre: 'completed', immersion: 'completed', post: 'locked' });
   assert.equal(summarizeJourney(approved, days, { evaluated: true }).stages.post, 'completed');
+});
+
+test('journey progress stays below 100 percent until the final mission is complete', () => {
+  const days = Array.from({ length: 100 }, (_, index) => ({
+    date: dateAfter(today, index - 100),
+    scheduledHours: 8,
+    attendance: { status: 'Completed', recordedHours: 8 },
+    documentation: { status: 'Completed' },
+  }));
+
+  assert.equal(summarizeJourney(approved, days, { today }).percent, 99);
+  assert.equal(summarizeJourney(approved, days, { today, evaluated: true }).percent, 100);
+});
+
+test('work replaced by a make-up day does not lower the final journey percentage', () => {
+  const makeup = { ...second, scheduledHours: 8, isMakeup: true };
+  const days = progressForDays([first, makeup], [{ ...makeup, status: 'present' }],
+    [{ ...makeup, status: 'reviewed' }], [], today);
+  const result = summarizeJourney(approved, days, { today, requiredTarget: 8, evaluated: true });
+
+  assert.equal(result.stages.post, 'completed');
+  assert.equal(result.percent, 100);
+  assert.deepEqual(result.attendance, { completed: 1, total: 2 });
+  assert.deepEqual(result.expectedDocumentation, { completed: 1, total: 1 });
+  assert.deepEqual(result.days.map((day) => day.documentation.expected), [false, true]);
+});
+
+test('excused attendance receives no hours and pending documentation needs submission', () => {
+  const future = { ...first, date: dateAfter(today, 1) };
+  const days = progressForDays([{ ...first, acceptsDocumentation: false }, second, future],
+    [timed, { ...timed, ...second, status: 'excused' }],
+    [{ ...first, status: 'pending' }, { ...second, status: 'pending' }, { ...future, status: 'graded' }],
+    [{ ...second, status: 'approved' }], today);
+  const result = summarizeJourney(approved, days, { today, requiredTarget: 12 });
+
+  assert.equal(result.asOfDate, today);
+  assert.equal(result.hours.credited, 8);
+  assert.deepEqual(result.days.map(({ attendance }) => [attendance.status, attendance.creditedHours]),
+    [['Completed', 8], ['Excused', 0], ['Not Started', 0]]);
+  assert.deepEqual(result.days.map(({ documentation }) => [documentation.status, documentation.canSubmit, documentation.expected]),
+    [['Draft', false, true], ['Draft', true, false], ['Not Started', false, true]]);
+  assert.deepEqual(result.expectedDocumentation, { completed: 0, total: 2 });
+});
+
+test('current period workdays retain recorded batches and collapse overlapping dates', () => {
+  const future = dateAfter(today, 1);
+  const schedule = { attendance_dates: [first.date, future].join(','), makeup_dates: [] };
+  const records = [timed, { ...timed, date: future }];
+  const { latest, workdays, journeySchedules } = selectJourneyWorkdays([
+    { ...schedule, teacher_batch_id: 3, immersion_period_id: 1, assigned_at: '2026-08-04T09:00:00Z', historical: true },
+    { ...schedule, teacher_batch_id: 2, immersion_period_id: 2, assigned_at: '2026-08-01T09:00:00Z', required_target: 8 },
+    { ...schedule, teacher_batch_id: 1, immersion_period_id: 2, assigned_at: '2026-07-31T09:00:00Z',
+      historical: true, transferred: true },
+  ], records, today);
+  assert.equal(latest.teacher_batch_id, 2);
+  assert.equal(journeySchedules.length, 2);
+  assert.deepEqual(workdays.map(({ date, teacher_batch_id }) => [date, teacher_batch_id]),
+    [[first.date, 1], [future, 2]]);
 });
 
 test('a receiving placement schedules the remaining 72 hours and retains the first placement’s evidence', () => {

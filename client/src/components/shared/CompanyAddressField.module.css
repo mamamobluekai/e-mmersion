@@ -1,0 +1,17 @@
+.addressHelp {
+  color: var(--wim-text-secondary);
+  font-size: .74rem;
+  font-weight: 450;
+  line-height: 1.5;
+}
+
+.addressSuggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.addressSuggestions button {
+  min-height: 32px;
+  white-space: normal;
+}

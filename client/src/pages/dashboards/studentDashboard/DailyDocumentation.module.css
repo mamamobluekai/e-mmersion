@@ -256,6 +256,12 @@
   animation: itemOpen 0.2s ease-out;
 }
 
+.feedback p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @keyframes itemOpen {
   from {
     opacity: 0;

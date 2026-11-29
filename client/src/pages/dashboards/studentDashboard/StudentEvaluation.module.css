@@ -33,7 +33,7 @@
   box-shadow: none;
 }
 
-.pageHeader h2 {
+.pageHeader h1 {
   margin: 0;
   color: var(--about-ink);
   font-size: 1.85rem;
@@ -48,6 +48,26 @@
   color: #596579;
   font-size: 0.95rem;
   line-height: 1.6;
+}
+
+.placementPicker {
+  display: grid;
+  gap: 0.4rem;
+  width: min(100%, 420px);
+  margin-bottom: 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.placementPicker select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--about-border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--about-ink);
+  font: inherit;
 }
 
 /* ---------- Sections / cards ---------- */
@@ -673,7 +693,7 @@
     padding: 18px;
   }
 
-  .pageHeader h2 {
+  .pageHeader h1 {
     font-size: 1.5rem;
   }
 

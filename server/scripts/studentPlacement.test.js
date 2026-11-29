@@ -95,7 +95,8 @@ test('reassignment carries credited work into the same period and isolates curri
   }
 
   async function call(actor, path, { body, method = 'GET', status = 200 } = {}) {
-    const prefix = /^\/(teacher-partner-institutions|partner-institutions)\//.test(path) ? 'coordinator' :
+    const prefix = path === '/journey' ? 'student' :
+      /^\/(teacher-partner-institutions|partner-institutions)\//.test(path) ? 'coordinator' :
       path === '/dashboard' || path.startsWith('/batches') || path.startsWith('/students/') ? 'supervisor' :
       path.startsWith('/teacher/') || path.startsWith('/makeup-workdays') ? 'attendance' :
       { student: 'student/placement', teacher: 'attendance/teacher', supervisor: 'supervisor/partner-deployments',
@@ -159,6 +160,38 @@ test('reassignment carries credited work into the same period and isolates curri
   await one(`INSERT INTO student_requirement_statuses (submission_id, document_type_id, status)
     SELECT $1, id, 'APPROVED' FROM document_types WHERE COALESCE(is_active, true)`, [submission.id]);
 
+  const attendanceHeaders = { Authorization: `Bearer ${generateAccessToken(studentAccount)}`, Cookie: cookie, 'X-CSRF-Token': csrf };
+  async function submitAttendanceAppeal(date, batchId) {
+    const form = new FormData();
+    form.set('attendance_type', 'time_in');
+    form.set('excuse', 'Unable to record Time In.');
+    form.set('appeal_date', date);
+    form.set('teacher_batch_id', batchId);
+    const response = await fetch(`${base}/attendance/appeal`, { method: 'POST', headers: attendanceHeaders, body: form });
+    return { status: response.status, body: await response.json() };
+  }
+  assert.equal((await submitAttendanceAppeal(nextDates[0], source.batch)).status, 400);
+  assert.equal((await submitAttendanceAppeal(earlier, target.batch)).status, 400);
+  const appealResults = await Promise.all([
+    submitAttendanceAppeal(earlier, source.batch),
+    submitAttendanceAppeal(earlier, source.batch),
+  ]);
+  assert.deepEqual(appealResults.map(({ status }) => status).sort(), [201, 409]);
+  const createdAppeal = appealResults.find(({ status }) => status === 201).body.appeal;
+  assert.equal(createdAppeal.appeal_date, earlier);
+  assert.equal(createdAppeal.teacher_batch_id, source.batch);
+  const deletion = await fetch(`${base}/attendance/appeals/${createdAppeal.id}`, { method: 'DELETE', headers: attendanceHeaders });
+  assert.equal(deletion.status, 200);
+  await deletion.json();
+
+  const { confirmed_schedule: fullSchedule } = await one('SELECT confirmed_schedule FROM deployment_requests WHERE id = $1', [source.id]);
+  await one('UPDATE deployment_requests SET confirmed_schedule = $2 WHERE id = $1',
+    [source.id, { ...fullSchedule, dates: [earlier, yesterday] }]);
+  const finishedWorkdays = (await call(studentAccount, '/me')).placement;
+  assert.equal(finishedWorkdays.status, 'Completed');
+  assert.equal(finishedWorkdays.can_request_reassignment, true);
+  await one('UPDATE deployment_requests SET confirmed_schedule = $2 WHERE id = $1', [source.id, fullSchedule]);
+
   const body = { from_deployment_request_id: source.id, student_id: peer.id, verified_hours: 999, reason: 'Private student reason' };
   const { request } = await call(studentAccount, '/reassignments', { method: 'POST', body });
   const notice = await one(`SELECT action_url FROM notifications WHERE user_id = $1 AND entity_type = 'student_reassignment'
@@ -185,6 +218,9 @@ test('reassignment carries credited work into the same period and isolates curri
   assert.equal((await call(studentAccount, '/me')).placement.deployment_id, source.id);
   await one(`UPDATE deployment_requests SET confirmed_schedule = jsonb_set(confirmed_schedule, '{capacity}', '2') WHERE id = $1`, [target.id]);
   assert.equal((await review(coordinator, 'approved')).remaining_hours, 72);
+  const transferredPlacement = (await call(studentAccount, '/me')).placements
+    .find(({ deployment_id }) => deployment_id === source.id);
+  assert.equal(transferredPlacement.can_request_reassignment, false);
 
   const pre = { studentId: student.id, approved: 1, total: 1, complete: true };
   const initial = await getStudentJourney(studentAccount.id, pre);
@@ -192,6 +228,13 @@ test('reassignment carries credited work into the same period and isolates curri
   assert.equal(initial.hours.scheduled, 80);
   assert.equal(initial.days.find((day) => day.date === yesterday).documentation.status, 'Completed');
   assert.equal(initial.days.filter((day) => day.teacher_batch_id === target.batch).length, 9);
+  const dailyMissions = await call(studentAccount, '/journey');
+  assert.equal(dailyMissions.asOfDate, today);
+  assert.deepEqual(dailyMissions.hours, initial.hours);
+  assert.deepEqual(dailyMissions.expectedDocumentation, { completed: 1, total: 10 });
+  const recordedWorkday = dailyMissions.days.find((day) => day.date === yesterday);
+  assert.equal(recordedWorkday.attendance.creditedHours, 8);
+  assert.equal(recordedWorkday.documentation.canSubmit, false);
   const [sourceEvaluation] = await listDeploymentAttendance(pool, { studentId: student.id, supervisorId: originalHost.id });
   assert.equal(sourceEvaluation.transferred, true);
   assert.equal(sourceEvaluation.attendance_days, 1);
@@ -363,6 +406,7 @@ test('reassignment carries credited work into the same period and isolates curri
   const finishedProgress = (await call(originalHost, progressPath(makeupStudent, source))).student;
   assert.deepEqual(finishedProgress.hours, { credited: 16, required: 16, local: 16, remaining: 0 });
   assert.deepEqual(finishedProgress.documentation, { completed: 2, total: 2 });
+  assert.deepEqual(completed.expectedDocumentation, finishedProgress.documentation);
   assert.equal(finishedProgress.days.find(({ date }) => date === yesterday).attendance, 'Absent');
   assert.equal(finishedProgress.days.find(({ date }) => date === today).makeup, true);
   const partnerInfoPath = `/teacher-partner-institutions/${source.partner}`;

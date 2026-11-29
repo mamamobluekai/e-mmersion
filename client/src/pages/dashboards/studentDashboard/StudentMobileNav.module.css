@@ -19,7 +19,8 @@
     bottom: 0;
     left: 0;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 4px;
     padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
     border-top: 1px solid #8b1e2d;
@@ -27,10 +28,6 @@
     backdrop-filter: blur(8px);
     box-shadow: 0 -10px 26px -20px rgba(80, 20, 32, 0.5);
     font-family: 'Lexend', Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  }
-
-  .bottomBarRestricted {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .item {
@@ -45,6 +42,7 @@
     color: #758195;
     font-size: 0.68rem;
     font-weight: 700;
+    text-align: center;
     text-decoration: none;
     transition: background 0.15s ease, color 0.15s ease;
   }

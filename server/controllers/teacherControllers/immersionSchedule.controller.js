@@ -108,13 +108,15 @@ async function getStudentSchedules(studentId, options) {
   return (await getStudentSchedulesByStudent([studentId], options)).get(Number(studentId)) || [];
 }
 
-async function getStudentSchedulesByStudent(studentIds, { includeHistoricalDays = false, db = pool, makeupBatchId = null } = {}) {
+async function getStudentSchedulesByStudent(studentIds, {
+  includeHistoricalDays = false, db = pool, makeupBatchId = null, today = nowInManilaDateOnly(),
+} = {}) {
   if (!studentIds.length) return new Map();
   const result = await db.query(
     `SELECT DISTINCT ON (tbs.student_id, tb.id) tbs.student_id, wis.id, tb.id AS teacher_batch_id, wis.supervisor_id, wis.duration_type,
             wis.duration_value, wis.start_date, wis.end_date, wis.created_by, wis.created_at, wis.updated_at,
             tb.batch_label, tbs.assigned_at, dr.id AS deployment_request_id, pi.name AS partner_name,
-            dr.partner_institution_id, dr.immersion_period_id,
+            dr.partner_institution_id, COALESCE(dr.immersion_period_id, tb.immersion_period_id) AS immersion_period_id,
             to_jsonb(tbs)->>'deployment_started_on' AS deployment_started_on,
             to_jsonb(tbs)->>'deployment_ended_on' AS deployment_ended_on,
             dr.confirmed_schedule->'dates' AS agreed_dates,
@@ -156,7 +158,6 @@ async function getStudentSchedulesByStudent(studentIds, { includeHistoricalDays 
     [studentIds]
   );
 
-  const today = nowInManilaDateOnly();
   const makeupPeriods = new Map();
   for (const row of result.rows) {
     if (row.makeup_dates.length || row.teacher_batch_id === makeupBatchId) {
@@ -224,9 +225,12 @@ const getMySchedule = async (req, res) => {
     if (!studentRow.rows.length) return res.status(404).json({ error: 'Student profile not found.' });
     const studentId = studentRow.rows[0].id;
 
-    const schedules = (await getStudentSchedules(studentId, { includeHistoricalDays: true }))
-      .filter((row) => !row.historical || row.transferred);
-    res.json({ schedules });
+    const schedules = await getStudentSchedules(studentId, { includeHistoricalDays: true });
+    res.json({
+      schedules: req.query.includeHistoricalDays === 'true'
+        ? schedules
+        : schedules.filter((row) => !row.historical || row.transferred),
+    });
   } catch (err) {
     console.error('getMySchedule error:', err);
     res.status(500).json({ error: 'Server error.' });

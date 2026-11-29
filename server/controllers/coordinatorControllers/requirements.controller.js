@@ -31,20 +31,20 @@ const {
 const streamifier = require('streamifier');
 const { ensureIntakeSchema, teacherReviewScope } = require('../../services/teacherStudentIntake.service');
 
-const lockSubmissionStatus = async (client, submissionId) => {
+const lockSubmission = async (client, submissionId) => {
   const result = await client.query(
-    'SELECT status FROM student_requirement_submissions WHERE id = $1 FOR UPDATE',
+    'SELECT status, submitted_at FROM student_requirement_submissions WHERE id = $1 FOR UPDATE',
     [submissionId]
   );
   if (!result.rows.length) {
     throw new Error('Student requirement submission was not found after creation.');
   }
-  return result.rows[0].status;
+  return result.rows[0];
 };
 
 const getStudentSubmissionBlockMessage = async (client, role, submissionId) => {
   if (role !== 'student') return null;
-  return studentSubmissionBlockMessage(await lockSubmissionStatus(client, submissionId));
+  return studentSubmissionBlockMessage((await lockSubmission(client, submissionId)).status);
 };
 
 const recordRequirementStatus = async (client, {
@@ -210,7 +210,9 @@ const upsertRequirements = async (req, res) => {
     const userId = req.user.role === 'student' ? req.user.id : payload.user_id;
     const student = await getOrCreateStudent(client, userId, payload);
     const submission = await getOrCreateSubmission(client, student, userId);
-    const blockMessage = await getStudentSubmissionBlockMessage(client, req.user.role, submission.id);
+    const isStudent = req.user.role === 'student';
+    const current = isStudent ? await lockSubmission(client, submission.id) : submission;
+    const blockMessage = isStudent ? studentSubmissionBlockMessage(current.status) : null;
     if (blockMessage) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: blockMessage });
@@ -236,7 +238,7 @@ const upsertRequirements = async (req, res) => {
       return res.status(400).json({ error: 'Choose an available preferred partner institution.' });
     }
     let changedFormCodes = [];
-    if (req.user.role === 'student' && submission.submitted_at && updates.length) {
+    if (isStudent && current.submitted_at && updates.length) {
       const formCodes = ['personal_information', 'guardian_emergency'];
       const formTypes = await client.query(
         `SELECT dt.id, dt.code, states.status
@@ -342,12 +344,14 @@ const submitRequirements = async (req, res) => {
     const payload = editableRequirementsPayload(req.user.role, req.body || {});
     const student = await getOrCreateStudent(client, req.user.id, payload);
     const submission = await getOrCreateSubmission(client, student, req.user.id);
-    const blockMessage = await getStudentSubmissionBlockMessage(client, req.user.role, submission.id);
+    const isStudent = req.user.role === 'student';
+    const current = isStudent ? await lockSubmission(client, submission.id) : submission;
+    const blockMessage = isStudent ? studentSubmissionBlockMessage(current.status) : null;
     if (blockMessage) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: blockMessage });
     }
-    if (req.user.role === 'student' && submission.submitted_at) {
+    if (isStudent && current.submitted_at) {
       await client.query('ROLLBACK');
       return res.status(409).json({
         error: 'This submission is already filed. Resubmit only requirements marked Needs Revision.',
@@ -506,7 +510,9 @@ const uploadDocument = async (req, res) => {
     const student = await getOrCreateStudent(client, req.user.id, {});
     const submission = await getOrCreateSubmission(client, student, req.user.id);
     const isStudent = req.user.role === 'student';
-    const submissionStatus = isStudent ? await lockSubmissionStatus(client, submission.id) : submission.status;
+    const { status: submissionStatus, submitted_at: submittedAt } = isStudent
+      ? await lockSubmission(client, submission.id)
+      : submission;
     await ensureDocumentTypesSchema();
     await ensureRequirementReviewSchema();
 
@@ -544,7 +550,7 @@ const uploadDocument = async (req, res) => {
     const isResubmission = previousStatus === 'NEEDS REVISION';
     const hasDocument = existingDocument.rows.length > 0;
     const canUpload = isStudent
-      ? canStudentUploadRequirementFile(submissionStatus, previousStatus, hasDocument)
+      ? canStudentUploadRequirementFile(submissionStatus, previousStatus, hasDocument, { submittedAt })
       : isResubmission || (!previousStatus && !hasDocument && !submission.submitted_at);
     if (!canUpload) {
       await client.query('ROLLBACK');

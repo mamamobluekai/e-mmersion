@@ -4,8 +4,8 @@ import DashboardSidebar from '../sharedSidebar/DashboardSidebar';
 const BASE = '/dashboard/student';
 const preImmersionLinks = [{ to: `${BASE}/pre-immersion/requirements`, label: 'Requirements' }];
 const immersionLinks = [
+  { path: '/placement-status', label: 'Immersion placement' },
   { path: '', label: 'Daily missions' },
-  { path: '/placement-status', label: 'Placement Status' },
   { path: '/attendance', label: 'Attendance' },
   { path: '/daily-documentation', label: 'Daily Documentation' },
 ].map(({ path, label }) => ({ to: `${BASE}/immersion-proper${path}`, label }));

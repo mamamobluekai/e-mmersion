@@ -13,12 +13,15 @@ import {
   getAttendancePushPublicKey,
   saveAttendancePushSubscription,
   deleteAttendancePushSubscription,
+  updateStudentLocation,
 } from '../../../api/attendanceApi';
-import { API_BASE } from '../../../config/api';
 import styles from './Attendance.module.css';
 
 const TZ_LABEL = 'Asia/Manila';
 const hourFormat = new Intl.NumberFormat('en-PH', { maximumFractionDigits: 2 });
+const manilaDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: TZ_LABEL, year: 'numeric', month: '2-digit', day: '2-digit',
+});
 
 function nowPartsInTz(tz) {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -89,6 +92,7 @@ function formatTimeFromDate(iso) {
   const d = new Date(iso);
 
   return d.toLocaleTimeString('en-US', {
+    timeZone: TZ_LABEL,
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
@@ -170,6 +174,7 @@ function getDayStatus(
   phase
 ) {
   const rec = attendanceRecord;
+  if (day.date <= todayDate && rec?.status === 'excused') return 'excused';
 
   if (day.date === todayDate) {
     if (timedOut) return 'present';
@@ -320,9 +325,15 @@ function formatDateLabel(dateStr) {
   return `${weekday}, ${monthName} ${Number(day)}, ${year}`;
 }
 
-function buildScheduleDays(schedules) {
-  const days = [];
-  const seen = new Set();
+function buildScheduleDays(schedules, attendance, requestedDate, requestedBatch, activeBatch) {
+  const days = new Map();
+
+  function priority(day) {
+    if (day.date === requestedDate && String(day.batchId) === requestedBatch) return 3;
+    if (day.batchId === attendance[day.date]?.teacher_batch_id) return 2;
+    if (day.batchId === activeBatch) return 1;
+    return day.historical ? -1 : 0;
+  }
 
   for (const scheduleItem of schedules) {
     const dates = scheduleItem.attendance_dates
@@ -331,31 +342,28 @@ function buildScheduleDays(schedules) {
           .filter(Boolean)
       : [];
 
-    let scheduleDayNumber = (scheduleItem.first_day_number || 1) - 1;
-
-    dates.forEach((date) => {
-      if (seen.has(date)) return;
-
-      seen.add(date);
-      scheduleDayNumber++;
-
-      days.push({
-        key: date,
-        dayNumber: scheduleItem.day_numbers?.[date] ?? scheduleDayNumber,
+    dates.forEach((date, index) => {
+      const day = {
+        key: `${scheduleItem.teacher_batch_id}:${date}`,
+        dayNumber: scheduleItem.day_numbers?.[date] ?? index + (scheduleItem.first_day_number || 1),
         date,
         batchId: scheduleItem.teacher_batch_id,
         batchLabel: scheduleItem.batch_label,
+        historical: scheduleItem.historical,
+        transferred: scheduleItem.transferred,
         isMakeup: scheduleItem.makeup_dates?.includes(date),
         supervisorName:
           scheduleItem.supervisor_first_name &&
           scheduleItem.supervisor_last_name
             ? `${scheduleItem.supervisor_first_name} ${scheduleItem.supervisor_last_name}`
             : 'Batch',
-      });
+      };
+      const existing = days.get(date);
+      if (!existing || priority(day) > priority(existing)) days.set(date, day);
     });
   }
 
-  return days.sort((a, b) =>
+  return [...days.values()].sort((a, b) =>
     a.date.localeCompare(b.date)
   );
 }
@@ -404,9 +412,12 @@ function Attendance({ makeup, onAttendanceChanged }) {
   const { token } = useAuth();
   const [searchParams] = useSearchParams();
   const requestedDay = searchParams.get('date');
+  const requestedBatch = searchParams.get('batch');
+  const includeHistoricalDays = Boolean(requestedDay);
   const makeupScheduleKey = makeup?.upcomingDays.map(({ date }) => date).join(',') || '';
 
   const [loading, setLoading] = useState(true);
+  const [refreshError, setRefreshError] = useState('');
   const [access, setAccess] = useState(null);
   const [today, setToday] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -419,6 +430,8 @@ function Attendance({ makeup, onAttendanceChanged }) {
   const [schedules, setSchedules] = useState([]);
   const [scheduleLoading, setScheduleLoading] =
     useState(true);
+  const [scheduleError, setScheduleError] = useState('');
+  const [scheduleAttempt, setScheduleAttempt] = useState(0);
 
   const [attendanceMap, setAttendanceMap] =
     useState({});
@@ -429,7 +442,7 @@ function Attendance({ makeup, onAttendanceChanged }) {
   const [showAppealForm, setShowAppealForm] =
     useState(false);
   const [showAppealHistory, setShowAppealHistory] = useState(false);
-  const [expandedDay, setExpandedDay] = useState(requestedDay);
+  const [expandedDay, setExpandedDay] = useState(null);
   const [clearingAppeals, setClearingAppeals] = useState(false);
   // Styled confirmation, replacing the browser confirm() dialog.
   const [deleteConfirm, setDeleteConfirm] = useState(null);
@@ -439,6 +452,7 @@ function Attendance({ makeup, onAttendanceChanged }) {
 
   const [appealDate, setAppealDate] =
     useState('');
+  const [appealBatchId, setAppealBatchId] = useState(null);
 
   const [appealExcuse, setAppealExcuse] =
     useState('');
@@ -453,40 +467,48 @@ function Attendance({ makeup, onAttendanceChanged }) {
     useState(null);
 
   const watchIdRef = useRef(null);
+  const refreshSequence = useRef(0);
 
   useEffect(() => {
     if (!requestedDay && access?.date && today?.check_in_time && !today?.check_out_time) {
-      setExpandedDay(access.date);
+      setExpandedDay(`${access.teacherBatchId}:${access.date}`);
     }
-  }, [requestedDay, access?.date, today?.check_in_time, today?.check_out_time]);
+  }, [requestedDay, access?.date, access?.teacherBatchId, today?.check_in_time, today?.check_out_time]);
 
   useEffect(() => {
     if (!requestedDay || loading || scheduleLoading) return;
-    document.getElementById(`attendance-day-${requestedDay}`)?.scrollIntoView({ block: 'center' });
-  }, [requestedDay, loading, scheduleLoading]);
+    const card = document.getElementById(`attendance-day-${requestedDay}`);
+    if (card && (!requestedBatch || card.dataset.batch === requestedBatch)) {
+      setExpandedDay(`${card.dataset.batch}:${requestedDay}`);
+      card.scrollIntoView({ block: 'center' });
+    }
+  }, [requestedDay, requestedBatch, loading, scheduleLoading, schedules]);
 
   const refresh = useCallback(async () => {
-    try {
-      const [status, mine, records] = await Promise.all([
-        getStudentAttendanceStatus(token),
-        getMyAppeals(token),
-        getMyAttendanceRecords(token),
-      ]);
+    const sequence = ++refreshSequence.current;
+    const [status, mine, records] = await Promise.allSettled([
+      getStudentAttendanceStatus(token),
+      getMyAppeals(token),
+      getMyAttendanceRecords(token),
+    ]);
+    if (sequence !== refreshSequence.current) return;
 
-      setAccess(status);
-      setAppeals(mine.appeals || []);
-      setToday(status?.today || null);
-
-      const recMap = {};
-      (records.records || []).forEach((r) => {
-        recMap[normalizeDateKey(r.date)] = r;
-      });
-      setAttendanceMap(recMap);
-    } catch (err) {
-      console.error('refresh failed', err);
-    } finally {
-      setLoading(false);
+    const unavailable = [];
+    if (status.status === 'fulfilled') {
+      setAccess(status.value);
+      setToday(status.value.today || null);
+    } else {
+      setAccess(null);
+      setToday(null);
+      unavailable.push('attendance status');
     }
+    if (mine.status === 'fulfilled') setAppeals(mine.value.appeals || []);
+    else unavailable.push('appeals');
+    if (records.status === 'fulfilled') {
+      setAttendanceMap(Object.fromEntries((records.value.records || []).map((record) => [normalizeDateKey(record.date), record])));
+    } else unavailable.push('attendance records');
+    setRefreshError(unavailable.length ? `Could not load ${unavailable.join(', ')}.` : '');
+    setLoading(false);
   }, [token]);
 
   useEffect(() => {
@@ -569,6 +591,7 @@ function Attendance({ makeup, onAttendanceChanged }) {
     }, 1000);
 
     return () => {
+      refreshSequence.current += 1;
       clearInterval(id);
       clearInterval(tick);
     };
@@ -578,23 +601,17 @@ function Attendance({ makeup, onAttendanceChanged }) {
     let cancelled = false;
 
     async function loadSchedule() {
+      setScheduleLoading(true);
+      setScheduleError('');
       try {
-        const [scheduleData, recordsData] = await Promise.all([
-          getMySchedule(token),
-          getMyAttendanceRecords(token),
-        ]);
+        const scheduleData = await getMySchedule(token, { includeHistoricalDays });
 
         if (!cancelled) {
           setSchedules(scheduleData.schedules || []);
 
-          const recMap = {};
-          (recordsData.records || []).forEach((r) => {
-            recMap[normalizeDateKey(r.date)] = r;
-          });
-          setAttendanceMap(recMap);
         }
       } catch {
-        // ignore schedule load error
+        if (!cancelled) setScheduleError('Could not load your workday schedule.');
       } finally {
         if (!cancelled) {
           setScheduleLoading(false);
@@ -607,7 +624,7 @@ function Attendance({ makeup, onAttendanceChanged }) {
     return () => {
       cancelled = true;
     };
-  }, [token, makeupScheduleKey]);
+  }, [token, makeupScheduleKey, includeHistoricalDays, scheduleAttempt]);
 
   const flash = (type, text) => {
     setNotice({
@@ -647,7 +664,8 @@ function Attendance({ makeup, onAttendanceChanged }) {
       );
 
       startWatch();
-      refresh();
+      void onAttendanceChanged?.();
+      await refresh();
     } catch (err) {
       const msg =
         err.response?.data?.message ||
@@ -697,8 +715,8 @@ function Attendance({ makeup, onAttendanceChanged }) {
         'Timed out successfully. Location sharing stopped.'
       );
 
-      refresh();
       void onAttendanceChanged?.();
+      await refresh();
     } catch (err) {
       flash(
         'error',
@@ -720,30 +738,8 @@ function Attendance({ makeup, onAttendanceChanged }) {
 
     watchIdRef.current =
       navigator.geolocation.watchPosition(
-        async (pos) => {
-          try {
-            await fetch(
-              `${API_BASE}/tracking/location/update`,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type':
-                    'application/json',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({
-                  latitude:
-                    pos.coords.latitude,
-                  longitude:
-                    pos.coords.longitude,
-                  accuracy:
-                    pos.coords.accuracy,
-                }),
-              }
-            );
-          } catch {
-            // ignore
-          }
+        ({ coords }) => {
+          void updateStudentLocation(coords.latitude, coords.longitude, coords.accuracy, token).catch(() => {});
         },
         () => {},
         {
@@ -802,14 +798,17 @@ function Attendance({ makeup, onAttendanceChanged }) {
     access?.in_schedule === true;
 
   const todayDate =
-    access?.date;
+    access?.date ?? manilaDate.format(new Date());
 
   const scheduleDays =
-    buildScheduleDays(schedules);
+    buildScheduleDays(schedules, attendanceMap, requestedDay, requestedBatch, access?.teacherBatchId);
+  const requestedWorkdayMissing = requestedDay && !scheduleLoading && !scheduleError && !scheduleDays.some((day) =>
+    day.date === requestedDay && (!requestedBatch || String(day.batchId) === requestedBatch));
 
   const canTimeIn =
     inSchedule &&
     !timedIn &&
+    !['present', 'excused'].includes(todayRec?.status) &&
     open &&
     (manualOpen ||
       activeType === 'time_in');
@@ -818,6 +817,7 @@ function Attendance({ makeup, onAttendanceChanged }) {
     inSchedule &&
     timedIn &&
     !timedOut &&
+    !['absent', 'excused'].includes(todayRec?.status) &&
     open &&
     (manualOpen ||
       activeType === 'time_out');
@@ -829,6 +829,8 @@ function Attendance({ makeup, onAttendanceChanged }) {
     timeInClosed: windowHasClosed(schedule?.time_in?.close, access?.timezone),
     timeOutClosed: windowHasClosed(schedule?.time_out?.close, access?.timezone),
   };
+  const todayAppealTargets = inSchedule ? getAppealTargets({ date: todayDate }, todayDate, todayRec, appealWindows) : [];
+  const canAppealToday = (type) => todayAppealTargets.includes(type) && !hasAppealFor(appeals, todayDate, type);
 
   const appealWindowHint = (type) => {
     if (type === 'time_in' && !appealWindows.timeInClosed) {
@@ -844,7 +846,7 @@ function Attendance({ makeup, onAttendanceChanged }) {
   let countdownTarget = null;
   let countdownLabel = '';
 
-  if (assigned && access) {
+  if (inSchedule && schedule?.time_in && schedule?.time_out) {
     if (phase === 'before_in') {
       const [h, m] =
         schedule.time_in.open
@@ -946,6 +948,7 @@ function Attendance({ makeup, onAttendanceChanged }) {
             appealDate
           );
         }
+        if (appealBatchId) fd.append('teacher_batch_id', appealBatchId);
 
         fd.append(
           'excuse',
@@ -974,7 +977,8 @@ function Attendance({ makeup, onAttendanceChanged }) {
         setAppealExcuse('');
         setAppealFile(null);
 
-        refresh();
+        void onAttendanceChanged?.();
+        await refresh();
       } catch (err) {
         // A 409 means the server already has this appeal for the same day and
         // type, even though the button was still showing one. That happens when
@@ -1020,6 +1024,8 @@ function Attendance({ makeup, onAttendanceChanged }) {
         setAppeals((currentAppeals) =>
           currentAppeals.filter((appeal) => appeal.id !== appealId)
         );
+        void refresh();
+        void onAttendanceChanged?.();
         flash('success', 'Appeal deleted.');
       } catch (err) {
         flash(
@@ -1039,21 +1045,25 @@ function Attendance({ makeup, onAttendanceChanged }) {
 
     setClearingAppeals(true);
     const targets = appeals.map((a) => a.id);
-    const failed = [];
+    const deleted = new Set();
     for (const id of targets) {
       try {
         await deleteMyAppeal(id, token);
+        deleted.add(id);
       } catch {
-        failed.push(id);
+        // Keep failed deletions visible for retry.
       }
     }
-    setAppeals((current) => current.filter((a) => !failed.includes(a.id)));
+    setAppeals((current) => current.filter((a) => !deleted.has(a.id)));
     setClearingAppeals(false);
 
-    if (failed.length) {
+    void refresh();
+    if (deleted.size) void onAttendanceChanged?.();
+    const failedCount = targets.length - deleted.size;
+    if (failedCount) {
       flash(
         'error',
-        `Could not delete ${failed.length} appeal${failed.length !== 1 ? 's' : ''}. Please try again.`
+        `Could not delete ${failedCount} appeal${failedCount !== 1 ? 's' : ''}. Please try again.`
       );
     } else {
       flash('success', 'All appeals deleted.');
@@ -1114,12 +1124,14 @@ function Attendance({ makeup, onAttendanceChanged }) {
 
 const openAppeal = (
     type,
-    date = todayDate
+    date = todayDate,
+    batchId = access?.teacherBatchId
   ) => {
     setAppealType(type);
     setAppealDate(
       date || ''
     );
+    setAppealBatchId(batchId);
     setShowAppealForm(true);
   };
 
@@ -1180,6 +1192,12 @@ const openAppeal = (
       </section>}
 
       <div className={styles.card}>
+        {refreshError && <p role="alert" className={styles.notice}>
+          {refreshError}{' '}<button type="button" onClick={refresh}>Try again</button>
+        </p>}
+        {scheduleError && <p role="alert" className={styles.notice}>
+          {scheduleError}{' '}<button type="button" onClick={() => setScheduleAttempt((attempt) => attempt + 1)}>Retry schedule</button>
+        </p>}
 
         {pushSupported && (
           <div className={styles.reminderSettings}>
@@ -1320,14 +1338,14 @@ const openAppeal = (
                     Time In is not available right now.
                   </p>
 
-                  <button
+                  {canAppealToday('time_in') && <button
                     className={
                       styles.appealLink
                     }
                     onClick={() => openAppeal('time_in', todayDate)}
                   >
                     Submit an appeal
-                  </button>
+                  </button>}
                 </div>
               )}
 
@@ -1410,14 +1428,14 @@ const openAppeal = (
                     Time Out is not available right now.
                   </p>
 
-                  <button
+                  {canAppealToday('time_out') && <button
                     className={
                       styles.appealLink
                     }
                     onClick={() => openAppeal('time_out', todayDate)}
                   >
                     Submit an appeal
-                  </button>
+                  </button>}
                 </div>
               ) : (
                 <p
@@ -1431,8 +1449,14 @@ const openAppeal = (
 
             </div>
 
+          </>
+        )}
+
+        {!loading && (
+          <>
             {/* SCHEDULE — Day 1, Day 2, ... with per-day actions */}
 
+            {requestedWorkdayMissing && <p role="status">This workday is no longer on your schedule.</p>}
             {!scheduleLoading &&
               scheduleDays.length > 0 && (
                 <div className={styles.section}>
@@ -1458,20 +1482,21 @@ const openAppeal = (
 
                   <div className={styles.dayList}>
                     {scheduleDays.map((day) => {
-                      const dayKey = normalizeDateKey(day.date);
-                      const rec = attendanceMap[dayKey] || null;
+                      const record = attendanceMap[day.date];
+                      const rec = record?.teacher_batch_id === day.batchId ? record : null;
+                      const isToday = day.date === todayDate;
+                      const activeToday = isToday && day.batchId === access?.teacherBatchId;
                       const dayStatus = getDayStatus(
                         day,
                         todayDate,
                         rec,
-                        open,
-                        timedIn,
-                        timedOut,
-                        canTimeIn,
-                        canTimeOut,
-                        phase
+                        activeToday && open,
+                        activeToday && timedIn,
+                        activeToday && timedOut,
+                        activeToday && canTimeIn,
+                        activeToday && canTimeOut,
+                        activeToday ? phase : null
                       );
-                      const isToday = day.date === todayDate;
                       // Appealable when the day was not completed. Both Time In
                       // and Time Out appeals are offered so the student picks
                       // which event they are disputing. This no longer requires
@@ -1479,16 +1504,17 @@ const openAppeal = (
                       // never scanned can still appeal the day they were marked
                       // absent for.
                       const appealTargets = getAppealTargets(day, todayDate, rec, appealWindows);
-                      const canAppeal = appealTargets.length > 0;
+                      const canAppeal = (!day.historical || day.transferred) &&
+                        (!isToday || activeToday) && appealTargets.length > 0;
                       // Tracked per type so filing a Time In appeal does not
                       // hide the Time Out appeal for the same day.
                       const appealTimeInSent = hasAppealFor(appeals, day.date, 'time_in');
                       const appealTimeOutSent = hasAppealFor(appeals, day.date, 'time_out');
-                      const isExpanded = expandedDay === day.date;
-                      const inWindow = schedule
+                      const isExpanded = expandedDay === day.key;
+                      const inWindow = schedule && day.batchId === access?.teacherBatchId
                         ? `${formatTime12(schedule.time_in.open)} – ${formatTime12(schedule.time_in.close)}`
                         : '';
-                      const outWindow = schedule
+                      const outWindow = schedule && day.batchId === access?.teacherBatchId
                         ? `${formatTime12(schedule.time_out.open)} – ${formatTime12(schedule.time_out.close)}`
                         : '';
                       const inTime = rec
@@ -1504,6 +1530,8 @@ const openAppeal = (
                             return 'Present';
                           case 'absent':
                             return 'Absent';
+                          case 'excused':
+                            return 'Excused';
                           case 'checked_in':
                             return 'Checked In';
                           case 'can_time_in':
@@ -1527,12 +1555,13 @@ const openAppeal = (
                         <div
                           key={day.key}
                           id={`attendance-day-${day.date}`}
+                          data-batch={day.batchId}
                           className={`${styles.dayCard} ${isToday ? styles.dayToday : ''} ${isExpanded ? styles.dayCardOpen : ''}`}
                         >
                           <button
                             type="button"
                             className={styles.dayToggle}
-                            onClick={() => setExpandedDay(isExpanded ? null : day.date)}
+                            onClick={() => setExpandedDay(isExpanded ? null : day.key)}
                             aria-expanded={isExpanded}
                           >
                             <span className={styles.dayChevron} aria-hidden="true">
@@ -1601,7 +1630,7 @@ const openAppeal = (
                               </div>
 
                               <div className={styles.dayPanelActions}>
-                                {isToday && dayStatus === 'can_time_in' && (
+                                {activeToday && dayStatus === 'can_time_in' && (
                                   <button
                                     className={styles.smallPrimaryBtn}
                                     onClick={doCheckIn}
@@ -1611,7 +1640,7 @@ const openAppeal = (
                                   </button>
                                 )}
 
-                                {isToday && timedIn && !timedOut && (
+                                {activeToday && timedIn && !timedOut && (
                                   <>
                                     <button
                                       className={styles.smallSecondaryBtn}
@@ -1648,7 +1677,7 @@ const openAppeal = (
                                     <button
                                       type="button"
                                       className={styles.appealLink}
-                                      onClick={() => openAppeal('time_in', day.date)}
+                                      onClick={() => openAppeal('time_in', day.date, day.batchId)}
                                     >
                                       Appeal Time In
                                     </button>
@@ -1664,7 +1693,7 @@ const openAppeal = (
                                     <button
                                       type="button"
                                       className={styles.appealLink}
-                                      onClick={() => openAppeal('time_out', day.date)}
+                                      onClick={() => openAppeal('time_out', day.date, day.batchId)}
                                     >
                                       Appeal Time Out
                                     </button>
@@ -1674,7 +1703,7 @@ const openAppeal = (
                                 {/* Today only: the appeal is shown but locked
                                     until the window it disputes has closed,
                                     with the reason stated inline. */}
-                                {isToday &&
+                                {activeToday &&
                                   !appealTargets.includes('time_out') &&
                                   !appealTimeOutSent &&
                                   !rec?.check_out_time &&
@@ -1962,13 +1991,15 @@ const openAppeal = (
         )}
 
         {!loading &&
-          !assigned && (
+          access?.assigned === false && (
             <p
               className={
                 styles.info
               }
             >
-              You are not assigned to a teacher batch yet. Contact your coordinator.
+              {scheduleDays.length > 0
+                ? 'There is no active batch for Time In or Time Out.'
+                : 'You are not assigned to a teacher batch yet. Contact your coordinator.'}
             </p>
           )}
 

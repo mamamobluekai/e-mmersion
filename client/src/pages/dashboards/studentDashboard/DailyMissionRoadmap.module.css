@@ -110,7 +110,9 @@
 :is(.checkpoint, .detailState)[data-state='completed'] { --state-ink: #701627; --state-bg: #8b1e2d; }
 :is(.checkpoint, .detailState)[data-state='current'] { --state-ink: #8b1e2d; --state-bg: #f7dce3; }
 :is(.checkpoint, .detailState)[data-state='revision'] { --state-ink: #9c233e; --state-bg: #f9dfe6; }
+:is(.checkpoint, .detailState)[data-state='excused'] { --state-ink: #77525d; --state-bg: #fff7f8; }
 :is(.checkpoint, .detailState)[data-state='progress'] { --state-ink: #802537; --state-bg: #fff0f3; }
+:is(.checkpoint, .detailState)[data-state='review'] { --state-ink: #77525d; --state-bg: #fff0f3; }
 :is(.checkpoint, .detailState)[data-state='upcoming'] { --state-ink: #77525d; --state-bg: #fff; }
 .checkpoint[data-state='completed'] .node { color: #fff; box-shadow: 0 0 15px #8b1e2d33; }
 .checkpoint[data-state='current'] .node { animation: pulse 2.8s ease-out infinite; }
@@ -182,15 +184,7 @@
 .missionHeading span { color: #77525d; font-size: .78rem; font-weight: 700; }
 .missionHeading [data-status='Completed'] { color: #701627; }
 .missionHeading [data-status='Needs Revision'] { color: #9c233e; }
-.checkDone {
-  display: grid;
-  place-items: center;
-  flex: 0 0 34px;
-  height: 34px;
-  border-radius: 50%;
-  color: #701627;
-  background: #f3dce2;
-}
+.missionHeading small { display: block; margin-top: 4px; color: var(--muted); }
 .missionClock { flex-shrink: 0; margin-inline-end: 8px; color: #77525d; }
 .missionLink {
   display: inline-flex;

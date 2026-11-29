@@ -1,6 +1,7 @@
 const pool = require('../../db/');
 const { nowInManilaDateOnly } = require('../../utils/manilaDate');
 const { getStudentSchedules } = require('../teacherControllers/immersionSchedule.controller');
+const { placementIsOngoing } = require('../../services/partnerDeploymentPolicy');
 const {
   getOrCreateStudent,
   getOrCreateSubmission,
@@ -25,16 +26,16 @@ const getMySubmissionStatus = async (req, res) => {
 // Preserve the legacy response shape for clients that still use /progress.
 const getProgress = async (req, res) => {
   const journey = res.locals.studentJourney;
-  const [certificate] = journey.certificate.issued
+  const expectedDocumentation = journey.expectedDocumentation ?? journey.documentation;
+  const [certificate] = journey.certificate.id
     ? (await pool.query(
-        `SELECT c.id, c.certificate_number, c.full_name, c.completion_date, c.cloudinary_url, c.created_at
+        `SELECT c.id, c.certificate_number, c.full_name, c.completion_date, c.created_at
          FROM certificates c JOIN students s ON s.id = c.student_id
-         WHERE s.user_id = $1 AND NULLIF(c.cloudinary_url, '') IS NOT NULL
-         ORDER BY c.created_at DESC, c.id DESC LIMIT 1`,
-        [req.user.id]
+         WHERE s.user_id = $1 AND c.id = $2 AND NULLIF(c.cloudinary_url, '') IS NOT NULL`,
+        [req.user.id, journey.certificate.id]
       )).rows
     : [];
-  res.json({
+  res.set('Cache-Control', 'private, no-store').json({
     requirements: {
       approved: journey.requirements.complete,
       status: journey.requirements.status,
@@ -42,10 +43,10 @@ const getProgress = async (req, res) => {
       uploaded: journey.requirements.approved,
     },
     documentation: {
-      graded: journey.documentation.completed === journey.documentation.total,
-      total: journey.documentation.total,
-      submitted: journey.days.filter((day) => ['Submitted', 'Completed'].includes(day.documentation.status)).length,
-      verified: journey.documentation.completed,
+      graded: expectedDocumentation.completed === expectedDocumentation.total,
+      total: expectedDocumentation.total,
+      submitted: journey.days.filter((day) => day.documentation.expected && ['Submitted', 'Completed'].includes(day.documentation.status)).length,
+      verified: expectedDocumentation.completed,
     },
     attendance: {
       complete: journey.attendance.completed === journey.attendance.total,
@@ -53,7 +54,7 @@ const getProgress = async (req, res) => {
       scheduled: journey.attendance.total,
       required: journey.attendance.total,
     },
-    completed: true,
+    completed: journey.stages.post === 'completed',
     certificate: certificate ? { issued: true, ...certificate } : { issued: false },
   });
 };
@@ -65,20 +66,21 @@ const getProgress = async (req, res) => {
 const getMyPlacementInfo = async (req, res) => {
   try {
     const studentRow = await pool.query(
-      'SELECT id FROM students WHERE user_id = $1',
+      'SELECT id, archived_at FROM students WHERE user_id = $1',
       [req.user.id]
     );
     if (!studentRow.rows.length) {
       return res.json({ placement: null, placements: [], assignment: null });
     }
-    const studentId = studentRow.rows[0].id;
+    const { id: studentId, archived_at: archivedAt } = studentRow.rows[0];
 
     const batchResult = await pool.query(
       `SELECT tb.id AS batch_id,
               tb.batch_label,
               approval.decided_at AS approval_date,
+              approval.student_id IS NOT NULL AS accepted,
               tbs.deployment_started_on, tbs.deployment_ended_on,
-              dr.id AS deployment_id,
+              dr.id AS deployment_id, dr.immersion_period_id,
               dr.confirmed_schedule->>'start' AS start_date,
               dr.confirmed_schedule->>'end' AS end_date,
               dr.confirmed_schedule->'windows' AS attendance_windows,
@@ -124,12 +126,13 @@ const getMyPlacementInfo = async (req, res) => {
       ORDER BY a.submitted_at DESC LIMIT 1`, [studentId]);
 
     const today = nowInManilaDateOnly();
-    const schedules = await getStudentSchedules(studentId, { includeHistoricalDays: true });
+    const schedules = await getStudentSchedules(studentId, { includeHistoricalDays: true, today });
     const byBatch = new Map(schedules.map((row) => [row.teacher_batch_id, row]));
     const placements = batchResult.rows.map((batch) => {
       const schedule = byBatch.get(batch.batch_id);
       const dates = schedule?.attendance_dates.split(',').filter(Boolean) || [];
       const start = batch.deployment_started_on || batch.start_date;
+      const agreedEnd = batch.end_date;
       return {
         batch_id: batch.batch_id,
         batch_label: batch.batch_label,
@@ -141,10 +144,12 @@ const getMyPlacementInfo = async (req, res) => {
         end_date: dates.at(-1) || null,
         status: batch.deployment_ended_on ? 'Transferred' : today < start ? 'Approved' :
           today > (dates.at(-1) || batch.end_date) ? 'Completed' : 'Ongoing',
+        can_request_reassignment: Boolean(!archivedAt && batch.immersion_period_id && batch.accepted &&
+          !batch.deployment_ended_on && placementIsOngoing(today, start, agreedEnd)),
         required_hours: Number(schedule?.required_target ?? schedule?.period_hours) || null,
         unscheduled_hours: batch.deployment_ended_on ? 0 : schedule?.unscheduled_hours || 0,
         attendance_dates: dates,
-        makeup_dates: dates.filter((date) => schedule?.makeup_dates.includes(date)),
+        makeup_dates: dates.filter((date) => schedule?.makeup_dates?.includes(date)),
         attendance_windows: batch.attendance_windows,
         instructions: batch.instructions,
         teachers: batch.teachers,

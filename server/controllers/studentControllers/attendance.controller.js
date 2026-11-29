@@ -21,7 +21,7 @@ const {
 //
 // Prefer the batch whose immersion schedule actually covers today, and only fall
 // back to the most recent assignment when no schedule is active.
-async function getActiveBatch(userId) {
+async function getActiveBatch(userId, date = todayInTimezone()) {
   const r = await pool.query(
     `SELECT tbs.teacher_batch_id, tb.teacher_id, to_jsonb(tbs)->>'deployment_started_on' AS deployment_started_on,
             true AS partner_managed,
@@ -39,7 +39,7 @@ async function getActiveBatch(userId) {
        AND tb.archived_at IS NULL
      ORDER BY has_active_schedule DESC, tbs.assigned_at DESC, tbs.id DESC
      LIMIT 1`,
-    [userId, todayInTimezone('Asia/Manila')]
+    [userId, date]
   );
   return r.rows[0] || null;
 }
@@ -69,9 +69,9 @@ function todayInTimezone(timezone = 'Asia/Manila') {
 }
 
 // Record a GPS snapshot for an attendance event.
-async function logGps({ student, teacherBatchId, attendanceId, eventType, latitude, longitude, accuracy }) {
+async function logGps(client, { student, teacherBatchId, attendanceId, eventType, latitude, longitude, accuracy }) {
   if (latitude == null || longitude == null) return;
-  await pool.query(
+  await client.query(
     `INSERT INTO gps_logs (student_id, teacher_batch_id, attendance_id, event_type, latitude, longitude, accuracy, student_name)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [student.id, teacherBatchId, attendanceId, eventType, latitude, longitude, accuracy, studentName(student)]
@@ -103,8 +103,7 @@ function windowSentence(state, type) {
 // Verify the window for a given type is open right now.
 // The schedule is authoritative: it opens and closes automatically from the
 // window times the supervisor saved for this batch.
-async function assertTypeOpen(teacherBatchId, type) {
-  const state = await resolveAttendanceState(teacherBatchId);
+function assertTypeOpen(state, type) {
   if (!state || !state.attendance_open) {
     const err = new Error(
       `${type === 'time_in' ? 'Time In' : 'Time Out'} is closed right now.${windowSentence(state, type)} Attendance opens and closes automatically on the schedule set for your batch.`
@@ -123,7 +122,7 @@ async function assertTypeOpen(teacherBatchId, type) {
 }
 
 async function hasStudentWorkday(studentId, teacherBatchId, date) {
-  const schedules = await getStudentSchedules(studentId);
+  const schedules = await getStudentSchedules(studentId, { today: date });
   return schedules.some((schedule) => schedule.teacher_batch_id === teacherBatchId &&
     schedule.attendance_dates.split(',').includes(date));
 }
@@ -148,14 +147,15 @@ exports.checkIn = async (req, res) => {
   }
 
   const client = await pool.connect();
+  let transactionOpen = false;
   try {
     const student = await getStudentRow(userId);
     if (!student) return res.status(404).json({ message: 'Student profile not found.' });
 
-    const batch = await getActiveBatch(userId);
+    const attendanceDate = todayInTimezone();
+    const batch = await getActiveBatch(userId, attendanceDate);
     if (!batch) return res.status(400).json({ message: 'You are not assigned to a batch yet.' });
 
-    const attendanceDate = todayInTimezone();
     if (batch.deployment_started_on && attendanceDate < batch.deployment_started_on) {
       return res.status(409).json({ message: 'Your attendance opens on your first assigned workday.' });
     }
@@ -163,16 +163,10 @@ exports.checkIn = async (req, res) => {
     if (batch.partner_managed || !state.manual_open) {
       await assertDateInSchedule(student.id, batch.teacher_batch_id, attendanceDate);
     }
-    await assertTypeOpen(batch.teacher_batch_id, 'time_in');
+    assertTypeOpen(state, 'time_in');
 
-    // Prevent duplicate Time In for today.
-    const existing = await client.query(
-      `SELECT id, check_in_time FROM student_attendance WHERE student_id = $1 AND date = $2`,
-      [student.id, attendanceDate]
-    );
-    if (existing.rows[0]?.check_in_time) {
-      return res.status(409).json({ message: 'You have already timed in today.', attendance: existing.rows[0] });
-    }
+    await client.query('BEGIN');
+    transactionOpen = true;
 
     const attendanceRes = await client.query(
       `INSERT INTO student_attendance
@@ -186,10 +180,14 @@ exports.checkIn = async (req, res) => {
          check_in_accuracy = EXCLUDED.check_in_accuracy,
          check_out_time = NULL,
          updated_at = CURRENT_TIMESTAMP
+       WHERE student_attendance.teacher_batch_id = EXCLUDED.teacher_batch_id
+         AND student_attendance.check_in_time IS NULL AND student_attendance.check_out_time IS NULL
+         AND student_attendance.status NOT IN ('present', 'excused')
        RETURNING *`,
       [student.id, batch.teacher_batch_id, attendanceDate, latitude, longitude, accuracy]
     );
     const attendance = attendanceRes.rows[0];
+    if (!attendance) return res.status(409).json({ message: 'An attendance record already exists for today.' });
 
     await client.query(
       `INSERT INTO student_locations (student_id, attendance_id, latitude, longitude, accuracy)
@@ -197,14 +195,16 @@ exports.checkIn = async (req, res) => {
       [student.id, attendance.id, latitude, longitude, accuracy]
     );
 
-    await logGps({
+    await logGps(client, {
       student, teacherBatchId: batch.teacher_batch_id, attendanceId: attendance.id,
       eventType: 'check_in', latitude, longitude, accuracy,
     });
+    await client.query('COMMIT');
+    transactionOpen = false;
 
     emitTrackingChange(batch.teacher_batch_id);
 
-    const teacherUserId = await getBatchTeacherUserId(batch.teacher_batch_id);
+    const teacherUserId = await getBatchTeacherUserId(batch.teacher_batch_id).catch(() => null);
     void createNotification({
       userId,
       title: 'Time-in recorded',
@@ -238,6 +238,7 @@ exports.checkIn = async (req, res) => {
     console.error('checkIn error:', err);
     res.status(500).json({ message: 'Failed to time in.' });
   } finally {
+    if (transactionOpen) await client.query('ROLLBACK').catch(() => {});
     client.release();
   }
 };
@@ -249,14 +250,15 @@ exports.checkOut = async (req, res) => {
   const accuracy = req.body.accuracy == null ? null : Math.round(req.body.accuracy);
 
   const client = await pool.connect();
+  let transactionOpen = false;
   try {
     const student = await getStudentRow(userId);
     if (!student) return res.status(404).json({ message: 'Student profile not found.' });
 
-    const batch = await getActiveBatch(userId);
+    const attendanceDate = todayInTimezone();
+    const batch = await getActiveBatch(userId, attendanceDate);
     if (!batch) return res.status(400).json({ message: 'You are not assigned to a batch yet.' });
 
-    const attendanceDate = todayInTimezone();
     if (batch.deployment_started_on && attendanceDate < batch.deployment_started_on) {
       return res.status(409).json({ message: 'Your attendance opens on your first assigned workday.' });
     }
@@ -264,18 +266,9 @@ exports.checkOut = async (req, res) => {
     if (batch.partner_managed || !state.manual_open) {
       await assertDateInSchedule(student.id, batch.teacher_batch_id, attendanceDate);
     }
-    await assertTypeOpen(batch.teacher_batch_id, 'time_out');
-
-    const existing = await client.query(
-      `SELECT id, check_in_time, check_out_time FROM student_attendance WHERE student_id = $1 AND date = $2`,
-      [student.id, attendanceDate]
-    );
-    if (!existing.rows[0]) {
-      return res.status(400).json({ message: 'You have not timed in yet today.' });
-    }
-    if (existing.rows[0].check_out_time) {
-      return res.status(409).json({ message: 'You have already timed out today.', attendance: existing.rows[0] });
-    }
+    assertTypeOpen(state, 'time_out');
+    await client.query('BEGIN');
+    transactionOpen = true;
 
     const attendanceRes = await client.query(
       `UPDATE student_attendance
@@ -285,20 +278,31 @@ exports.checkOut = async (req, res) => {
            check_out_lng = $3,
            check_out_accuracy = $4,
            updated_at = CURRENT_TIMESTAMP
-       WHERE student_id = $1 AND date = $5
+       WHERE student_id = $1 AND date = $5 AND teacher_batch_id = $6
+         AND check_in_time IS NOT NULL AND check_out_time IS NULL AND status NOT IN ('absent', 'excused')
        RETURNING *`,
-      [student.id, latitude, longitude, accuracy, attendanceDate]
+      [student.id, latitude, longitude, accuracy, attendanceDate, batch.teacher_batch_id]
     );
     const attendance = attendanceRes.rows[0];
+    if (!attendance) {
+      const { rows: [record] } = await client.query(
+        'SELECT check_out_time FROM student_attendance WHERE student_id = $1 AND date = $2 AND teacher_batch_id = $3',
+        [student.id, attendanceDate, batch.teacher_batch_id]
+      );
+      if (record?.check_out_time) return res.status(409).json({ message: 'You have already timed out today.' });
+      return res.status(400).json({ message: 'Time In is required before you can Time Out.' });
+    }
 
-    await logGps({
+    await logGps(client, {
       student, teacherBatchId: batch.teacher_batch_id, attendanceId: attendance.id,
       eventType: 'check_out', latitude, longitude, accuracy,
     });
+    await client.query('COMMIT');
+    transactionOpen = false;
 
     emitTrackingChange(batch.teacher_batch_id);
 
-    const teacherUserId = await getBatchTeacherUserId(batch.teacher_batch_id);
+    const teacherUserId = await getBatchTeacherUserId(batch.teacher_batch_id).catch(() => null);
     void createNotification({
       userId: teacherUserId,
       title: 'Student timed out',
@@ -318,6 +322,7 @@ exports.checkOut = async (req, res) => {
     console.error('checkOut error:', err);
     res.status(500).json({ message: 'Failed to time out.' });
   } finally {
+    if (transactionOpen) await client.query('ROLLBACK').catch(() => {});
     client.release();
   }
 };
@@ -353,8 +358,9 @@ exports.getStudentAttendanceAccess = async (req, res) => {
   try {
     const student = await getStudentRow(userId);
     if (!student) return res.status(404).json({ message: 'Student profile not found.' });
-    const batch = await getActiveBatch(userId);
-    if (!batch) return res.json({ assigned: false, attendance_open: false });
+    const today = todayInTimezone();
+    const batch = await getActiveBatch(userId, today);
+    if (!batch) return res.json({ assigned: false, attendance_open: false, date: today });
 
     const state = await resolveAttendanceState(batch.teacher_batch_id);
 
@@ -362,14 +368,13 @@ exports.getStudentAttendanceAccess = async (req, res) => {
     // override on attendance_config. Using a non-Manila TZ here has caused the
     // returned `date` to be off by one day, which in turn caused submitted
     // appeals to be saved with the wrong date. Manila is the system-wide TZ.
-    const today = todayInTimezone('Asia/Manila');
     const schedule = await hasStudentWorkday(student.id, batch.teacher_batch_id, today)
       ? await getBatchScheduleForDate(batch.teacher_batch_id, today) : null;
 
     const rec = await pool.query(
       `SELECT id, student_id, status, check_in_time, check_out_time, appeal_time_in_id, appeal_time_out_id
-       FROM student_attendance WHERE student_id = $1 AND date = $2`,
-      [student.id, today]
+       FROM student_attendance WHERE student_id = $1 AND date = $2 AND teacher_batch_id = $3`,
+      [student.id, today, batch.teacher_batch_id]
     );
 
     res.json({

@@ -100,7 +100,25 @@ export async function getMyDailyDocs(params = {}) {
   return data;
 }
 
-export function fileDownloadUrl(url) {
-  if (!url) return '';
-  return url;
+export async function getFileBlob(fileId, signal) {
+  const token = getToken();
+  const res = await fetch(`${API_BASE}/files/${fileId}/download`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    credentials: 'include',
+    signal,
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({}));
+    throw new Error(error.error || 'Could not download the file.');
+  }
+  return res.blob();
+}
+
+export async function downloadFile(fileId, filename) {
+  const url = URL.createObjectURL(await getFileBlob(fileId));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename || 'documentation';
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

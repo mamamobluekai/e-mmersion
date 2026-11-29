@@ -42,6 +42,7 @@ function StudentEvaluation() {
   const [criteria, setCriteria] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [request, setRequest] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [scaleOpen, setScaleOpen] = useState(false);
   const [appeals, setAppeals] = useState([]);
@@ -75,7 +76,7 @@ function StudentEvaluation() {
     }
     load();
     return () => { cancelled = true; };
-  }, []);
+  }, [request]);
 
   useEffect(() => {
     let cancelled = false;
@@ -131,15 +132,31 @@ function StudentEvaluation() {
     }
   };
 
+  const placementPicker = evaluations.length > (evaluation ? 1 : 0) && (
+    <label className={styles.placementPicker}>
+      Placement evaluation
+      <select value={evaluation?.id ?? ''} onChange={(event) => {
+        setEvaluation(evaluations.find(({ id }) => String(id) === event.target.value) ?? null);
+        setSelectedCategory(null);
+        setAppealOpen(false);
+      }}>
+        <option value="" disabled>Choose a placement</option>
+        {evaluations.map((record) => <option key={record.id} value={record.id}>
+          {record.partner_institution_name || 'Immersion evaluation'} · {new Date(record.created_at).toLocaleDateString('en-PH', { timeZone: 'Asia/Manila' })}
+        </option>)}
+      </select>
+    </label>
+  );
+
   if (loading) {
     return (
       <div>
         <div className={styles.pageHeader}>
-          <h2>Grades</h2>
+          <h1>Supervisor’s Evaluation</h1>
           <p>View your work immersion grades.</p>
         </div>
         <div className={styles.section}>
-          <p className={styles.loading}>Loading...</p>
+          <p className={styles.loading} role="status">Loading evaluation…</p>
         </div>
       </div>
     );
@@ -149,17 +166,27 @@ function StudentEvaluation() {
     return (
       <div>
         <div className={styles.pageHeader}>
-          <h2>Grades</h2>
+          <h1>Supervisor’s Evaluation</h1>
           <p>View your work immersion grades.</p>
         </div>
         <div className={styles.section}>
-          <p className={styles.empty}>No grades have been submitted for you yet.</p>
+          {error ? (
+            <div className={styles.error} role="alert">
+              <p>{error}</p>
+              <button type="button" onClick={() => setRequest((value) => value + 1)}>Try again</button>
+            </div>
+          ) : (
+            <>
+              <p className={styles.empty}>Your supervisor’s evaluation for this placement is still pending.</p>
+              {placementPicker}
+            </>
+          )}
         </div>
       </div>
     );
   }
 
-  const overallPercentage = evaluation.overall_percentage || (evaluation.overall_score ? Math.round((evaluation.overall_score / 5) * 10000) / 100 : 0);
+  const overallPercentage = evaluation.overall_percentage ?? (evaluation.overall_score ? Math.round((evaluation.overall_score / 5) * 10000) / 100 : 0);
   const safeOverallPercentage = Math.min(100, Math.max(0, Number(overallPercentage) || 0));
 
   const gradeLabel = safeOverallPercentage >= 90 ? 'Outstanding' :
@@ -177,11 +204,12 @@ function StudentEvaluation() {
 
   const categoryEntries = evaluationCategories(evaluation.category_scores, criteria).map((category) => {
     const categoryPercentage = Math.min(100, Math.max(0, category.percentage));
+    const notApplicable = category.ratings.length > 0 && category.ratings.every((rating) => rating === 'N/A');
     return {
       ...category,
       percentage: categoryPercentage,
-      stars: Math.max(1, Math.round((categoryPercentage / 100) * 5)),
-      level:
+      stars: notApplicable ? 'N/A' : Math.max(1, Math.round((categoryPercentage / 100) * 5)),
+      level: notApplicable ? 'Not Applicable' :
         categoryPercentage >= 90 ? 'Outstanding'
           : categoryPercentage >= 80 ? 'Very Satisfactory'
             : categoryPercentage >= 70 ? 'Satisfactory'
@@ -193,22 +221,11 @@ function StudentEvaluation() {
   return (
     <div className={styles.page}>
       <div className={styles.pageHeader}>
-        <h2>Grades</h2>
+        <h1>Supervisor’s Evaluation</h1>
         <p>View your work immersion grades and evaluation criteria.</p>
       </div>
 
-      {error && <div className={styles.error}>{error}</div>}
-      {evaluations.length > 1 && <label>Placement evaluation
-        <select value={evaluation.id} onChange={(event) => {
-          setEvaluation(evaluations.find(({ id }) => String(id) === event.target.value));
-          setSelectedCategory(null);
-          setAppealOpen(false);
-        }}>
-          {evaluations.map((record) => <option key={record.id} value={record.id}>
-            {record.partner_institution_name || 'Immersion evaluation'} · {new Date(record.created_at).toLocaleDateString('en-PH')}
-          </option>)}
-        </select>
-      </label>}
+      {placementPicker}
 
       <div className={styles.section}>
         <div className={styles.summaryCard}>

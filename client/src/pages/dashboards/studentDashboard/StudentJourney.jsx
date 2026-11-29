@@ -7,29 +7,29 @@ const STAGES = [
   {
     key: 'pre', path: 'pre-immersion', title: 'Pre-Immersion', icon: Flag,
     description: 'Complete your forms and submit the documents your coordinator needs to approve.',
-    locked: '',
   },
   {
     key: 'immersion', path: 'immersion-proper', title: 'Immersion Proper', icon: Route,
     description: 'Check your placement and complete the attendance and documentation missions for each workday.',
-    locked: 'Unlocks after your requirements are approved and your coordinator deploys your batch.',
   },
   {
     key: 'post', path: 'post-immersion', title: 'Post-Immersion', icon: MapPinned,
     description: 'Review your evaluation, check your final progress, and download your issued certificate.',
-    locked: 'Unlocks when your scheduled missions and required hours are complete.',
   },
 ];
 
 function stageCount(stage, journey) {
   if (stage === 'pre') return [journey.requirements.approved, journey.requirements.total];
   if (stage === 'immersion') {
-    return [journey.attendance.completed + journey.documentation.completed, journey.days.length * 2];
+    return [
+      journey.attendance.completed + journey.documentation.completed,
+      journey.attendance.total + journey.documentation.total,
+    ];
   }
   return [Number(journey.evaluation.available), 1];
 }
 
-export function Roadmap({ journey, onLockedStageClick }) {
+export function Roadmap({ journey, lockedStageMessages, onLockedStageClick }) {
   if (!journey) return <div className={styles.page}><h1 className={styles.loadingTitle}>Your immersion roadmap</h1></div>;
 
   return (
@@ -56,7 +56,9 @@ export function Roadmap({ journey, onLockedStageClick }) {
             <>
               <strong>{journey.percent}%</strong>
               <progress max={100} value={journey.percent} aria-label="Overall journey progress" />
-              <small>{journey.completedMissions} of {journey.totalMissions} missions completed</small>
+              <small>{journey.stages.post === 'completed'
+                ? 'All required stages are complete.'
+                : `${journey.completedMissions} of ${journey.totalMissions} missions completed`}</small>
             </>
           )}
         </div>
@@ -67,6 +69,9 @@ export function Roadmap({ journey, onLockedStageClick }) {
           const status = journey.stages[stage.key];
           const [completed, total] = stageCount(stage.key, journey);
           const Icon = status === 'locked' ? LockKeyhole : status === 'completed' ? Check : stage.icon;
+          let statusMessage = total > 0 ? `${completed} of ${total} missions completed` : 'Waiting for your schedule.';
+          if (status === 'locked') statusMessage = lockedStageMessages[stage.key];
+          else if (stage.key === 'immersion' && status === 'completed') statusMessage = 'Required missions and hours complete.';
           return (
             <li key={stage.key} className={styles.trailStep} data-stage-state={status}>
               <span className={styles.marker} aria-hidden="true"><Icon size={20} /></span>
@@ -80,17 +85,7 @@ export function Roadmap({ journey, onLockedStageClick }) {
                 <h2>{stage.title}</h2>
                 <p>{stage.description}</p>
                 <div className={styles.stageFooter}>
-                  <small>
-                    {status === 'locked'
-                      ? stage.key === 'post' && journey.awaitingEvaluation
-                        ? 'Waiting for the supervisor’s evaluation.'
-                        : stage.key === 'immersion' && journey.requirements.complete
-                          ? 'Waiting for your coordinator to deploy your batch.'
-                          : stage.locked
-                      : total > 0
-                        ? `${completed} of ${total} missions completed`
-                        : 'Waiting for your schedule.'}
-                  </small>
+                  <small>{statusMessage}</small>
                   {status === 'locked' ? (
                     <button
                       type="button"
@@ -106,6 +101,11 @@ export function Roadmap({ journey, onLockedStageClick }) {
                     </Link>
                   )}
                 </div>
+                {stage.key === 'post' && status === 'locked' && journey.certificate?.forced && (
+                  <Link to={`${BASE}/post-immersion/certifications`} className={styles.action}>
+                    View issued certificate <ArrowRight size={16} aria-hidden="true" />
+                  </Link>
+                )}
               </article>
             </li>
           );

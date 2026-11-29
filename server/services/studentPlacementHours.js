@@ -7,7 +7,7 @@ const makeupHoursToSchedule = (unscheduled, missed, covered) =>
 function attendanceCredit(row, approvedAppeal, plannedHours, recordedOnly) {
   const elapsed = row?.check_in_time && row?.check_out_time
     ? Math.max(0, new Date(row.check_out_time) - new Date(row.check_in_time)) / 3600000 : 0;
-  const validated = Boolean(row && row.status !== 'absent' &&
+  const validated = Boolean(row && !['absent', 'excused'].includes(row.status) &&
     (row.status === 'present' || (isDayCompleted(row) && elapsed > 0) || approvedAppeal));
   return {
     validated, elapsed: validated ? elapsed : 0,

@@ -11,10 +11,11 @@ export default function PlacementTransfers({ role, placement, deploymentId, inst
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [requesting, setRequesting] = useState(false);
+  const [requestingFor, setRequestingFor] = useState(null);
   const [history, setHistory] = useState(false);
   const [decliningId, setDecliningId] = useState(null);
   const coordinator = role === 'coordinator';
+  const student = role === 'student';
 
   useEffect(() => {
     const reload = () => {
@@ -38,8 +39,8 @@ export default function PlacementTransfers({ role, placement, deploymentId, inst
       role === 'coordinator' ? partnerDeploymentApi(role) : Promise.resolve({ requests: [] }),
     ]).then(([transfers, deployments]) => {
       if (!active) return;
-      setRequests(transfers.requests);
-      setDestinations(deployments.requests);
+      setRequests(transfers.requests ?? []);
+      setDestinations(deployments.requests ?? []);
       setLoaded(true);
       setLoadError('');
     }).catch((err) => { if (active) setLoadError(err.message); });
@@ -62,7 +63,16 @@ export default function PlacementTransfers({ role, placement, deploymentId, inst
         if (['approved', 'rejected'].includes(body.decision)) setHistory(true);
         setDecliningId(null);
       }
-      setRequesting(false);
+      if (student) {
+        setRequests((current) => [{
+          ...result.request,
+          from_deployment_request_id: body.from_deployment_request_id,
+          from_partner_name: placement.company_name,
+          reason: body.reason,
+        }, ...current.filter(({ id }) => id !== result.request.id)]);
+        setMessage('Request sent to your coordinator.');
+      }
+      setRequestingFor(null);
       setRefresh((value) => value + 1);
     } catch (err) {
       setError(err.message);
@@ -72,13 +82,15 @@ export default function PlacementTransfers({ role, placement, deploymentId, inst
   }
 
   const pending = requests.some((request) => request.status === 'pending' && request.from_deployment_request_id === placement?.deployment_id);
-  const canRequest = role === 'student' && placement?.status === 'Ongoing' && !pending;
+  const eligible = placement?.can_request_reassignment ?? (placement?.status === 'Ongoing');
+  const canRequest = student && loaded && !loadError && eligible && !pending;
+  const requesting = placement && requestingFor === placement.deployment_id;
   const pendingCount = requests.filter((request) => request.status === 'pending').length;
   const visible = coordinator ? requests.filter((request) => requestId ? String(request.id) === requestId
     : (request.status !== 'pending') === history) : requests;
-  if (!coordinator && !showEmpty && !canRequest && !requests.length && !error && !loadError) return null;
-  return <section className={`${styles.panel} ${showEmpty ? styles.transferQueue : ''}`}>
-    {!coordinator && <h3>Placement reassignment</h3>}
+  if (!student && !coordinator && !showEmpty && !requests.length && !error && !loadError) return null;
+  return <section className={`${styles.panel} ${showEmpty ? styles.transferQueue : ''} ${student ? styles.studentTransfers : ''}`}>
+    {student ? <h2>Placement reassignment</h2> : !coordinator && <h3>Placement reassignment</h3>}
     {coordinator && <div className={styles.headingRow}>
       {requestId ? <h2>Transfer request</h2> : <div className={styles.tabs} role="group" aria-label="Request status">
         <button type="button" aria-pressed={!history} onClick={() => setHistory(false)}>Pending ({pendingCount})</button>
@@ -91,20 +103,34 @@ export default function PlacementTransfers({ role, placement, deploymentId, inst
     </p>}
     {error && <p className={styles.error} role="alert">{error}</p>}
     {message && <p className={styles.notice} role="status">{message}</p>}
-    {(coordinator || showEmpty) && !loaded && !loadError && <p role="status">Loading reassignment requests…</p>}
+    {(student || coordinator || showEmpty) && !loaded && !loadError && <p role="status">Loading reassignment requests…</p>}
     {showEmpty && loaded && !loadError && !visible.length && <p>No reassignment requests for your deployments yet.</p>}
     {coordinator && loaded && !visible.length && <p>{requestId ? 'This request is unavailable.'
       : history ? 'There are no resolved requests to show.' : 'There are no pending requests to review.'}</p>}
-    {canRequest && !requesting && <button type="button" className={styles.secondary} onClick={() => setRequesting(true)}>Request reassignment</button>}
-    {canRequest && requesting && <form className={styles.form} onSubmit={(event) => {
+    {student && loaded && !loadError && (
+      <p>{pending ? 'Your request for this placement is pending.' : eligible
+        ? 'Ask your coordinator to review a change to your assigned workplace.'
+        : 'You can request a change during an active placement.'}</p>
+    )}
+    {canRequest && !requesting && <button type="button" className={styles.primary} disabled={busy}
+      onClick={() => { setError(''); setRequestingFor(placement.deployment_id); }}>Request reassignment</button>}
+    {canRequest && requesting && <form key={placement.deployment_id} className={styles.form} onSubmit={(event) => {
       event.preventDefault();
-      save('/reassignments', { from_deployment_request_id: placement.deployment_id, reason: new FormData(event.currentTarget).get('reason') }, 'POST');
+      const reason = String(new FormData(event.currentTarget).get('reason') || '').trim();
+      if (!reason) {
+        setError('Enter a reason for your coordinator.');
+        return;
+      }
+      if (!busy) void save('/reassignments', { from_deployment_request_id: placement.deployment_id, reason }, 'POST');
     }}>
-      <label>Reason for the coordinator<textarea name="reason" rows={3} maxLength={2000} required /></label>
+      <label>Reason for the request
+        <textarea name="reason" rows={3} maxLength={2000} required aria-describedby="placement-reason-example" />
+      </label>
+      <small id="placement-reason-example">Example: “I can’t reliably get to my assigned workplace using public transport.”</small>
       <p>Your current placement stays active while the request is reviewed.</p>
       <div className={styles.actions}>
         <button className={styles.primary} disabled={busy}>Submit request</button>
-        <button className={styles.secondary} disabled={busy} type="button" onClick={() => setRequesting(false)}>Cancel</button>
+        <button className={styles.secondary} disabled={busy} type="button" onClick={() => { setError(''); setRequestingFor(null); }}>Cancel</button>
       </div>
     </form>}
     {visible.map((request) => {
@@ -121,7 +147,7 @@ export default function PlacementTransfers({ role, placement, deploymentId, inst
           <span className={styles.badge} data-state={request.status}>{status}</span>
         </div>}
         {!coordinator && role !== 'student' && <strong>{request.first_name} {request.last_name}</strong>}
-        <p>{request.from_partner_name}{request.to_partner_name && ` → ${request.to_partner_name}`}{!coordinator && ` · ${request.status}`}</p>
+        <p>{request.from_partner_name}{request.to_partner_name && ` → ${request.to_partner_name}`}{!coordinator && ` · ${student ? status || request.status : request.status}`}</p>
         {request.reason && <p>{request.reason}</p>}
         {request.review_notes && <p>{request.review_notes}</p>}
         {request.verified_at && <p>{Number(request.verified_hours_at_source)} hours verified at the source placement.</p>}

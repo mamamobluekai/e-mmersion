@@ -3,6 +3,7 @@ import UserProfileSettings from '../UserProfileSettings';
 
 import {
   ChartNoAxesColumn,
+  ContactRound,
   Upload,
   Building2,
   CalendarDays,
@@ -23,12 +24,17 @@ const links = [
     label: 'Dashboard',
     icon: ChartNoAxesColumn,
     end: true,
-    group: 'Pre-Immersion',
+  },
+  {
+    to: '/dashboard/supervisor/workplace-profile',
+    label: 'Workplace Profiles',
+    icon: ContactRound,
   },
   {
     to: '/dashboard/supervisor/deployment-requests',
     label: 'Deployment Requests',
     icon: Upload,
+    group: 'Pre-Immersion',
   },
   {
     to: '/dashboard/supervisor/partner-institutions',

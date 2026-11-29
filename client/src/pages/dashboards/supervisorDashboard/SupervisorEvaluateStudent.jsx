@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -16,7 +16,7 @@ import {
   getStudentEvaluation,
   getSupervisorEvaluationStudents,
 } from '../../../api/evaluationApi';
-import { restoreEvaluationRatings, STUDENT_RATING_SCALE as RATING_SCALE } from '../../../utils/evaluationCategories';
+import { evaluationCategories, restoreEvaluationRatings, STUDENT_RATING_SCALE as RATING_SCALE } from '../../../utils/evaluationCategories';
 import { StarRating } from '../../../components/shared/StarRating';
 import styles from './SupervisorEvaluateStudent.module.css';
 
@@ -50,6 +50,7 @@ const attendanceLabel = (student) => {
     : 'Schedule unavailable';
 };
 const isRated = (rating) => rating === 'N/A' || (['number', 'string'].includes(typeof rating) && /^[1-5]$/.test(String(rating)));
+const evaluationStatus = (student) => student.evaluation ? 'Evaluated' : canEvaluate(student) ? 'Ready to evaluate' : 'Attendance pending';
 
 function SupervisorEvaluateStudent() {
   const [criteria, setCriteria] = useState([]);
@@ -71,6 +72,11 @@ function SupervisorEvaluateStudent() {
   const [existingEvaluation, setExistingEvaluation] = useState(null);
   const [evaluationLoading, setEvaluationLoading] = useState(false);
   const [evaluationError, setEvaluationError] = useState('');
+  const [rosterRequest, setRosterRequest] = useState(0);
+  const [conflict, setConflict] = useState(false);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const dialog = useRef(null);
 
   const activeStudent = useMemo(
     () => students.find((s) => s.student_id === activeStudentId && s.batch_id === activeBatchId) || null,
@@ -90,7 +96,7 @@ function SupervisorEvaluateStudent() {
       if (rubric.status === 'fulfilled') {
         setCriteria(rubric.value.criteria || []);
         setCriteriaVersion(rubric.value.criteria_version || '');
-      }
+      } else setCriteriaVersion('');
       if (roster.status === 'fulfilled') setStudents(roster.value.students || []);
       const failure = [rubric, roster].find((result) => result.status === 'rejected');
       if (failure) setError(failure.reason.message);
@@ -98,10 +104,10 @@ function SupervisorEvaluateStudent() {
     }
     init();
     return () => { cancelled = true; };
-  }, []);
+  }, [rosterRequest]);
 
   useEffect(() => {
-    if (!evalModalOpen || !activeStudentId) return;
+    if (!evalModalOpen || !activeStudentId || loading) return;
     let cancelled = false;
     async function loadEvaluation() {
       try {
@@ -118,7 +124,17 @@ function SupervisorEvaluateStudent() {
     }
     loadEvaluation();
     return () => { cancelled = true; };
-  }, [evalModalOpen, activeStudentId, activeBatchId, criteria]);
+  }, [evalModalOpen, activeStudentId, activeBatchId, criteria, loading]);
+
+  function reloadEvaluation() {
+    setEvaluationError('');
+    setEvaluationLoading(true);
+    setLoading(true);
+    setConflict(false);
+    setError('');
+    setMessage('');
+    setRosterRequest((value) => value + 1);
+  }
 
   function handleRatingChange(categoryId, indicatorIndex, value) {
     setRatings((prev) => {
@@ -203,6 +219,30 @@ function SupervisorEvaluateStudent() {
     };
   }, [evalModalOpen, criteriaModalOpen, saving, criteriaSaving]);
 
+  useEffect(() => {
+    if (!evalModalOpen && !criteriaModalOpen) return;
+    const modal = dialog.current;
+    if (!modal) return;
+    const previous = document.activeElement;
+    modal.focus();
+    function keepFocus(event) {
+      if (event.key !== 'Tab') return;
+      const controls = Array.from(modal.querySelectorAll('button, input, select, textarea, [href]'))
+        .filter((control) => !control.matches(':disabled') && control.getClientRects().length);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (!first || !controls.includes(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    }
+    modal.addEventListener('keydown', keepFocus);
+    return () => {
+      modal.removeEventListener('keydown', keepFocus);
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [evalModalOpen, criteriaModalOpen]);
+
   // -----------------------------
   // Criteria editing
   // This page used to be reachable only through the (now removed) "Student
@@ -281,7 +321,7 @@ function SupervisorEvaluateStudent() {
 
   async function handleSubmit(e) {
     e.preventDefault();
-    if (saving || evaluationLoading || evaluationError) return;
+    if (saving || loading || evaluationLoading || evaluationError || conflict || !criteriaVersion) return;
     if (!activeStudent) {
       setError('Please select a student to evaluate.');
       return;
@@ -292,6 +332,10 @@ function SupervisorEvaluateStudent() {
     }
     if (!isComplete) {
       setError('Please rate all indicators before submitting.');
+      return;
+    }
+    if (!computedScores.overall_score) {
+      setError('Give at least one indicator a star rating.');
       return;
     }
     setSaving(true);
@@ -308,6 +352,7 @@ function SupervisorEvaluateStudent() {
         batchId: Number(activeStudent.batch_id),
         partnerInstitutionId: activeStudent.partner_institution_id,
         criteriaVersion,
+        evaluationVersion: existingEvaluation?.evaluation_version ?? null,
         categoryScores: formattedScores,
         comments: comments || null,
       };
@@ -321,6 +366,7 @@ function SupervisorEvaluateStudent() {
       ));
     } catch (e) {
       setError(e.message);
+      setConflict(e.code === 'EVALUATION_CHANGED' || e.code === 'CRITERIA_CHANGED');
     } finally {
       setSaving(false);
     }
@@ -331,6 +377,7 @@ function SupervisorEvaluateStudent() {
     setRatings({});
     setComments('');
     setEvaluationError('');
+    setConflict(false);
     setEvaluationLoading(true);
     setActiveStudentId(student.student_id);
     setActiveBatchId(student.batch_id);
@@ -346,7 +393,13 @@ function SupervisorEvaluateStudent() {
   }
 
   const evaluatedCount = students.filter((s) => s.evaluation).length;
-  const pendingCount = students.length - evaluatedCount;
+  const readyCount = students.filter((s) => !s.evaluation && canEvaluate(s)).length;
+  const query = search.trim().toLowerCase();
+  const visibleStudents = students.filter((student) =>
+    (!statusFilter || evaluationStatus(student) === statusFilter) &&
+    [student.first_name, student.last_name, `${student.first_name} ${student.last_name}`, student.student_number,
+      institutionName(student), student.batch_label].some((value) => String(value ?? '').toLowerCase().includes(query))
+  );
 
   return (
     <div className={styles.page}>
@@ -412,29 +465,52 @@ function SupervisorEvaluateStudent() {
           <div>
             <h2>Evaluation Records</h2>
             <p>
-              {students.length} total · {evaluatedCount} evaluated · {pendingCount} pending
+              {evaluatedCount} evaluated · {readyCount} ready · {students.length - evaluatedCount - readyCount} awaiting attendance
             </p>
           </div>
         </div>
 
         <div className={styles.cardBody}>
+          {error && !evalModalOpen && !criteriaModalOpen && (
+            <button className={styles.btnSecondary} type="button" onClick={() => {
+              setLoading(true);
+              setRosterRequest((value) => value + 1);
+            }}>Reload evaluation records</button>
+          )}
+          {students.length > 0 && (
+            <div className={styles.filters}>
+              <label className={styles.filterField}>Search students or placements
+                <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} />
+              </label>
+              <div className={styles.filterField}>
+                <label htmlFor="evaluate-student-status">Status</label>
+                <select id="evaluate-student-status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+                  <option value="">All statuses</option>
+                  {['Ready to evaluate', 'Attendance pending', 'Evaluated'].map((status) => <option key={status}>{status}</option>)}
+                </select>
+              </div>
+            </div>
+          )}
           {loading ? <p role="status">Loading deployed students…</p> : students.length === 0 ? (
+            error ? null :
             <div className={styles.empty}>No students deployed at your partner institutions yet.</div>
+          ) : visibleStudents.length === 0 ? (
+            <div className={styles.empty}>No students match your filters.</div>
           ) : (
             <div className={styles.tableWrap}>
               <table className={styles.table}>
                 <thead>
                   <tr>
-                    <th>Student ID</th>
-                    <th>Name</th>
+                    <th>Student and placement</th>
                     <th>Attendance Days</th>
                     <th>Overall Rating</th>
                     <th>Date Evaluated</th>
                     <th>Status</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {students.map((s) => {
+                  {visibleStudents.map((s) => {
                     const evaluation = s.evaluation;
                     const isEvaluated = Boolean(evaluation);
                     const percentage = evaluation?.overall_percentage ?? (evaluation?.overall_score != null ?
@@ -444,10 +520,7 @@ function SupervisorEvaluateStudent() {
                       <tr
                         key={s.batch_id + ":" + s.student_id}
                         className={s.student_id === activeStudentId && s.batch_id === activeBatchId ? styles.rowActive : ''}
-                        onClick={() => { if (mayOpen) openEvaluation(s); }}
-                        title={mayOpen ? `Open evaluation for ${s.first_name} ${s.last_name}` : 'Student must complete the required workdays before evaluation.'}
                       >
-                        <td>{s.student_number}</td>
                         <td>
                           <span className={styles.studentCell}>
                             <span className={styles.avatar}>
@@ -458,13 +531,14 @@ function SupervisorEvaluateStudent() {
                                 {s.first_name} {s.last_name}
                               </span>
                               <span className={styles.studentCellMeta}>
-                                Grade {s.grade_level || '-'} · {s.track_strand || '-'}
+                                {s.student_number} · {institutionName(s)}
                               </span>
+                              {s.batch_label && <span className={styles.studentCellMeta}>{s.batch_label}</span>}
                             </span>
                           </span>
                         </td>
-                        <td>{attendanceLabel(s)}</td>
-                        <td>
+                        <td data-label="Attendance days">{attendanceLabel(s)}</td>
+                        <td data-label="Overall rating">
                           {percentage != null ? (
                             <>
                               <span className={styles.ratingCell}>{percentage}%</span>
@@ -479,15 +553,23 @@ function SupervisorEvaluateStudent() {
                             '-'
                           )}
                         </td>
-                        <td>{formatEvaluatedDate(evaluation?.created_at)}</td>
-                        <td>
+                        <td data-label="Date evaluated">{formatEvaluatedDate(evaluation?.created_at)}</td>
+                        <td data-label="Status">
                           <span
                             className={`${styles.badge} ${
                               isEvaluated ? styles.badgeApproved : styles.badgePending
                             }`}
                           >
-                            {isEvaluated ? 'Evaluated' : 'Pending'}
+                            {evaluationStatus(s)}
                           </span>
+                        </td>
+                        <td>
+                          {mayOpen && <button type="button" className={styles.btnSecondary}
+                            disabled={!criteriaVersion} aria-haspopup="dialog"
+                            aria-label={`${isEvaluated ? 'View evaluation for' : 'Evaluate'} ${s.first_name} ${s.last_name}`}
+                            onClick={() => openEvaluation(s)}>
+                            {isEvaluated ? 'Open evaluation' : 'Evaluate'}
+                          </button>}
                         </td>
                       </tr>
                     );
@@ -498,65 +580,6 @@ function SupervisorEvaluateStudent() {
           )}
         </div>
       </section>
-
-      {students.length > 0 && (
-        <section className={styles.card}>
-          <div className={styles.cardHeader}>
-            <div>
-              <h2>Your Students</h2>
-              <p>Pick a student to rate, or click a row in Evaluation Records above.</p>
-            </div>
-            <span className={styles.tag}>{students.length} assigned</span>
-          </div>
-
-          <div className={styles.cardBody}>
-            {students.length === 0 ? (
-              <div className={styles.empty}>No students assigned to you yet.</div>
-            ) : (
-              <div className={styles.studentGrid}>
-                {students.map((s) => (
-                  <div key={s.batch_id + ":" + s.student_id} className={styles.studentCard}>
-                    <div className={styles.studentCardHeader}>
-                      <div>
-                        <div className={styles.studentCardName}>
-                          {s.first_name} {s.last_name}
-                        </div>
-                    <div className={styles.studentCardMeta}>
-                      {s.student_number} · {institutionName(s)} · Grade {s.grade_level || '-'}
-                    </div>
-                    <div className={styles.studentCardMeta}>
-                      {s.track_strand || '-'} · {s.email}
-                    </div>
-                    <div className={styles.studentCardMeta}>
-                      Attendance days: {attendanceLabel(s)}
-                    </div>
-                      </div>
-                      {s.evaluation && (
-                        <span className={`${styles.badge} ${styles.badgeApproved}`}>
-                          Score:{' '}
-                          {s.evaluation.overall_percentage != null
-                            ? `${s.evaluation.overall_percentage}%`
-                            : s.evaluation.overall_score}
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className={styles.btn}
-                      onClick={() => openEvaluation(s)}
-                      disabled={!canEvaluate(s) && !s.evaluation}
-                      aria-haspopup="dialog"
-                      title={!canEvaluate(s) && !s.evaluation ? 'Student must complete the required workdays before evaluation.' : `Open evaluation for ${s.first_name} ${s.last_name}`}
-                    >
-                      {s.evaluation ? (canEvaluate(s) ? 'Re-evaluate' : 'View evaluation') : 'Evaluate'}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
 
       {evalModalOpen && activeStudent ? (
         <div
@@ -571,11 +594,13 @@ function SupervisorEvaluateStudent() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="eval-modal-title"
+            ref={dialog}
+            tabIndex={-1}
           >
             <div className={styles.cardHeader}>
               <div>
                 <h2 id="eval-modal-title">
-                  {existingEvaluation ? 'Re-evaluate' : 'Evaluate'}:{' '}
+                  {canEvaluate(activeStudent) ? (existingEvaluation ? 'Re-evaluate' : 'Evaluate') : 'View evaluation'}{' '}
                   {activeStudent.first_name} {activeStudent.last_name}
                 </h2>
                 <p>
@@ -601,9 +626,12 @@ function SupervisorEvaluateStudent() {
             </div>
 
             <div className={styles.modalBody}>
-              {evaluationLoading && <p role="status">Loading evaluation…</p>}
+              {(loading || evaluationLoading) && <p role="status">Loading evaluation…</p>}
               {evaluationError && <p role="alert">{evaluationError}</p>}
-              {!evaluationLoading && !evaluationError && <>
+              {(evaluationError || conflict || !criteriaVersion) && !loading && !evaluationLoading && (
+                <button type="button" className={styles.btnSecondary} onClick={reloadEvaluation}>Reload evaluation</button>
+              )}
+              {!loading && !evaluationLoading && !evaluationError && <>
               {existingEvaluation && (
                 <div className={styles.existingBadge}>
                   <CheckCircle2 size={15} />
@@ -612,6 +640,23 @@ function SupervisorEvaluateStudent() {
                 </div>
               )}
 
+              {!canEvaluate(activeStudent) && existingEvaluation && (
+                <>
+                  {evaluationCategories(existingEvaluation.category_scores, criteria).map((category) => (
+                    <section className={styles.categoryCard} key={category.id}>
+                      <h3 className={styles.categoryTitle}>{category.name}</h3>
+                      <ul className={styles.savedRatings}>
+                        {category.indicators.map((indicator, index) => (
+                          <li key={index}>{indicator} <strong>{Number(category.ratings[index]) ? category.ratings[index] + '/5' : 'N/A'}</strong></li>
+                        ))}
+                      </ul>
+                    </section>
+                  ))}
+                  {existingEvaluation.comments && <section><h3>Supervisor comments</h3><p>{existingEvaluation.comments}</p></section>}
+                </>
+              )}
+
+              {canEvaluate(activeStudent) && <>
               <div className={styles.scaleLegend}>
                 <span className={styles.scaleLegendTitle}>Rating scale</span>
                 <div className={styles.scaleLegendItems}>
@@ -625,6 +670,7 @@ function SupervisorEvaluateStudent() {
                       {opt.value} — {opt.label}
                     </span>
                   ))}
+                  <span className={styles.scaleLegendItem}>N/A · Not applicable</span>
                 </div>
               </div>
 
@@ -649,7 +695,6 @@ function SupervisorEvaluateStudent() {
                               <StarRating
                                 name={ind}
                                 value={catRatings[indIndex] || ''}
-                                allowNA={false}
                                 onChange={(v) =>
                                   handleRatingChange(String(cat.id), indIndex, v)
                                 }
@@ -663,6 +708,7 @@ function SupervisorEvaluateStudent() {
                       <span>Category Score</span>
                       <strong>
                         {(cat.indicators || []).every((_, index) => isRated(catRatings[index]))
+                          && catRatings.some((rating) => rating !== 'N/A')
                           ? `${
                               computedScores.category_scores.find((cs) => cs.category_id === cat.id)
                                 ?.category_percentage || 0
@@ -701,7 +747,7 @@ function SupervisorEvaluateStudent() {
               </label>
 
               <div className={styles.actions}>
-                <button type="submit" className={styles.btn} disabled={saving || !isComplete || !canEvaluate(activeStudent)}>
+                <button type="submit" className={styles.btn} disabled={saving || conflict || !criteriaVersion || !isComplete || !computedScores.overall_score}>
                   <Save size={15} />
                   {saving ? 'Saving...' : existingEvaluation ? 'Update Evaluation' : 'Submit Evaluation'}
                 </button>
@@ -710,6 +756,7 @@ function SupervisorEvaluateStudent() {
                 </button>
               </div>
             </form>
+            </>}
             </>}
             </div>
           </div>
@@ -729,6 +776,8 @@ function SupervisorEvaluateStudent() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="criteria-modal-title"
+            ref={dialog}
+            tabIndex={-1}
           >
             <div className={styles.cardHeader}>
               <div>

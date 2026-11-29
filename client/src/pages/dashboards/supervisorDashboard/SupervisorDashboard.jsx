@@ -8,6 +8,7 @@ import DashboardTopNav from '../sharedSidebar/DashboardTopNav';
 import SupervisorSidebar from './SupervisorSidebar';
 import PartnerDeployments from '../PartnerDeployments';
 import SupervisorPartnerInstitutions from './SupervisorPartnerInstitutions';
+import SupervisorWorkplaceProfile from './SupervisorWorkplaceProfile';
 import SupervisorAttendance from './SupervisorAttendance';
 import MakeupWorkdays from '../MakeupWorkdays';
 import SupervisorReportsConcerns from './SupervisorReportsConcerns';
@@ -52,6 +53,7 @@ function SupervisorDashboard({ user, onLogout }) {
     >
       <Routes>
         <Route index element={<SupervisorOverview user={user} />} />
+        <Route path="workplace-profile" element={<SupervisorWorkplaceProfile />} />
 
         <Route
           path="create-deployment-request"

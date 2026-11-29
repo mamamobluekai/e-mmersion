@@ -109,6 +109,10 @@ function proposalStudents(input, seats) {
   return ids.sort((first, second) => first - second);
 }
 
-module.exports = { requireThat, positiveId, note, dateAfter, capacity, strandKey, acceptedStrands,
+function placementIsOngoing(today, start, end) {
+  return Boolean(start && end && start <= today && today <= end);
+}
+
+module.exports = { requireThat, positiveId, note, dateAfter, capacity, strandKey, acceptedStrands, placementIsOngoing,
   DEFAULT_REQUIRED_IMMERSION_HOURS, CREDITABLE_HOURS_PER_DAY,
   proposedDates, buildFixedDurationDates, proposalStudents };

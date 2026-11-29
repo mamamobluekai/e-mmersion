@@ -29,7 +29,7 @@ router.get('/requirements/me', authorize('student'), getRequirements);
 router.get('/requirements/me/status', authorize('student'), getMySubmissionStatus);
 router.get('/journey', authorize('student'), async (req, res) => {
   try {
-    res.json(await getStudentJourney(req.user.id));
+    res.set('Cache-Control', 'private, no-store').json(await getStudentJourney(req.user.id));
   } catch (error) {
     console.error('Could not load student journey:', error);
     res.status(503).json({ error: 'Could not load your immersion journey. Try again.' });

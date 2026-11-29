@@ -440,7 +440,7 @@ const serializeRequirements = async (client, studentId, { readOnly = false } = {
      FROM student_documents sd
      LEFT JOIN document_types dt ON dt.id = sd.document_type_id
      WHERE sd.student_id = $1
-     ORDER BY sd.uploaded_date DESC`,
+     ORDER BY sd.uploaded_date DESC, sd.id DESC`,
     [studentId]
   );
   const logs = await client.query(
@@ -511,7 +511,8 @@ const serializeRequirements = async (client, studentId, { readOnly = false } = {
       can_upload: status.input_type === 'file' && canStudentUploadRequirementFile(
         submission.rows[0]?.status,
         requirementStatus,
-        status.completed
+        status.completed,
+        { submittedAt: submission.rows[0]?.submitted_at }
       ),
       requirement_feedback: reviewState?.feedback || null,
       requirement_updated_at: reviewState?.updated_at || null,

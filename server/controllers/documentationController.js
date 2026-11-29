@@ -8,28 +8,7 @@ const { createNotification, getStudentUserId, notifyUsers } = require('../servic
 const criteriaQuery = 'SELECT id, criterion_name, points, description, sort_order FROM documentation_criteria ORDER BY sort_order ASC, id ASC';
 const criteriaVersion = (criteria) => createHash('sha256').update(JSON.stringify(criteria)).digest('hex');
 
-const accessibleDeployments = `
-  SELECT tb.id, tb.batch_label, dr.partner_institution_id, dr.confirmed_schedule
-  FROM teacher_batches tb
-  JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
-  WHERE tb.archived_at IS NULL AND (
-    $2::text = 'admin'
-    OR ($2 = 'supervisor' AND tb.supervisor_id = $1 AND dr.supervisor_id = $1)
-    OR ($2 = 'coordinator' AND EXISTS (
-      SELECT 1 FROM coordinators c WHERE c.id = tb.coordinator_id AND c.user_id = $1
-    ))
-    OR ($2 = 'teacher' AND EXISTS (
-      SELECT 1 FROM teachers t WHERE t.user_id = $1 AND (t.id = tb.teacher_id OR EXISTS (
-        SELECT 1 FROM partner_deployment_teachers link
-        WHERE link.deployment_request_id = dr.id AND link.teacher_id = t.id
-      ))
-    ))
-  )`;
-
-const assignedWorkday = `
-  ((d.confirmed_schedule->'dates') ? sdd.date::text OR sdd.date = ANY(scheduled_makeup_dates(d.id, sdd.student_id)))
-  AND (tbs.deployment_started_on IS NULL OR sdd.date >= tbs.deployment_started_on)
-  AND (tbs.deployment_ended_on IS NULL OR sdd.date < tbs.deployment_ended_on)`;
+const { accessibleDeployments, assignedWorkday } = require('../services/documentationAccess');
 
 function isId(value) {
   return typeof value === 'string' && /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 2147483647;
@@ -42,9 +21,10 @@ async function getStudentDailyDocs(req, res) {
         (date !== undefined && !isValidManilaDate(date))) {
       return res.status(400).json({ error: 'Invalid documentation filter.' });
     }
-    const fields = `sdd.*, s.first_name, s.last_name, s.student_number, s.grade_level, s.track_strand,
-      u.email AS student_email, f.original_name, f.cloudinary_url, f.mime_type, f.file_size`;
-    const files = 'LEFT JOIN files f ON f.id = sdd.file_id';
+    const fields = `sdd.*, sdd.updated_at::text AS submission_version, s.first_name, s.last_name, s.student_number,
+      s.grade_level, s.track_strand, u.email AS student_email, f.original_name, f.mime_type, f.file_size`;
+    const files = 'LEFT JOIN files f ON f.id = sdd.file_id AND f.student_id = sdd.student_id';
+    res.set('Cache-Control', 'private, no-store');
     if (req.user.role === 'student') {
       const { rows: [student] } = await pool.query('SELECT id FROM students WHERE user_id = $1 LIMIT 1', [req.user.id]);
       if (!student) return res.status(404).json({ error: 'Student profile not found.' });
@@ -94,6 +74,14 @@ async function submitDailyDoc(req, res) {
     // file is not acceptable work-immersion evidence.
     if (!fileId) {
       return res.status(400).json({ error: 'An evidence file is required. Please attach a photo or document.' });
+    }
+
+    const MAX_REASONING_LENGTH = 2000;
+    if (typeof reasoning !== 'string' || !reasoning.trim()) {
+      return res.status(400).json({ error: 'A description of your activities is required.' });
+    }
+    if (reasoning.length > MAX_REASONING_LENGTH) {
+      return res.status(400).json({ error: `Description must be ${MAX_REASONING_LENGTH} characters or fewer.` });
     }
 
     const today = nowInManilaDateOnly();
@@ -188,7 +176,7 @@ async function gradeDailyDoc(req, res) {
   let client;
   try {
     const { docId } = req.params;
-    const { teacherFeedback, criteriaRatings, rubricVersion } = req.body || {};
+    const { teacherFeedback, criteriaRatings, rubricVersion, submissionVersion } = req.body || {};
     if (!isId(docId) || (teacherFeedback !== undefined && typeof teacherFeedback !== 'string')) {
       return res.status(400).json({ error: 'Invalid documentation grade.' });
     }
@@ -208,6 +196,28 @@ async function gradeDailyDoc(req, res) {
 
     const grade = computeGradeFromRatings(criteria, criteriaRatings);
 
+    // Prevent re-grading an already-finalized (graded) entry. A submitted or
+    // reviewed doc may be graded once; a graded doc is immutable.
+    const { rows: [existing] } = await client.query(
+      `WITH deployments AS (${accessibleDeployments})
+       SELECT sdd.status, sdd.updated_at::text AS version
+       FROM student_daily_documentation sdd
+       JOIN deployments d ON d.id = sdd.teacher_batch_id
+       JOIN teacher_batch_students tbs ON tbs.teacher_batch_id = d.id AND tbs.student_id = sdd.student_id
+       WHERE sdd.id = $3 AND ${assignedWorkday}
+       FOR UPDATE OF sdd`, [req.user.id, req.user.role, docId]
+    );
+    if (!existing) return res.status(404).json({ error: 'Documentation not found.' });
+    if (existing.status === 'graded') {
+      return res.status(409).json({ error: 'This documentation has already been graded and cannot be re-graded.' });
+    }
+    if (existing.version !== submissionVersion) {
+      return res.status(409).json({
+        code: 'DOCUMENTATION_CHANGED',
+        error: 'This submission changed. Open the latest entry and review it before grading.',
+      });
+    }
+
     const result = await client.query(
       `WITH deployments AS (${accessibleDeployments})
        UPDATE student_daily_documentation sdd
@@ -216,7 +226,7 @@ async function gradeDailyDoc(req, res) {
            status = 'graded', graded_by = $1, graded_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
        FROM deployments d JOIN teacher_batch_students tbs ON tbs.teacher_batch_id = d.id
        WHERE sdd.id = $3 AND sdd.teacher_batch_id = d.id AND sdd.student_id = tbs.student_id
-         AND sdd.status IN ('submitted', 'reviewed', 'graded') AND ${assignedWorkday}
+         AND sdd.status IN ('submitted', 'reviewed') AND ${assignedWorkday}
        RETURNING sdd.*`,
       [
         req.user.id,
@@ -271,7 +281,7 @@ async function getDocumentationCriteria(req, res) {
 
 async function saveDocumentationCriteria(req, res) {
   try {
-    const { criteria } = req.body || {};
+    const { criteria, replace_all } = req.body || {};
     if (!Array.isArray(criteria) || criteria.length === 0) {
       return res.status(400).json({ error: 'Invalid criteria payload.' });
     }
@@ -313,7 +323,12 @@ async function saveDocumentationCriteria(req, res) {
         }
         saved.push(criterion);
       }
-      await client.query('DELETE FROM documentation_criteria WHERE id <> ALL($1::int[])', [saved.map(({ id }) => id)]);
+      // Only purge criteria not present in the payload when the caller
+      // explicitly opts in (replace_all). Otherwise the save is additive so a
+      // stale frontend payload cannot accidentally wipe the rubric.
+      if (replace_all === true) {
+        await client.query('DELETE FROM documentation_criteria WHERE id <> ALL($1::int[])', [saved.map(({ id }) => id)]);
+      }
       await client.query('COMMIT');
       res.json({ criteria: saved, rubricVersion: criteriaVersion(saved) });
     } catch (err) {

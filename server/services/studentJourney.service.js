@@ -3,6 +3,7 @@ const { getStudentSchedules } = require('../controllers/teacherControllers/immer
 const { nowInManilaDateOnly } = require('../utils/manilaDate');
 const { HOURS_PER_IMMERSION_DAY } = require('../utils/immersionDays');
 const { attendanceCredit, makeupHoursToSchedule, roundHours } = require('./studentPlacementHours');
+const { ensureCertificateSchema } = require('./certificateSchema');
 const {
   getActiveDocumentTypes,
   ensureRequirementReviewSchema,
@@ -89,12 +90,13 @@ function progressForDays(schedule, attendance, documentation, appeals, today) {
 
   return schedule.map((day) => {
     const row = day.date <= today ? attendanceByDay.get(key(day)) : null;
-    const doc = docsByDay.get(key(day));
+    const doc = day.date <= today ? docsByDay.get(key(day)) : null;
     const appealStatuses = day.date <= today ? appealsByDay.get(key(day)) || [] : [];
     const { check_in_time: timeIn, check_out_time: timeOut } = row || {};
     const { validated, elapsed } = attendanceCredit(row, appealStatuses.includes('approved'), day.scheduledHours, false);
     let attendanceStatus = 'Not Started';
     if (validated) attendanceStatus = 'Completed';
+    else if (row?.status === 'excused') attendanceStatus = 'Excused';
     else if (appealStatuses.includes('pending')) attendanceStatus = 'Under Review';
     else if (day.date < today || row?.status === 'absent' || appealStatuses.includes('rejected')) {
       attendanceStatus = 'Needs Revision';
@@ -105,7 +107,7 @@ function progressForDays(schedule, attendance, documentation, appeals, today) {
       if (doc?.status === 'graded' || doc?.status === 'reviewed') documentationStatus = 'Completed';
       else if (['rejected', 'needs revision', 'needs_revision'].includes(doc?.status)) documentationStatus = 'Needs Revision';
       else if (doc?.status === 'submitted') documentationStatus = 'Submitted';
-      else if (doc?.status === 'pending') documentationStatus = 'Under Review';
+      else if (doc?.status === 'pending') documentationStatus = 'Draft';
     }
 
     return {
@@ -117,7 +119,10 @@ function progressForDays(schedule, attendance, documentation, appeals, today) {
         timeOut: timeOut || null,
         recordedHours: elapsed,
       },
-      documentation: { status: documentationStatus },
+      documentation: {
+        status: documentationStatus,
+        canSubmit: day.date <= today && day.acceptsDocumentation !== false && documentationStatus !== 'Completed',
+      },
     };
   });
 }
@@ -135,7 +140,12 @@ function summarizeJourney(requirements, days, policy) {
   const creditedHours = roundHours(days.reduce((sum, day) => sum + credit(day), 0));
   const remainingHours = Math.max(0, roundHours(requiredHours - creditedHours));
   const today = policy.today ?? nowInManilaDateOnly();
-  const upcoming = days.filter((day) => day.date >= today && !day.attendance.markedMissed && day.attendance.status !== 'Completed');
+  const canStillEarnHours = (day) => day.date >= today && !day.attendance.markedMissed && day.attendance.status !== 'Completed';
+  const upcoming = days.filter(canStillEarnHours);
+  const expectedDocumentation = individualized
+    ? days.filter((day) => credit(day) > 0 || canStillEarnHours(day))
+    : days;
+  const expectedDocumentationDays = new Set(expectedDocumentation);
   const hoursOf = (workdays) => roundHours(workdays.reduce((sum, day) => sum + day.scheduledHours, 0));
   const missedDays = days.filter((day) => day.attendance.markedMissed || day.date < today && day.attendance.status !== 'Completed');
   const missedHours = hoursOf(missedDays);
@@ -152,11 +162,13 @@ function summarizeJourney(requirements, days, policy) {
   const postUnlocked = immersionComplete && (!policy.evaluationBeforePost || policy.evaluated);
   const stages = {
     pre: requirements.complete ? 'completed' : 'active',
-    immersion: postUnlocked ? 'completed' : requirements.complete && days.length > 0 ? 'active' : 'locked',
+    immersion: immersionComplete ? 'completed' : requirements.complete && days.length > 0 ? 'active' : 'locked',
     post: postUnlocked ? (policy.evaluated ? 'completed' : 'active') : 'locked',
   };
-  const completedMissions = requirements.approved + attendanceCompleted + docsCompleted + Number(postUnlocked && policy.evaluated);
+  const journeyComplete = stages.post === 'completed';
+  const completedMissions = requirements.approved + attendanceCompleted + docsCompleted + Number(journeyComplete);
   const totalMissions = requirements.total + days.length * 2 + 1;
+  const percent = journeyComplete ? 100 : days.length ? Math.floor(completedMissions / totalMissions * 100) : null;
   const round = roundHours;
 
   // Group hours by deployment/partner institution
@@ -184,14 +196,23 @@ function summarizeJourney(requirements, days, policy) {
   }, {});
 
   return {
+    asOfDate: today,
     stages,
     requirements,
-    days,
+    days: days.map((day) => ({
+      ...day,
+      attendance: { ...day.attendance, creditedHours: roundHours(credit(day)) },
+      documentation: { ...day.documentation, expected: expectedDocumentationDays.has(day) },
+    })),
     completedMissions,
     totalMissions,
-    percent: days.length ? Math.round(completedMissions / totalMissions * 100) : null,
+    percent,
     attendance: { completed: attendanceCompleted, total: days.length },
     documentation: { completed: docsCompleted, total: days.length },
+    expectedDocumentation: {
+      completed: expectedDocumentation.filter((day) => day.documentation.status === 'Completed').length,
+      total: expectedDocumentation.length,
+    },
     hours: {
       required: requiredHours,
       remaining: remainingHours,
@@ -209,37 +230,78 @@ function summarizeJourney(requirements, days, policy) {
     makeup: { missedHours, scheduledHours: scheduledMakeupHours, unscheduledHours: unscheduledMakeupHours,
       upcomingDays: makeupDays.map(({ date, scheduledHours }) => ({ date, hours: scheduledHours })) },
     reassignments: policy.reassignments || [],
-    evaluation: { available: postUnlocked && Boolean(policy.evaluated), requiredBeforePost: Boolean(policy.evaluationBeforePost) },
-    certificate: { issued: postUnlocked && Boolean(policy.certificateIssued) },
+    evaluation: { available: postUnlocked && Boolean(policy.evaluated), requiredBeforePost: Boolean(policy.evaluationBeforePost),
+      id: postUnlocked ? policy.evaluationId ?? null : null },
+    certificate: { issued: false, id: null },
     awaitingEvaluation: immersionComplete && !postUnlocked,
   };
 }
 
+function selectJourneyWorkdays(schedules, attendance, today) {
+  const isActive = (schedule) =>
+    !schedule.historical || (schedule.transferred === true && schedule.deployment_ended_on > today);
+  const sortedSchedules = [...schedules].sort((a, b) =>
+    Number(isActive(b)) - Number(isActive(a)) ||
+    new Date(b.assigned_at ?? 0) - new Date(a.assigned_at ?? 0) ||
+    b.teacher_batch_id - a.teacher_batch_id);
+  const latest = sortedSchedules.find((schedule) =>
+    isActive(schedule) && (!schedule.deployment_started_on || schedule.deployment_started_on <= today)) || sortedSchedules[0];
+  const journeySchedules = latest?.immersion_period_id == null ? sortedSchedules :
+    sortedSchedules.filter((schedule) => schedule.immersion_period_id === latest.immersion_period_id);
+  const recordedBatchByDate = new Map(attendance.filter((row) => row.date <= today)
+    .map((row) => [row.date, row.teacher_batch_id]));
+  const scheduledByDate = new Map();
+
+  for (const schedule of journeySchedules) {
+    const dates = schedule.attendance_dates.split(',').filter(Boolean);
+    for (const [index, date] of dates.entries()) {
+      if (scheduledByDate.has(date) && recordedBatchByDate.get(date) !== schedule.teacher_batch_id) continue;
+      scheduledByDate.set(date, {
+        date,
+        number: schedule.day_numbers?.[date] ?? index + (schedule.first_day_number || 1),
+        teacher_batch_id: schedule.teacher_batch_id,
+        batchLabel: schedule.batch_label,
+        deployment_request_id: schedule.deployment_request_id,
+        partner_name: schedule.partner_name,
+        partner_institution_id: schedule.partner_institution_id,
+        acceptsDocumentation: !schedule.historical || schedule.transferred === true,
+        isMakeup: schedule.makeup_dates.includes(date),
+        scheduledHours: schedule.day_hours?.[date] ?? (schedule.daily_hours ? Number(schedule.daily_hours) : schedule.duration_type === 'hours'
+          ? Math.max(0, Math.min(HOURS_PER_IMMERSION_DAY, schedule.duration_value - index * HOURS_PER_IMMERSION_DAY))
+          : HOURS_PER_IMMERSION_DAY),
+      });
+    }
+  }
+
+  return { latest, journeySchedules, workdays: [...scheduledByDate.values()].sort((a, b) => a.date.localeCompare(b.date)) };
+}
+
 async function getStudentJourney(userId, preImmersion) {
   const { studentId, ...requirements } = preImmersion || await getPreImmersion(userId);
+  const today = nowInManilaDateOnly();
   const policy = {
+    today,
     recordedHoursOnly: process.env.STUDENT_JOURNEY_RECORDED_HOURS_ONLY === 'true',
     evaluationBeforePost: process.env.STUDENT_JOURNEY_EVALUATION_BEFORE_POST === 'true',
   };
   if (!requirements.complete || !studentId) return summarizeJourney(requirements, [], policy);
 
-  const [schedules, attendance, documentation, appeals, school, evaluation, certificate, reassignments] = await Promise.all([
-    getStudentSchedules(studentId, { includeHistoricalDays: true }),
+  const [schedules, attendance, documentation, appeals, school, evaluations, reassignments] = await Promise.all([
+    getStudentSchedules(studentId, { includeHistoricalDays: true, today }),
     pool.query('SELECT teacher_batch_id, date, status, check_in_time, check_out_time FROM student_attendance WHERE student_id = $1', [studentId]),
     pool.query('SELECT teacher_batch_id, date, status FROM student_daily_documentation WHERE student_id = $1', [studentId]),
     pool.query('SELECT teacher_batch_id, appeal_date AS date, status FROM attendance_appeals WHERE student_id = $1', [studentId]),
     pool.query('SELECT required_hours FROM system_settings WHERE id = 1'),
     pool.query(
-      `SELECT se.batch_id FROM student_evaluations se
+      `SELECT se.id, se.batch_id FROM student_evaluations se
        WHERE se.student_id = $1 AND (se.overall_score IS NOT NULL OR se.overall_percentage IS NOT NULL)
          AND (se.batch_id IS NULL OR EXISTS (
            SELECT 1 FROM teacher_batch_students tbs
            WHERE tbs.student_id = se.student_id AND tbs.teacher_batch_id = se.batch_id
          ))
-       `,
+       ORDER BY se.created_at DESC, se.id DESC`,
       [studentId]
     ),
-    pool.query('SELECT 1 FROM certificates WHERE student_id = $1 AND NULLIF(cloudinary_url, \'\') IS NOT NULL LIMIT 1', [studentId]),
     pool.query(`
       SELECT srr.*, dr_from.partner_institution_id AS from_partner_id, dr_to.partner_institution_id AS to_partner_id,
              pi_from.name AS from_partner_name, pi_to.name AS to_partner_name,
@@ -253,48 +315,14 @@ async function getStudentJourney(userId, preImmersion) {
       ORDER BY srr.reviewed_at`, [studentId]),
   ]);
 
-  const sortedSchedules = [...schedules].sort((a, b) =>
-    Number(b.assigned_at || 0) - Number(a.assigned_at || 0) || b.teacher_batch_id - a.teacher_batch_id);
-
-  const latest = sortedSchedules.find((schedule) => !schedule.deployment_ended_on) || sortedSchedules[0];
+  const { latest, journeySchedules, workdays } = selectJourneyWorkdays(schedules, attendance.rows, today);
   const individualized = latest?.required_target != null;
-  const journeySchedules = individualized
-    ? sortedSchedules.filter((schedule) => schedule.immersion_period_id === latest.immersion_period_id)
-    : sortedSchedules;
-
-  const scheduleDays = journeySchedules.flatMap((schedule) => {
-    return schedule.attendance_dates.split(',').filter(Boolean).map((date, index) => ({
-      date,
-      number: schedule.day_numbers?.[date] || index + (schedule.first_day_number || 1),
-      teacher_batch_id: schedule.teacher_batch_id,
-      batchLabel: schedule.batch_label,
-      deployment_request_id: schedule.deployment_request_id,
-      partner_name: schedule.partner_name,
-      partner_institution_id: schedule.partner_institution_id,
-      isMakeup: schedule.makeup_dates.includes(date),
-      scheduledHours: schedule.day_hours?.[date] ?? (schedule.daily_hours ? Number(schedule.daily_hours) : schedule.duration_type === 'hours'
-        ? Math.max(0, Math.min(HOURS_PER_IMMERSION_DAY, schedule.duration_value - index * HOURS_PER_IMMERSION_DAY))
-        : HOURS_PER_IMMERSION_DAY),
-    }));
-  });
-
-  const recordedBatchByDate = new Map(attendance.rows.map((row) => [row.date, row.teacher_batch_id]));
-  const scheduledByDate = new Map();
-  for (const day of scheduleDays) {
-    if (!scheduledByDate.has(day.date) || recordedBatchByDate.get(day.date) === day.teacher_batch_id) {
-      scheduledByDate.set(day.date, day);
-    }
-  }
-
-  const journeyDays = individualized ? scheduleDays : [...scheduledByDate.values()];
-  const today = nowInManilaDateOnly();
-  const days = progressForDays(
-    journeyDays.sort((a, b) => a.date.localeCompare(b.date)),
-    attendance.rows, documentation.rows, appeals.rows, today
-  );
-
-  // Calculate school hours from all schedules
-  const schoolHours = Math.max(0, ...schedules.map((schedule) =>
+  const batchIds = new Set(journeySchedules.map((schedule) => schedule.teacher_batch_id));
+  const currentEvaluation = evaluations.rows.find((row) => row.batch_id === latest?.teacher_batch_id)
+    ?? (!individualized && latest && evaluations.rows.find((row) => batchIds.has(row.batch_id)
+      || (latest.immersion_period_id == null && row.batch_id == null)));
+  const days = progressForDays(workdays, attendance.rows, documentation.rows, appeals.rows, today);
+  const schoolHours = Math.max(0, ...journeySchedules.map((schedule) =>
     Number(schedule.period_hours ?? school.rows[0]?.required_hours) || 0));
 
   // Add reassignment info to the journey
@@ -305,15 +333,31 @@ async function getStudentJourney(userId, preImmersion) {
     reassignment_date: r.effective_on || r.reviewed_at,
   }));
 
-  return summarizeJourney(requirements, days, {
+  const journey = summarizeJourney(requirements, days, {
     ...policy,
-    today,
     schoolHours,
     requiredTarget: individualized ? Number(latest.required_target) : null,
-    evaluated: evaluation.rows.some((row) => !individualized || row.batch_id === latest.teacher_batch_id),
-    certificateIssued: certificate.rows.length > 0,
+    evaluated: Boolean(currentEvaluation),
+    evaluationId: currentEvaluation?.id,
     reassignments: reassignmentSummary,
   });
+  if (!latest) return journey;
+  journey.currentDeploymentId = latest.deployment_request_id;
+
+  await ensureCertificateSchema();
+  const { rows: [certificate] } = await pool.query(`
+    SELECT c.id, c.certificate_number, c.completion_date,
+      c.certificate_number LIKE 'CERT-FORCE-%' AS forced,
+      COALESCE(c.template_snapshot->>'company_name', pi.name, $5) AS partner_institution_name
+    FROM certificates c
+    LEFT JOIN partner_institutions pi ON pi.id = c.partner_institution_id
+    WHERE c.student_id = $1 AND NULLIF(c.cloudinary_url, '') IS NOT NULL
+      AND (c.deployment_request_id = $2 OR (c.deployment_request_id IS NULL AND c.teacher_batch_id = $3))
+      AND ($4 OR c.certificate_number LIKE 'CERT-FORCE-%')
+    ORDER BY (c.deployment_request_id IS NOT NULL) DESC, c.created_at DESC, c.id DESC LIMIT 1`,
+  [studentId, latest.deployment_request_id, latest.teacher_batch_id, journey.stages.post !== 'locked', latest.partner_name]);
+  if (certificate) journey.certificate = { issued: true, ...certificate };
+  return journey;
 }
 
-module.exports = { getPreImmersion, getRequirementProgress, getStudentJourney, progressForDays, summarizeJourney };
+module.exports = { getPreImmersion, getRequirementProgress, getStudentJourney, progressForDays, summarizeJourney, selectJourneyWorkdays };

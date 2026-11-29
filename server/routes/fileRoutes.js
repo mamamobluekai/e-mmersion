@@ -10,6 +10,7 @@ const {
   getMyFiles,
   getAllFiles,
   getFileById,
+  downloadFile,
   deleteFile,
 } = require('../controllers/fileController');
 
@@ -31,7 +32,8 @@ router.post(
 );
 router.get('/my-files', authorize('student'), requireImmersion, getMyFiles);
 router.get('/all', authorize('teacher', 'coordinator', 'admin'), getAllFiles);
-router.get('/:id', authorize('student', 'teacher', 'coordinator', 'admin'), requireImmersion, getFileById);
+router.get('/:id', authorize('student', 'teacher', 'coordinator', 'supervisor', 'admin'), requireImmersion, getFileById);
+router.get('/:id/download', authorize('student', 'teacher', 'coordinator', 'supervisor', 'admin'), requireImmersion, downloadFile);
 router.delete('/:id', authorize('student'), requireImmersion, deleteFile);
 
 module.exports = router;

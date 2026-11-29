@@ -728,7 +728,7 @@ function SupervisorCertifications() {
                           <td>{student.email}</td>
                           <td>
                             <span className={`${styles.badge} ${student.completed ? styles.badgeApproved : styles.badgePending}`}>
-                              {student.completed ? 'Completed' : 'Incomplete'}
+                              {student.current === false ? 'Previous placement' : student.completed ? 'Completed' : 'Incomplete'}
                             </span>
                           </td>
                           <td>
@@ -741,7 +741,7 @@ function SupervisorCertifications() {
                                 {busy ? 'Removing…' : 'Undo Force Issue'}
                               </button>
                             )}
-                            {!student.certificate_number && (student.completed ? (
+                            {!student.certificate_number && student.current !== false && (student.completed ? (
                               <button className={styles.btn} type="button" disabled={Boolean(actionStudent)}
                                 onClick={() => handleCertificate(student, supervisorGenerateCertificate)}>
                                 {busy ? 'Generating…' : 'Generate Certificate'}

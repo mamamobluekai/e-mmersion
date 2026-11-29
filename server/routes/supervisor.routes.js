@@ -3,6 +3,7 @@ const router = express.Router();
 
 const supervisor = require('../controllers/supervisorControllers/supervisor.controller');
 const supervisorDashboard = require('../controllers/supervisorControllers/dashboard.controller');
+const workplaceProfile = require('../controllers/supervisorControllers/workplaceProfile.controller');
 const immersionExclusions = require('../controllers/supervisorControllers/immersionExclusions.controller');
 const {
   list, studentAssignments, reviewStudentAssignments, options, detail, review,
@@ -16,6 +17,9 @@ const { writeLimiter } = require('../middleware/rateLimiters');
 router.use(authenticate);
 
 router.get('/dashboard', authorize('supervisor'), supervisorDashboard.getSupervisorDashboard);
+router.get('/workplace-profile', authorize('supervisor'), workplaceProfile.getProfile);
+router.put('/workplace-profile', authorize('supervisor'), writeLimiter, workplaceProfile.updateSupervisor);
+router.put('/workplace-profile/institutions/:id', authorize('supervisor'), writeLimiter, workplaceProfile.updateInstitution);
 router.get('/partner-deployments', authorize('supervisor'), list);
 router.get('/partner-deployments/student-approvals', authorize('supervisor'), studentAssignments);
 router.get('/partner-deployments/reassignments', authorize('supervisor'), listReassignmentRequests);

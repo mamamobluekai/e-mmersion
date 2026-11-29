@@ -1,12 +1,23 @@
 import { useEffect, useState } from 'react';
 import { getAllFiles, getFileById } from '../../../api/teacherApi';
+import { downloadFile } from '../../../api/fileApi';
+import { useFilePreview } from '../../../hooks/useFilePreview';
 import styles from './TeacherDocuments.module.css';
+
+const isPreviewable = (mimeType) =>
+  ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'].includes(mimeType);
 
 function TeacherDocuments() {
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState(null);
+  const { url: previewUrl, error: previewError } = useFilePreview(isPreviewable(preview?.mime_type) ? preview.id : null);
+
+  const handleDownload = (file) => {
+    setError('');
+    void downloadFile(file.id, file.original_name).catch((failure) => setError(failure.message));
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -54,11 +65,6 @@ function TeacherDocuments() {
     return '📄';
   };
 
-  const isPreviewable = (mimeType) => {
-    if (!mimeType) return false;
-    return mimeType.startsWith('image/') || mimeType === 'application/pdf';
-  };
-
   return (
     <div>
       <div className={styles.pageHeader}>
@@ -103,22 +109,12 @@ function TeacherDocuments() {
                   <td>{new Date(file.created_at).toLocaleDateString()}</td>
                   <td>
                     <div className={styles.actions}>
-                      {isPreviewable(file.mime_type) && file.cloudinary_url && (
+                      {isPreviewable(file.mime_type) && (
                         <button className={styles.btnPreview} onClick={() => handlePreview(file.id)}>
                           Preview
                         </button>
                       )}
-                      {file.cloudinary_url && (
-                        <a
-                          href={file.cloudinary_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className={styles.btnDownload}
-                          title="Download file"
-                        >
-                          Download
-                        </a>
-                      )}
+                      <button type="button" className={styles.btnDownload} onClick={() => handleDownload(file)}>Download</button>
                     </div>
                   </td>
                 </tr>
@@ -142,20 +138,14 @@ function TeacherDocuments() {
               <p><strong>Size:</strong> {formatSize(preview.file_size)}</p>
               <p><strong>Uploaded:</strong> {new Date(preview.created_at).toLocaleString()}</p>
               <div className={styles.previewActions}>
-                {preview.cloudinary_url && isPreviewable(preview.mime_type) && preview.mime_type.startsWith('image/') && (
-                  <img src={preview.cloudinary_url} alt={preview.original_name} className={styles.previewImage} />
+                {previewError && <p role="alert">{previewError}</p>}
+                {previewUrl && preview.mime_type.startsWith('image/') && (
+                  <img src={previewUrl} alt={preview.original_name} className={styles.previewImage} />
                 )}
-                {preview.cloudinary_url && preview.mime_type === 'application/pdf' && (
-                  <iframe src={preview.cloudinary_url} className={styles.previewIframe} title="PDF preview" />
+                {previewUrl && preview.mime_type === 'application/pdf' && (
+                  <iframe src={previewUrl} className={styles.previewIframe} title="PDF preview" />
                 )}
-                <a
-                  href={preview.cloudinary_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={styles.btnDownload}
-                >
-                  {isPreviewable(preview.mime_type) ? 'Open / Download' : 'Download'}
-                </a>
+                <button type="button" className={styles.btnDownload} onClick={() => handleDownload(preview)}>Download</button>
               </div>
             </div>
           </div>

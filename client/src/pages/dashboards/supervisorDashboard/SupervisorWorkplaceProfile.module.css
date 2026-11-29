@@ -1,0 +1,337 @@
+.page {
+  composes: page from '../About.module.css';
+  color: var(--wim-text-strong);
+}
+
+.pageHeader {
+  margin-block-end: 22px;
+  padding: clamp(20px, 3vw, 30px);
+  border: 1px solid var(--wim-border-maroon);
+  border-radius: 18px;
+  background: linear-gradient(140deg, var(--wim-bg-surface) 25%, var(--wim-brand-tint));
+  text-align: center;
+}
+
+.pageHeader h1 {
+  margin: 0 0 6px;
+  font-size: clamp(1.7rem, 3.5vw, 2.3rem);
+  letter-spacing: -.035em;
+  line-height: 1.14;
+}
+
+.pageHeader p,
+.state p {
+  margin: 0;
+  color: var(--wim-text-secondary);
+  line-height: 1.55;
+  font-size: .9rem;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+}
+
+.card {
+  min-width: 0;
+  padding: clamp(16px, 3vw, 24px);
+  border: 1px solid var(--wim-border-maroon);
+  border-radius: 14px;
+  background: var(--wim-bg-surface);
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-block-end: 20px;
+}
+
+.cardHeader div {
+  min-width: 0;
+}
+
+.card h2 {
+  margin: 0;
+  font-size: 1.07rem;
+  line-height: 1.25;
+}
+
+.icon,
+.pageIcon {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border-radius: 11px;
+  color: var(--wim-brand);
+  background: var(--wim-brand-tint);
+}
+
+.pageIcon {
+  width: 49px;
+  height: 49px;
+  margin: 0 auto 12px;
+  border: 1px solid var(--wim-border-maroon);
+  border-radius: 13px;
+}
+
+.summary h3 {
+  margin: 0;
+  font-size: .94rem;
+  font-weight: 750;
+}
+
+.summary .details {
+  margin-block-start: 9px;
+}
+
+.summary:last-child .details {
+  margin-block-end: 0;
+}
+
+.summary .details [data-wide='true'] {
+  grid-column: 1 / -1;
+}
+
+.details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin: 16px 0 20px;
+  padding: 14px;
+  border: 1px solid var(--wim-border);
+  border-radius: 10px;
+  background: var(--wim-bg-sunken);
+}
+
+.details dt {
+  color: var(--wim-text-secondary);
+  font-size: .79rem;
+}
+
+.details dd {
+  margin: 4px 0 0;
+  font-size: .9rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.form fieldset + fieldset {
+  margin-block-start: 20px;
+}
+
+.fields {
+  display: grid;
+  gap: 13px;
+}
+
+.modal[data-institution='true'] .fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.fields label[data-wide='true'],
+.addressField {
+  grid-column: 1 / -1;
+}
+
+.addressField {
+  display: grid;
+  gap: 6px;
+}
+
+.form legend {
+  margin-block-end: 11px;
+  padding: 0;
+  font-size: .94rem;
+  font-weight: 750;
+}
+
+.form label {
+  display: grid;
+  gap: 6px;
+  font-size: .86rem;
+  font-weight: 600;
+}
+
+.form input,
+.form textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid var(--wim-border-strong);
+  border-radius: 8px;
+  background: var(--wim-bg-surface);
+  color: var(--wim-text-strong);
+  font: inherit;
+  font-weight: 400;
+}
+
+.form textarea {
+  resize: vertical;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  justify-content: flex-end;
+  padding: 12px clamp(16px, 4vw, 24px);
+  border-block-start: 1px solid var(--wim-border);
+}
+
+.actions button,
+.secondary,
+.edit {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--wim-brand);
+  border-radius: 8px;
+  background: var(--wim-brand);
+  color: #fff;
+  font: inherit;
+  font-size: .87rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-inline-start: auto;
+  padding-inline: 10px;
+}
+
+.actions .secondary,
+.secondary,
+.edit {
+  border-color: var(--wim-border-strong);
+  background: var(--wim-bg-surface);
+  color: var(--wim-text-strong);
+}
+
+.edit:hover,
+.secondary:hover {
+  background: var(--wim-brand-tint);
+}
+
+.actions button:disabled {
+  border-color: var(--wim-border);
+  background: var(--wim-bg-sunken);
+  color: var(--wim-text-secondary);
+  cursor: default;
+}
+
+.page :is(input, textarea, button):focus-visible {
+  outline: 2px solid var(--wim-brand);
+  outline-offset: 2px;
+}
+
+.modal {
+  box-sizing: border-box;
+  width: min(560px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--wim-border-maroon);
+  border-radius: 16px;
+  background: var(--wim-bg-surface);
+  color: var(--wim-text-strong);
+}
+
+.modal[open],
+.modal .form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.modal::backdrop {
+  background: rgb(15 23 42 / 48%);
+}
+
+.modalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px clamp(16px, 4vw, 24px);
+  border-block-end: 1px solid var(--wim-border);
+  background: var(--wim-brand-tint);
+}
+
+.modalBody {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px clamp(16px, 4vw, 24px);
+}
+
+.close {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--wim-border);
+  border-radius: 8px;
+  background: var(--wim-bg-surface);
+  color: var(--wim-text-strong);
+  cursor: pointer;
+}
+
+.state {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+
+.error,
+.success {
+  margin-block: 12px 0;
+  font-size: .87rem;
+}
+
+.error {
+  color: var(--wim-danger-text);
+}
+
+.success {
+  color: var(--wim-success-text);
+}
+
+@media (max-width: 1020px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 520px) {
+  .modal[data-institution='true'] .fields,
+  .details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cardHeader {
+    gap: 8px;
+  }
+
+  .cardHeader .icon {
+    width: 36px;
+    height: 36px;
+  }
+}

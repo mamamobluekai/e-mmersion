@@ -1,65 +1,63 @@
 import { Link } from 'react-router-dom';
-import { ArrowLeft, ArrowRight } from 'lucide-react';
+import { ArrowLeft, BookOpen, ChevronRight, FileText, History, Info, ShieldCheck, SlidersHorizontal, UserRound } from 'lucide-react';
 import styles from './StudentSettings.module.css';
 
-const settingsItems = [
+const base = '/dashboard/student';
+const groups = [
   {
-    to: '/dashboard/student/settings/history',
-    label: 'Activity History',
-    description: 'Review your page visits and account activity.',
+    id: 'account',
+    title: 'Account',
+    items: [
+      { path: 'settings/profile', label: 'Profile Information', description: 'View your account and student details.', Icon: UserRound },
+      { path: 'settings/security', label: 'Account Security', description: 'Change your password and protect your account.', Icon: ShieldCheck },
+      { path: 'settings/history', label: 'Activity History', description: 'Review your page visits and account activity.', Icon: History },
+    ],
   },
   {
-    to: '/dashboard/student/guide',
-    label: 'Guide',
-    description: 'Find help using the student portal.',
+    id: 'preferences',
+    title: 'Preferences',
+    items: [
+      { path: 'settings/additional', label: 'Additional Settings', description: 'Customize your theme and preferences.', Icon: SlidersHorizontal },
+    ],
   },
   {
-    to: '/dashboard/student/about',
-    label: 'About',
-    description: 'Learn about the e-MMERSION system.',
-  },
-  {
-    to: '/dashboard/student/settings/profile',
-    label: 'Profile Information',
-    description: 'View your account and student details.',
-  },
-  {
-    to: '/dashboard/student/settings/security',
-    label: 'Account Security',
-    description: 'Change your password and protect your account.',
-  },
-  {
-    to: '/dashboard/student/settings/additional',
-    label: 'Additional Settings',
-    description: 'Customize your theme and preferences.',
-  },
-  {
-    to: '/dashboard/student/settings/terms',
-    label: 'Terms and Agreement',
-    description: 'Read the terms for using the student portal.',
+    id: 'help',
+    title: 'Help and Information',
+    items: [
+      { path: 'guide', label: 'Guide', description: 'Find help using the student portal.', Icon: BookOpen },
+      { path: 'about', label: 'About', description: 'Learn about the e-MMERSION system.', Icon: Info },
+      { path: 'settings/terms', label: 'Terms and Agreement', description: 'Read the terms for using the student portal.', Icon: FileText },
+    ],
   },
 ];
 
 export default function StudentSettings() {
   return (
-    <main className={styles.page}>
-      <header className={styles.header}>
-        <h1>Settings</h1>
-        <p>Manage your account, preferences, and helpful student resources.</p>
-      </header>
+    <div className={styles.page}>
+      <h1 className={styles.heading}>Settings</h1>
 
-      <nav className={styles.grid} aria-label="Student settings">
-        {settingsItems.map((item) => (
-          <Link className={styles.card} to={item.to} key={item.to}>
-            <span className={styles.cardCopy}>
-              <span className={styles.cardTitle}>{item.label}</span>
-              <span className={styles.description}>{item.description}</span>
-            </span>
-            <ArrowRight className={styles.cardArrow} size={19} aria-hidden="true" />
-          </Link>
+      <nav className={styles.groups} aria-label="Student settings">
+        {groups.map(({ id, title, items }) => (
+          <section key={id} aria-labelledby={`student-settings-${id}`}>
+            <h2 className={styles.groupTitle} id={`student-settings-${id}`}>{title}</h2>
+            <ul className={styles.list}>
+              {items.map(({ path, label, description, Icon }) => (
+                <li key={path}>
+                  <Link className={styles.row} to={`${base}/${path}`}>
+                    <span className={styles.icon} aria-hidden="true"><Icon size={19} /></span>
+                    <span className={styles.copy}>
+                      <span className={styles.label}>{label}</span>
+                      <span className={styles.description}>{description}</span>
+                    </span>
+                    <ChevronRight className={styles.chevron} size={18} aria-hidden="true" />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
         ))}
       </nav>
-    </main>
+    </div>
   );
 }
 

@@ -25,7 +25,7 @@ import {
 } from '../../../api/coordinatorApi';
 import { getAdminSettings, updateAdminSettings } from '../../../api/adminApi';
 import { getInstitutionFeedbackRatings } from '../../../api/evaluationApi';
-import { matchMarinduqueAddress } from '../../../utils/marinduqueAddress';
+import CompanyAddressField from '../../../components/shared/CompanyAddressField';
 import styles from './Supervisors.module.css';
 
 const INDUSTRIES = [
@@ -109,53 +109,6 @@ function InstitutionDialog({ titleId, opener, onClose, children }) {
     >
       {children}
     </dialog>
-  );
-}
-
-function CompanyAddressField({ value, onChange, focusAddress }) {
-  const textareaRef = useRef(null);
-  const { hasProvince, suggestions } = matchMarinduqueAddress(value);
-  const matches = suggestions.filter(({ address }) => address.length <= 2000);
-  const complete = matches.some(({ address }) => address === value.trim());
-
-  return (
-    <div className={`${styles.field} ${styles.fieldWide}`}>
-      <label htmlFor="company-address">Company Address *</label>
-      <textarea
-        ref={textareaRef}
-        id="company-address"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        maxLength={2000}
-        rows={2}
-        required
-        aria-describedby="company-address-help"
-        data-initial-focus={focusAddress ? '' : undefined}
-      />
-      <small id="company-address-help" className={styles.addressHelp} aria-live="polite">
-        {complete ? 'Marinduque locality matched.' : matches.length
-          ? 'Use a suggested Marinduque locality to complete the address.'
-          : hasProvince ? 'Marinduque entered. Add the barangay and municipality for a more specific match.'
-          : 'Include the barangay and municipality, such as Tabi, Boac. Add any sitio, purok, or street before them.'}
-      </small>
-      {!complete && matches.length > 0 && (
-        <div className={styles.addressSuggestions} role="group" aria-label="Suggested Marinduque localities">
-          {matches.map(({ name, address }) => (
-            <button
-              key={name}
-              type="button"
-              className={styles.secondaryButton}
-              onClick={() => {
-                textareaRef.current.focus();
-                onChange(address);
-              }}
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -323,7 +276,7 @@ export default function Supervisors() {
     try {
       const settings = await getAdminSettings();
       setHoursForm({ required_hours: settings?.required_hours || 80 });
-    } catch (err) {
+    } catch {
       setHoursForm({ required_hours: 80 });
     }
     setHoursModal({ opener: hoursButtonRef.current });
@@ -783,6 +736,8 @@ export default function Supervisors() {
                     value={institutionForm.address}
                     onChange={(address) => setInstitutionForm((form) => ({ ...form, address }))}
                     focusAddress={institutionModal.focusAddress}
+                    className={styles.field + ' ' + styles.fieldWide}
+                    suggestionClassName={styles.secondaryButton}
                   />
                   <label className={`${styles.field} ${styles.fieldWide}`}>
                     <span>Short Description</span>

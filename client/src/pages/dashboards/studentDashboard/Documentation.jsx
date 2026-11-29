@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { uploadMyFile, getMyFiles, deleteMyFile } from '../../../api/fileApi';
+import { uploadMyFile, getMyFiles, deleteMyFile, downloadFile } from '../../../api/fileApi';
 import styles from './Documentation.module.css';
 
 function Documentation() {
@@ -131,26 +131,10 @@ function Documentation() {
                   </div>
                 </div>
                 <div className={styles.docActions}>
-                  {file.cloudinary_url && (
-                    <a
-                      href={file.cloudinary_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className={styles.btnGhost}
-                    >
-                      View
-                    </a>
-                  )}
-                  {file.cloudinary_url && (
-                    <a
-                      href={file.cloudinary_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className={styles.btnDownload}
-                    >
-                      Download
-                    </a>
-                  )}
+                  <button type="button" className={styles.btnDownload}
+                    onClick={() => void downloadFile(file.id, file.original_name).catch((failure) => setError(failure.message))}>
+                    Download
+                  </button>
                   <button
                     className={styles.btnDanger}
                     disabled={deleting === file.id}

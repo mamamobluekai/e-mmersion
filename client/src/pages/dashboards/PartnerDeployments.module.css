@@ -697,6 +697,61 @@
   padding: clamp(14px, 2.5vw, 22px);
 }
 
+.panel.studentTransfers {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  padding: clamp(16px, 3vw, 24px);
+  border-color: var(--placement-border);
+  border-radius: 16px;
+  background: var(--placement-surface);
+}
+
+.studentTransfers h2 {
+  margin: 0;
+  font-size: 1.08rem;
+  line-height: 1.3;
+}
+
+.studentTransfers > p, .studentTransfers form :is(p, small), .studentTransfers article p {
+  margin: 0;
+  color: var(--placement-muted);
+  font-size: .86rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.studentTransfers > button { justify-self: start; }
+.studentTransfers form { gap: 10px; }
+.studentTransfers label { display: grid; gap: 6px; font-size: .85rem; font-weight: 650; }
+
+.studentTransfers textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 92px;
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid var(--placement-border);
+  border-radius: 8px;
+  background: var(--placement-surface);
+  color: var(--placement-ink);
+  font: inherit;
+}
+
+.studentTransfers textarea:focus-visible {
+  outline: 2px solid var(--placement-accent);
+  outline-offset: 2px;
+}
+
+.studentTransfers article {
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--placement-border);
+  border-radius: 9px;
+}
+
+.studentTransfers article p:first-child { color: var(--placement-ink); font-weight: 650; }
+
 .transferQueue > :is(h3, p), .transferQueue > article > p {
   margin: 0;
 }

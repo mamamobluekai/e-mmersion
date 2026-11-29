@@ -197,11 +197,12 @@ function computeScores(criteria, categoryScores) {
 }
 
 async function submitEvaluation(req, res) {
+  res.set('Cache-Control', 'private, no-store');
   let client;
   let inTransaction = false;
   try {
-    const { studentId, batchId, partnerInstitutionId, categoryScores, comments } = req.body || {};
-    if (!validId(studentId) || (batchId != null && !validId(batchId)) ||
+    const { studentId, batchId, partnerInstitutionId, categoryScores, comments, evaluationVersion } = req.body || {};
+    if (!validId(studentId) || !validId(batchId) ||
         (partnerInstitutionId != null && !validId(partnerInstitutionId)) ||
         !categoryScores || typeof categoryScores !== 'object' || Array.isArray(categoryScores) ||
         (comments != null && typeof comments !== 'string')) {
@@ -214,16 +215,17 @@ async function submitEvaluation(req, res) {
     await client.query('SELECT id FROM students WHERE id = $1 FOR UPDATE', [studentId]);
     const placement = await getDeploymentAttendance(client, studentId, req.user.id, batchId ?? null, partnerInstitutionId ?? null);
     if (!placement) return res.status(403).json({ error: 'This student is not assigned to your deployment.' });
-    if (!Number.isFinite(placement.required_attendance_days)) {
+    if (!Number.isFinite(placement.required_attendance_days) || placement.required_attendance_days <= 0) {
       return res.status(409).json({ error: 'An agreed attendance schedule is required before evaluation.' });
     }
     if (placement.attendance_days < placement.required_attendance_days) {
       return res.status(400).json({ error: `Complete ${placement.required_attendance_days} agreed workdays before evaluation. Recorded days: ${placement.attendance_days}.` });
     }
 
+    await client.query('LOCK TABLE evaluation_criteria IN SHARE MODE');
     const criteria = await readCriteria(client);
-    if (req.body.criteriaVersion && req.body.criteriaVersion !== criteriaVersion(criteria)) {
-      return res.status(409).json({ error: 'The grading criteria changed. Reload them before submitting.' });
+    if (req.body.criteriaVersion !== criteriaVersion(criteria)) {
+      return res.status(409).json({ code: 'CRITERIA_CHANGED', error: 'The grading criteria changed. Reload before submitting.' });
     }
     const validRating = (rating) => rating === 'N/A' ||
       (['number', 'string'].includes(typeof rating) && /^[1-5]$/.test(String(rating)));
@@ -235,27 +237,34 @@ async function submitEvaluation(req, res) {
     }
 
     const { category_scores, overall_score, overall_percentage } = computeScores(criteria, categoryScores);
+    if (!category_scores.some((category) => category.counted > 0)) {
+      return res.status(400).json({ error: 'Give at least one indicator a star rating.' });
+    }
 
-    const existing = await client.query(
-      'SELECT id FROM student_evaluations WHERE student_id = $1 AND evaluator_id = $2 AND batch_id = $3 ORDER BY id DESC LIMIT 1',
+    const { rows: [existing] } = await client.query(
+      `SELECT id, COALESCE(updated_at::text, created_at::text, id::text) AS evaluation_version
+       FROM student_evaluations WHERE student_id = $1 AND evaluator_id = $2 AND batch_id = $3 ORDER BY id DESC LIMIT 1`,
       [studentId, req.user.id, placement.batch_id]
     );
+    if ((existing?.evaluation_version ?? null) !== (evaluationVersion ?? null)) {
+      return res.status(409).json({ code: 'EVALUATION_CHANGED', error: 'This evaluation was updated elsewhere. Reload it before saving.' });
+    }
 
     let result;
-    if (existing.rows.length) {
+    if (existing) {
       result = await client.query(
         `UPDATE student_evaluations
-         SET batch_id = $1, category_scores = $2::jsonb, overall_score = $3, overall_percentage = $4, comments = $5, updated_at = CURRENT_TIMESTAMP
+         SET batch_id = $1, category_scores = $2::jsonb, overall_score = $3, overall_percentage = $4, comments = $5, updated_at = clock_timestamp()
          WHERE id = $6
-         RETURNING *`,
-        [placement.batch_id, JSON.stringify(category_scores), overall_score, overall_percentage, comments || null, existing.rows[0].id]
+         RETURNING *, updated_at::text AS evaluation_version`,
+        [placement.batch_id, JSON.stringify(category_scores), overall_score, overall_percentage, comments?.trim() || null, existing.id]
       );
     } else {
       result = await client.query(
         `INSERT INTO student_evaluations (student_id, evaluator_id, batch_id, category_scores, overall_score, overall_percentage, comments)
          VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
-         RETURNING *`,
-        [studentId, req.user.id, placement.batch_id, JSON.stringify(category_scores), overall_score, overall_percentage, comments || null]
+         RETURNING *, updated_at::text AS evaluation_version`,
+        [studentId, req.user.id, placement.batch_id, JSON.stringify(category_scores), overall_score, overall_percentage, comments?.trim() || null]
       );
     }
 
@@ -263,19 +272,19 @@ async function submitEvaluation(req, res) {
     inTransaction = false;
     void createNotification({
       userId: placement.user_id,
-      title: 'Evaluation updated',
+      title: existing ? 'Evaluation updated' : 'Evaluation submitted',
       message: 'Your work immersion evaluation is now available to review.',
       type: 'evaluation',
       category: 'evaluation',
       priority: 'high',
-      actionUrl: '/dashboard/student/evaluation',
+      actionUrl: '/dashboard/student/post-immersion/evaluation',
       relatedUserId: req.user.id,
       entityType: 'student_evaluation',
       entityId: result.rows[0].id,
       eventKey: `evaluation:${result.rows[0].id}:${result.rows[0].updated_at}`,
     }).catch((err) => console.error('Evaluation notification failed:', err.message));
 
-    res.status(existing.rows.length ? 200 : 201).json({ evaluation: result.rows[0] });
+    res.status(existing ? 200 : 201).json({ evaluation: result.rows[0] });
   } catch (err) {
     console.error('submitEvaluation error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -286,19 +295,25 @@ async function submitEvaluation(req, res) {
 }
 
 async function getStudentEvaluation(req, res) {
+  res.set('Cache-Control', 'private, no-store');
   try {
     await ensureEvaluationTables();
     const { studentId } = req.params;
     const { batchId } = req.query;
-    if (!validId(studentId) || (batchId != null && !validId(batchId))) {
+    if (!validId(studentId) || ((batchId != null || req.user.role !== 'admin') && !validId(batchId))) {
       return res.status(400).json({ error: 'Invalid deployment or student.' });
     }
     if (batchId && req.user.role !== 'admin') {
       const gate = await assertBatchAccess(req.user, batchId);
       if (!gate.ok) return res.status(gate.denied.status).json({ error: gate.denied.error });
+      const { rowCount } = await pool.query(
+        'SELECT 1 FROM teacher_batch_students WHERE teacher_batch_id = $1 AND student_id = $2', [batchId, studentId]
+      );
+      if (!rowCount) return res.status(404).json({ error: 'Student not found in this deployment.' });
     }
     const result = await pool.query(
-      `SELECT se.*, u.email AS evaluator_email,
+      `SELECT se.*, COALESCE(se.updated_at::text, se.created_at::text, se.id::text) AS evaluation_version,
+              u.email AS evaluator_email,
               s.first_name, s.last_name, s.student_number, s.grade_level, s.track_strand
        FROM student_evaluations se
        JOIN users u ON u.id = se.evaluator_id
@@ -321,9 +336,11 @@ async function getStudentEvaluation(req, res) {
 }
 
 async function listBatchEvaluations(req, res) {
+  res.set('Cache-Control', 'private, no-store');
   try {
     await ensureEvaluationTables();
     const { batchId } = req.params;
+    if (!validId(batchId)) return res.status(400).json({ error: 'Invalid deployment.' });
     if (req.user.role !== 'admin') {
       const gate = await assertBatchAccess(req.user, batchId);
       if (!gate.ok) return res.status(gate.denied.status).json({ error: gate.denied.error });
@@ -345,6 +362,7 @@ async function listBatchEvaluations(req, res) {
 }
 
 async function listMyStudents(req, res) {
+  res.set('Cache-Control', 'private, no-store');
   try {
     await ensureEvaluationTables();
     const supervisorUserId = req.user.id;
@@ -367,6 +385,7 @@ async function listMyStudents(req, res) {
 }
 
 async function getMyEvaluation(req, res) {
+  res.set('Cache-Control', 'private, no-store');
   try {
     await ensureEvaluationTables();
     const studentUserId = req.user.id;
@@ -402,7 +421,8 @@ async function getMyEvaluation(req, res) {
        ORDER BY se.created_at DESC, se.id DESC`,
       [studentId]
     );
-    res.json({ evaluation: result.rows[0] || null, evaluations: result.rows });
+    const currentId = res.locals.studentJourney.evaluation.id;
+    res.json({ evaluation: result.rows.find((row) => row.id === currentId) || null, evaluations: result.rows });
   } catch (err) {
     console.error('getMyEvaluation error:', err);
     res.status(500).json({ error: 'Server error.' });

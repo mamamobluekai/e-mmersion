@@ -235,6 +235,33 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
         (institution_id, supervisor_user_id, supervisor_first_name, supervisor_last_name, supervisor_email)
       VALUES ($1,$2,'Supervisor','Test',$3)`, [institution.id, account.id, account.email]);
     await registerSupervisor(partner, host);
+    await pool.query(readFileSync(join(__dirname, '../db/migrations/065_supervisor_workplace_profiles.sql'), 'utf8'));
+    const profiles = '/workplace-profile';
+    const initialProfiles = await call(host, profiles, 'GET', undefined, 200, 'supervisor');
+    assert.equal(initialProfiles.institution.id, partner.id);
+    assert.equal(initialProfiles.supervisor.email, host.email);
+    await call(pendingStudent, profiles, 'GET', undefined, 403, 'supervisor');
+    assert.equal((await call(outsider, profiles, 'GET', undefined, 200, 'supervisor')).institution, null);
+    const workplaceDetails = { workplace_website: 'https://example.test', immersion_notes: 'Bring your work log.' };
+    const workplacePath = `${profiles}/institutions/${partner.id}`;
+    await call(outsider, workplacePath, 'PUT', workplaceDetails, 404, 'supervisor');
+    await call(host, workplacePath, 'PUT', { ...workplaceDetails, workplace_website: 'ftp://example.test' }, 400, 'supervisor');
+    await call(host, workplacePath, 'PUT', { name: empty.name.toUpperCase() }, 409, 'supervisor');
+    await call(host, workplacePath, 'PUT', { address: ' ' }, 400, 'supervisor');
+    const editedInstitution = { name: `${tag} Profile`, industry: 'Education', address: 'Training office', description: 'Workplace training.' };
+    await call(host, workplacePath, 'PUT', { ...workplaceDetails, ...editedInstitution }, 200, 'supervisor');
+    const supervisorDetails = { office_hours: 'Weekdays, 9 AM to 4 PM', professional_bio: 'Workplace training supervisor.' };
+    await call(host, profiles, 'PUT', supervisorDetails, 200, 'supervisor');
+    const persistedProfiles = await call(host, profiles, 'GET', undefined, 200, 'supervisor');
+    for (const [field, value] of Object.entries(editedInstitution)) assert.equal(persistedProfiles.institution[field], value);
+    const company = await query('SELECT company_name, company_address FROM supervisors WHERE user_id = $1', [host.id]);
+    assert.deepEqual(company, { company_name: editedInstitution.name, company_address: editedInstitution.address });
+    assert.equal(persistedProfiles.institution.workplace_website, workplaceDetails.workplace_website);
+    assert.equal(persistedProfiles.institution.immersion_notes, workplaceDetails.immersion_notes);
+    assert.equal(persistedProfiles.supervisor.office_hours, supervisorDetails.office_hours);
+    assert.equal(persistedProfiles.supervisor.professional_bio, supervisorDetails.professional_bio);
+    const { name: originalName, industry: originalIndustry, address: originalAddress } = initialProfiles.institution;
+    await call(host, workplacePath, 'PUT', { name: originalName, industry: originalIndustry, address: originalAddress, description: '' }, 200, 'supervisor');
     const legacyBatch = await query(`INSERT INTO teacher_batches (coordinator_id, teacher_id, supervisor_id, batch_label, immersion_period_id)
       SELECT id, $2, $3, 'Legacy batch', $4 FROM coordinators WHERE user_id = $1 RETURNING id`, [school.id, teacher.id, host.id, period.id]);
     const legacy = await query(`INSERT INTO deployment_requests (coordinator_id, supervisor_id, batch_label, num_students, direction, teacher_batch_id)
@@ -510,10 +537,18 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       await query('UPDATE teacher_batch_students SET deployment_started_on = $2 WHERE teacher_batch_id = $1', [batch, today]);
       await query('UPDATE attendance_config SET manual_open = true WHERE teacher_batch_id = $1', [batch]);
       const waitForMapChange = () => once(mapViewer, 'tracking:changed', { signal: AbortSignal.timeout(5000) });
-      await Promise.all([
+      await query(`INSERT INTO student_attendance (student_id, teacher_batch_id, date, status)
+        VALUES ($1, $2, $3, 'absent')`, [eligible[0], batch, today]);
+      await tracking(student, '/attendance/check-out', 'POST', {}, 400);
+      const checkInBody = { latitude: 13.36, longitude: 121.95, accuracy: 4.2 };
+      const [, checkInStatuses] = await Promise.all([
         waitForMapChange(),
-        tracking(student, '/attendance/check-in', 'POST', { latitude: 13.36, longitude: 121.95, accuracy: 4.2 }),
+        Promise.all([
+          tracking(student, '/attendance/check-in', 'POST', checkInBody, null),
+          tracking(student, '/attendance/check-in', 'POST', checkInBody, null),
+        ]),
       ]);
+      assert.deepEqual(checkInStatuses.sort(), [200, 409]);
       const [[gpsEvent]] = await Promise.all([
         waitForMapChange(),
         tracking(student, '/location/update', 'POST', { latitude: 13.37, longitude: 121.96, accuracy: 3.8 }),
@@ -533,12 +568,20 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       assert.match(liveResponse.headers.get('cache-control'), /private, no-store/);
       await liveResponse.json();
       await tracking(outsideTeacherAccount, history, 'GET', undefined, 403);
-      await Promise.all([waitForMapChange(), tracking(student, '/attendance/check-out', 'POST', {})]);
+      const [, checkOutStatuses] = await Promise.all([
+        waitForMapChange(),
+        Promise.all([
+          tracking(student, '/attendance/check-out', 'POST', {}, null),
+          tracking(student, '/attendance/check-out', 'POST', {}, null),
+        ]),
+      ]);
+      assert.deepEqual(checkOutStatuses.sort(), [200, 409]);
       assert.deepEqual((await tracking(secondTeacherAccount, livePath)).students, []);
       await tracking(student, '/location/update', 'POST', { latitude: 13.36, longitude: 121.95 }, 403);
 
-      const { id: fileId } = await query(`INSERT INTO files (student_id, original_name, cloudinary_public_id, cloudinary_url)
-        VALUES ($1, 'reflection.pdf', $2, 'https://example.test/reflection.pdf') RETURNING id`, [eligible[0], tag]);
+      const { id: fileId } = await query(`INSERT INTO files (student_id, original_name, cloudinary_public_id, cloudinary_url, mime_type, resource_type)
+        VALUES ($1, 'reflection.pdf', $2, 'https://example.test/raw/authenticated/reflection.pdf', 'application/pdf', 'raw') RETURNING id`,
+      [eligible[0], `${tag}.pdf`]);
       const submission = { batchId: batch, date: today, fileId, reasoning: 'Practiced the assigned task.' };
       const { doc } = await documentation(student, '/daily/submit', 'POST', submission, 201);
       const { students: [reviewRoster] } = await documentation(host, documentationSummary);
@@ -552,7 +595,8 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       assert.equal(criteria.length, 8);
       const criteriaRatings = criteria.map(({ id }) => ({ id, stars: 4 }));
       const gradePath = `/daily/${doc.id}/grade`;
-      const gradePayload = { teacherFeedback: 'Keep documenting your progress.', criteriaRatings, rubricVersion };
+      const gradePayload = { teacherFeedback: 'Keep documenting your progress.', criteriaRatings, rubricVersion,
+        submissionVersion: submittedDoc.submission_version };
       await documentation(host, gradePath, 'POST', gradePayload, 403);
       await documentation(outsider, gradePath, 'POST', gradePayload, 403);
       await documentation(outsideTeacherAccount, gradePath, 'POST', gradePayload, 404);
@@ -560,6 +604,45 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
         rubricVersion,
         criteriaRatings: [...criteriaRatings.slice(1), criteriaRatings[1]],
       }, 400);
+      const files = (actor, endpoint, method = 'GET', expected = 200) => call(actor, endpoint, method, undefined, expected, 'files');
+      assert.ok((await files(teacherAccount, '/all')).some((file) => file.id === fileId && !file.cloudinary_url));
+      assert.ok(!(await files(outsideTeacherAccount, '/all')).some((file) => file.id === fileId));
+      await files(outsideTeacherAccount, `/${fileId}/download`, 'GET', 404);
+      await files(student, `/${fileId}`, 'DELETE', 409);
+      const storage = require('../db/cloudinary');
+      const signedDownload = storage.private_download_url;
+      const networkFetch = global.fetch;
+      const storageUrl = 'https://example.test/evidence';
+      try {
+        storage.private_download_url = (publicId, format, options) => {
+          assert.equal(publicId, `${tag}.pdf`);
+          assert.equal(format, '');
+          assert.equal(options.type, 'authenticated');
+          assert.equal(options.resource_type, 'raw');
+          const lifetime = options.expires_at - Math.floor(Date.now() / 1000);
+          assert.ok(lifetime > 0 && lifetime <= 60);
+          return storageUrl;
+        };
+        global.fetch = (url, options) => url === storageUrl
+          ? Promise.resolve(new Response('test evidence'))
+          : networkFetch(url, options);
+        const download = await fetch(`${base}/files/${fileId}/download`, {
+          headers: { Authorization: `Bearer ${generateAccessToken(teacherAccount)}` },
+        });
+        assert.equal(download.status, 200);
+        assert.match(download.headers.get('cache-control'), /private, no-store/);
+        assert.match(download.headers.get('content-type'), /application\/pdf/);
+        assert.equal(await download.text(), 'test evidence');
+      } finally {
+        storage.private_download_url = signedDownload;
+        global.fetch = networkFetch;
+      }
+      assert.equal(submittedDoc.cloudinary_url, undefined);
+      await documentation(student, '/daily/submit', 'POST', { ...submission, reasoning: 'Updated reflection.' }, 201);
+      const changed = await documentation(teacherAccount, gradePath, 'POST', gradePayload, 409);
+      assert.equal(changed.code, 'DOCUMENTATION_CHANGED');
+      const { docs: [resubmitted] } = await documentation(teacherAccount, dailyDocsPath);
+      gradePayload.submissionVersion = resubmitted.submission_version;
       const { grade, doc: gradedDoc } = await documentation(teacherAccount, gradePath, 'POST', gradePayload);
       assert.equal(grade.total, 80);
       assert.equal(grade.stars, 3);
@@ -579,15 +662,21 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       assert.notEqual(revisedVersion, rubricVersion);
       await documentation(teacherAccount, gradePath, 'POST', gradePayload, 409);
       assert.equal((await documentation(student, '/daily')).docs[0].teacher_score, 80);
+      await documentation(teacherAccount, gradePath, 'POST', { ...gradePayload, rubricVersion: revisedVersion }, 409);
+      // Reset the fixture to an ungraded submission to exercise the revised weights.
+      await query("UPDATE student_daily_documentation SET status = 'submitted' WHERE id = $1", [doc.id]);
+      const { docs: [ungraded] } = await documentation(teacherAccount, dailyDocsPath);
       const changedRatings = criteriaRatings.map((rating, index) => ({ ...rating, stars: index ? 5 : 1 }));
       const { grade: weightedGrade } = await documentation(teacherAccount, gradePath, 'POST', {
-        ...gradePayload, rubricVersion: revisedVersion, criteriaRatings: changedRatings,
+        ...gradePayload, rubricVersion: revisedVersion, criteriaRatings: changedRatings, submissionVersion: ungraded.submission_version,
       });
       const points = revisedCriteria.reduce((sum, criterion) => sum + Number(criterion.points), 0);
       assert.equal(weightedGrade.total, Math.round(100 - 80 * revisedCriteria[0].points / points));
       const replacementCriteria = [...criteria.slice(0, 7), { criterion_name: 'Updated evidence', points: 5 }];
       await documentation(host, '/criteria', 'PUT', { criteria: replacementCriteria }, 403);
-      const { criteria: savedCriteria } = await documentation(teacherAccount, '/criteria', 'PUT', { criteria: replacementCriteria });
+      const { criteria: savedCriteria } = await documentation(teacherAccount, '/criteria', 'PUT', {
+        criteria: replacementCriteria, replace_all: true,
+      });
       assert.deepEqual((await documentation(host, '/criteria')).criteria, savedCriteria);
       assert.ok(savedCriteria.at(-1).id > criteria.at(-1).id);
       assert.equal(savedCriteria.at(-1).criterion_name, 'Updated evidence');
@@ -956,22 +1045,48 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       ON CONFLICT (student_id, date) DO UPDATE SET status = EXCLUDED.status,
         check_in_time = EXCLUDED.check_in_time, check_out_time = EXCLUDED.check_out_time`,
     [eligible[0], batch, weekdays.slice(1, 11)]);
+    assert.equal((await evaluationApi(host, '/my-students')).students.find(({ student_id }) => student_id === eligible[0]).attendance_days, 0);
+    await evaluationApi(host, '/submit', 'POST', evaluationPayload, 400);
+    const historicalDays = Array.from({ length: 10 }, (_, index) => dateAfter(today, index - 9));
+    const previousStart = await query('SELECT deployment_started_on FROM teacher_batch_students WHERE teacher_batch_id = $1 AND student_id = $2',
+      [batch, eligible[0]]);
+    const setEvaluationSchedule = async (dates, startsOn) => {
+      await query("UPDATE deployment_requests SET confirmed_schedule = jsonb_set(confirmed_schedule, '{dates}', $2::jsonb) WHERE id = $1",
+        [regrouped.id, JSON.stringify(dates)]);
+      await query('UPDATE teacher_batch_students SET deployment_started_on = $3 WHERE teacher_batch_id = $1 AND student_id = $2',
+        [batch, eligible[0], startsOn]);
+    };
+    await setEvaluationSchedule(historicalDays, historicalDays[0]);
+    await query(`INSERT INTO student_attendance (student_id, teacher_batch_id, date, status, check_in_time, check_out_time)
+      SELECT $1, $2, day, 'checked_out', day + time '08:00', day + time '17:00' FROM unnest($3::date[]) day`,
+    [eligible[0], batch, historicalDays]);
     assert.equal((await evaluationApi(host, '/my-students')).students.find(({ student_id }) => student_id === eligible[0]).attendance_days, 10);
+    await evaluationApi(host, '/submit', 'POST', { ...evaluationPayload, criteriaVersion: undefined }, 409);
     await evaluationApi(host, '/submit', 'POST', { ...evaluationPayload, categoryScores: {} }, 400);
     await evaluationApi(host, '/submit', 'POST', {
       ...evaluationPayload, categoryScores: { ...scores, [workQuality.id]: { indicators: [6] } },
+    }, 400);
+    await evaluationApi(host, '/submit', 'POST', {
+      ...evaluationPayload, categoryScores: { [cooperation.id]: { indicators: ['N/A', 'N/A'] }, [workQuality.id]: { indicators: ['N/A'] } },
     }, 400);
     const { evaluation: createdEvaluation } = await evaluationApi(host, '/submit', 'POST', evaluationPayload, 201);
     assert.equal(Number(createdEvaluation.overall_percentage), 80);
     assert.deepEqual(createdEvaluation.category_scores[0].ratings, [5, 'N/A']);
     assert.deepEqual(createdEvaluation.category_scores[0].indicator_labels, cooperation.indicators);
     const evaluationUrl = `/student/${eligible[0]}?batchId=${batch}`;
-    assert.equal((await evaluationApi(host, evaluationUrl)).evaluation.comments, 'Shows steady progress.');
+    const openedEvaluation = (await evaluationApi(host, evaluationUrl)).evaluation;
+    assert.equal(openedEvaluation.comments, 'Shows steady progress.');
+    assert.equal(openedEvaluation.evaluation_version, createdEvaluation.evaluation_version);
+    await evaluationApi(secondTeacherAccount, `/student/${eligible[0]}`, 'GET', undefined, 400);
     await evaluationApi(outsider, evaluationUrl, 'GET', undefined, 403);
     const { evaluation: updatedEvaluation } = await evaluationApi(host, '/submit', 'POST', {
-      ...evaluationPayload, comments: 'Updated comments.',
+      ...evaluationPayload, evaluationVersion: openedEvaluation.evaluation_version, comments: 'Updated comments.',
     });
     assert.equal(updatedEvaluation.id, createdEvaluation.id);
+    const staleEvaluation = await evaluationApi(host, '/submit', 'POST', {
+      ...evaluationPayload, evaluationVersion: openedEvaluation.evaluation_version,
+    }, 409);
+    assert.equal(staleEvaluation.code, 'EVALUATION_CHANGED');
     const teacherGrades = (await evaluationApi(secondTeacherAccount, '/teacher/my-batch')).groups;
     const teacherPlacement = teacherGrades.find(({ batch_id }) => batch_id === batch);
     assert.equal(teacherPlacement.partner_institution_id, partner.id);
@@ -981,6 +1096,9 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     assert.ok(teacherPlacement.students[0].evaluation.updated_at);
     const outsideGrades = (await evaluationApi(outsideTeacherAccount, '/teacher/my-batch')).groups;
     assert.equal(outsideGrades.some(({ batch_id }) => batch_id === batch), false);
+    await query('DELETE FROM student_attendance WHERE student_id = $1 AND teacher_batch_id = $2 AND date = ANY($3::date[])',
+      [eligible[0], batch, historicalDays]);
+    await setEvaluationSchedule(weekdays.slice(1, 11), previousStart.deployment_started_on);
 
     const certificateApi = (actor, path, method = 'GET', body, expected = 200) =>
       call(actor, '/certificate' + path, method, body, expected, 'supervisor');
@@ -990,6 +1108,7 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     const certificateAction = (action) => `/${action}/${student.id}${deploymentQuery}`;
     await query(`INSERT INTO certificate_templates (supervisor_id, teacher_batch_id, school_name)
       VALUES ($1,$2,'Previous partner design')`, [host.id, batch]);
+    await pool.query(readFileSync(join(__dirname, '../db/migrations/048_partner_institution_certificates.sql'), 'utf8'));
     const assignedCertificates = await certificateApi(host, '/eligible?all=true');
     const certificateStudent = assignedCertificates.eligible.find(({ student_id }) => student_id === eligible[0]);
     assert.equal(certificateStudent.partner_institution_id, partner.id);
@@ -1016,29 +1135,59 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     const uploads = new Map();
     const previousUpload = cloudinary.uploader.upload_stream;
     const previousDestroy = cloudinary.uploader.destroy;
-    cloudinary.uploader.upload_stream = ({ public_id }, callback) => {
+    const previousCertificateUrl = cloudinary.private_download_url;
+    const previousCertificateFetch = global.fetch;
+    cloudinary.uploader.upload_stream = ({ public_id, type, resource_type }, callback) => {
+      assert.equal(type, 'authenticated');
+      assert.equal(resource_type, 'raw');
+      assert.match(public_id, /\.pdf$/);
       const chunks = [];
       return new Writable({
         write(chunk, encoding, done) { chunks.push(chunk); done(); },
         final(done) {
           uploads.set(public_id, Buffer.concat(chunks));
-          callback(null, { public_id, secure_url: `https://example.test/raw/upload/${public_id}.pdf` });
+          callback(null, { public_id, secure_url: `https://example.test/raw/authenticated/${public_id}` });
           done();
         },
       });
     };
-    cloudinary.uploader.destroy = async (id) => { uploads.delete(id); };
-    const historicalDays = Array.from({ length: 10 }, (_, index) => dateAfter(today, index - 9));
+    cloudinary.uploader.destroy = async (id, options) => {
+      assert.equal(options.type, 'authenticated');
+      uploads.delete(id);
+    };
+    const fakeStorage = 'https://example.test/certificates/';
+    cloudinary.private_download_url = (publicId, format, options) => {
+      assert.equal(format, '');
+      assert.equal(options.resource_type, 'raw');
+      assert.equal(options.type, 'authenticated');
+      return fakeStorage + publicId;
+    };
+    global.fetch = (url, options) => {
+      if (typeof url !== 'string' || !url.startsWith(fakeStorage)) return previousCertificateFetch(url, options);
+      const pdf = uploads.get(url.slice(fakeStorage.length));
+      return Promise.resolve(pdf ? new Response(pdf) : new Response(null, { status: 404 }));
+    };
     const appealDraft = { evaluationId: createdEvaluation.id, categoryId: cooperation.id, reason: 'Review the rating.' };
     try {
       const forced = await certificateApi(host, certificateAction('force'), 'POST', undefined, 201);
       assert.equal(forced.forced, true);
-      assert.ok(uploads.get(forced.certificate.certificate_number).subarray(0, 4).equals(Buffer.from('%PDF')));
+      assert.ok(uploads.get(forced.certificate.certificate_number + '.pdf').subarray(0, 4).equals(Buffer.from('%PDF')));
+      const forcedJourney = await call(student, '/journey');
+      assert.equal(forcedJourney.stages.post, 'locked');
+      assert.equal(forcedJourney.certificate.id, forced.certificate.id);
+      assert.equal(forcedJourney.certificate.forced, true);
+      const forcedDownload = await fetch(base + '/certificate/me/download?certificateId=' + forced.certificate.id, {
+        headers: { Authorization: 'Bearer ' + generateAccessToken(student) },
+      });
+      assert.equal(forcedDownload.status, 200);
+      assert.deepEqual(Buffer.from(await forcedDownload.arrayBuffer()), uploads.get(forced.certificate.certificate_number + '.pdf'));
+      await evaluationApi(student, '/me', 'GET', undefined, 403);
       const forcedRow = (await certificateApi(host, '/eligible?all=true')).eligible.find(({ student_id }) => student_id === eligible[0]);
       assert.equal(forcedRow.can_undo, true);
       await certificateApi(outsider, certificateAction('undo'), 'DELETE', undefined, 403);
       await certificateApi(host, certificateAction('undo'), 'DELETE');
       assert.equal(uploads.size, 0);
+      await call(student, '/me/download', 'GET', undefined, 403, 'certificate');
       await appealApi(student, '/', 'POST', appealDraft, 403);
 
       // Make the fixture's agreed workdays historical so the student can enter Post-Immersion.
@@ -1056,11 +1205,37 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
         FROM unnest($3::date[]) WITH ORDINALITY dates(day, ord)`, [eligible[0], batch, historicalDays]);
 
       assert.equal((await call(student, '/journey')).stages.post, 'completed');
+      const { id: pastCertificateId } = await query(`INSERT INTO certificates
+        (student_id, full_name, certificate_number, completion_date, requirements_status, documentation_status,
+         attendance_days, issued_by, cloudinary_public_id, cloudinary_url, teacher_batch_id)
+        VALUES ($1, 'Test Student', $2, $3, 'Approved', 'Verified', 10, $4, $2, 'https://example.test/old.pdf', $5)
+        RETURNING id`, [eligible[0], `past-${tag}`, historicalDays[0], host.id, legacyBatch.id]);
+      assert.equal((await call(student, '/journey')).certificate.issued, false);
+      await call(student, '/me', 'GET', undefined, 404, 'certificate');
+      await call(student, '/me/download', 'GET', undefined, 404, 'certificate');
+      await query('DELETE FROM certificates WHERE id = $1', [pastCertificateId]);
       const currentOverview = await teacherOverview(secondTeacherAccount);
       assert.equal(currentOverview.present_count, 1);
       assert.deepEqual(currentOverview.documentation.find(({ student_id }) => student_id === eligible[0]),
         { student_id: eligible[0], total_docs: 10, graded_count: 10, pending_count: 0 });
       assert.equal((await evaluationApi(student, '/me')).evaluation.partner_institution_id, partner.id);
+      const feedbackPath = '/immersion-feedback';
+      const { criteria: feedbackCriteria, placements: feedbackPlacements } = await evaluationApi(student, feedbackPath + '/form');
+      assert.deepEqual(feedbackPlacements.map(({ deployment_id }) => deployment_id), [regrouped.id]);
+      const feedback = {
+        deploymentId: regrouped.id,
+        version: feedbackCriteria.version,
+        ratings: {
+          institution: feedbackCriteria.institution.map(() => 5),
+          supervisor: feedbackCriteria.supervisor.map(() => 4),
+        },
+      };
+      await evaluationApi(student, feedbackPath + '/submit', 'POST', { ...feedback, version: feedback.version + 1 }, 409);
+      assert.deepEqual((await Promise.all([
+        evaluationApi(student, feedbackPath + '/submit', 'POST', feedback, null),
+        evaluationApi(student, feedbackPath + '/submit', 'POST', feedback, null),
+      ])).sort(), [200, 409]);
+      assert.ok((await evaluationApi(student, feedbackPath + '/form')).placements[0].submitted_at);
       await appealApi(student, '/supervisor', 'GET', undefined, 403);
       await appealApi(student, '/', 'POST', { ...appealDraft, categoryId: 2147483647 }, 400);
       assert.deepEqual((await Promise.all([
@@ -1090,8 +1265,13 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       const { id: legacyEvaluation } = await query(`INSERT INTO student_evaluations
         (student_id, evaluator_id, batch_id, overall_percentage) VALUES ($1,$2,$3,80) RETURNING id`,
       [eligible[0], host.id, legacyBatch.id]);
+      await query('INSERT INTO teacher_batch_students (teacher_batch_id, student_id) VALUES ($1, $2)', [legacyBatch.id, eligible[0]]);
+      const myEvaluations = await evaluationApi(student, '/me');
+      assert.ok(myEvaluations.evaluations.some(({ id }) => id === legacyEvaluation));
+      assert.equal(myEvaluations.evaluation.id, createdEvaluation.id);
       await appealApi(student, '/', 'POST', { ...appealDraft, evaluationId: legacyEvaluation, categoryId: null }, 404);
       await query('DELETE FROM student_evaluations WHERE id = $1', [legacyEvaluation]);
+      await query('DELETE FROM teacher_batch_students WHERE teacher_batch_id = $1 AND student_id = $2', [legacyBatch.id, eligible[0]]);
       const notifications = (await pool.query(`SELECT user_id, action_url FROM notifications
         WHERE entity_type = 'grade_appeal' AND entity_id = $1 ORDER BY id`, [appeal.id])).rows;
       assert.deepEqual(notifications, [
@@ -1115,12 +1295,19 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       await certificateApi(host, '/template/me', 'PUT', { partner_institution_id: partner.id, school_name: 'New design' });
       assert.equal((await query('SELECT template_snapshot FROM certificates WHERE id = $1', [issued.id])).template_snapshot.school_name, template.school_name);
       assert.equal((await call(student, '/me', 'GET', undefined, 200, 'certificate')).certificate.certificate_number, issued.certificate_number);
+      const studentCertificate = (await call(student, '/journey')).certificate;
+      assert.equal(studentCertificate.id, issued.id);
+      assert.equal(studentCertificate.certificate_number, issued.certificate_number);
+      assert.equal(studentCertificate.completion_date, issued.completion_date);
+      assert.equal(studentCertificate.partner_institution_name, tag);
+      await call(student, '/me/download?certificateId=' + pastCertificateId, 'GET', undefined, 409, 'certificate');
       const download = await fetch(base + '/certificate/me/download', {
         headers: { Authorization: 'Bearer ' + generateAccessToken(student) },
       });
       assert.equal(download.status, 200);
       assert.equal(download.headers.get('content-type'), 'application/pdf');
-      assert.ok(Buffer.from(await download.arrayBuffer()).subarray(0, 4).equals(Buffer.from('%PDF')));
+      assert.match(download.headers.get('cache-control'), /private, no-store/);
+      assert.deepEqual(Buffer.from(await download.arrayBuffer()), uploads.get(issued.cloudinary_public_id));
 
       await query("UPDATE deployment_requests SET confirmed_schedule = jsonb_set(confirmed_schedule, '{dates}', $2::jsonb) WHERE id = $1",
         [regrouped.id, JSON.stringify(weekdays.slice(1, 11))]);
@@ -1129,6 +1316,8 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     } finally {
       cloudinary.uploader.upload_stream = previousUpload;
       cloudinary.uploader.destroy = previousDestroy;
+      cloudinary.private_download_url = previousCertificateUrl;
+      global.fetch = previousCertificateFetch;
     }
     const trail = (await read(school, draft)).history;
     assert.ok(trail.some(({ action, after_state }) => action === 'counterproposal_accepted' && after_state.agreement.supervisor_id === host.id));

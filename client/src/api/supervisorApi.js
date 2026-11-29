@@ -29,6 +29,19 @@ export async function getSupervisorDashboard(signal) {
   return apiFetch('/dashboard', { signal });
 }
 
+export function getWorkplaceProfile(signal) {
+  return apiFetch('/workplace-profile', { signal });
+}
+
+export function saveWorkplaceProfile(details, institutionId) {
+  const path = institutionId == null ? '/workplace-profile' : `/workplace-profile/institutions/${encodeURIComponent(institutionId)}`;
+  return apiFetch(path, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(details),
+  });
+}
+
 // Partner Institutions
 export async function getSupervisorPartnerInstitutions(signal) {
   return apiFetch('/partner-institutions', { signal });

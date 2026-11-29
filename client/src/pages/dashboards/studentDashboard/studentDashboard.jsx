@@ -26,10 +26,6 @@ import StudentSidebar from './StudentSidebar';
 import StudentTermsAndAgreement from './StudentTermsAndAgreement';
 
 const BASE = '/dashboard/student';
-const LOCKED_STAGE_MESSAGES = {
-  immersion: 'Immersion Proper is locked. Complete Pre-Immersion to unlock this section.',
-  post: 'Post-Immersion is locked. Complete Immersion Proper to unlock this section.',
-};
 const LEGACY_ROUTES = {
   overview: 'roadmap',
   requirements: 'pre-immersion/requirements',
@@ -56,9 +52,17 @@ function StudentDashboard({ user, onLogout }) {
   const { pathname, state } = useLocation();
   const { showToast } = useToast();
   const lockedStage = state?.lockedStage;
-  const lockedStageMessage = journey?.stages[lockedStage] === 'locked' ? LOCKED_STAGE_MESSAGES[lockedStage] : '';
+  const lockedStageMessages = {
+    immersion: journey?.requirements.complete
+      ? 'Waiting for your coordinator to deploy your batch and publish your workdays.'
+      : 'Complete your requirements and wait for coordinator approval.',
+    post: journey?.awaitingEvaluation
+      ? 'Waiting for your supervisor to submit your final evaluation.'
+      : 'Complete your required attendance, documentation reviews, and immersion hours.',
+  };
+  const lockedStageMessage = journey?.stages[lockedStage] === 'locked' ? lockedStageMessages[lockedStage] : '';
 
-  const handleLockedStageClick = (stage) => showToast(LOCKED_STAGE_MESSAGES[stage], 'info');
+  const handleLockedStageClick = (stage) => showToast(lockedStageMessages[stage], 'info');
 
   const refreshJourney = useCallback(async () => {
     request.current?.abort();
@@ -69,9 +73,12 @@ function StudentDashboard({ user, onLogout }) {
       if (!controller.signal.aborted) {
         setJourney(nextJourney);
         setError('');
+        return nextJourney;
       }
     } catch (err) {
-      if (!controller.signal.aborted) setError(err.message);
+      if (!controller.signal.aborted) setError(err.message || 'Could not load your immersion journey.');
+    } finally {
+      if (request.current === controller) request.current = null;
     }
   }, []);
 
@@ -82,7 +89,7 @@ function StudentDashboard({ user, onLogout }) {
 
   useEffect(() => {
     const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') refreshJourney();
+      if (document.visibilityState === 'visible' && !request.current) refreshJourney();
     };
     const interval = window.setInterval(refreshWhenVisible, 30000);
     document.addEventListener('visibilitychange', refreshWhenVisible);
@@ -98,7 +105,10 @@ function StudentDashboard({ user, onLogout }) {
     </StageAccess>
   );
   const immersionUnlocked = Boolean(journey && journey.stages.immersion !== 'locked');
-  const activityReady = pathname.startsWith(`${BASE}/post-immersion`)
+  const canOpenCertificate = Boolean(journey?.certificate.forced || (journey && journey.stages.post !== 'locked'));
+  const activityReady = pathname === `${BASE}/post-immersion/certifications`
+    ? canOpenCertificate
+    : pathname.startsWith(`${BASE}/post-immersion`)
     ? Boolean(journey && journey.stages.post !== 'locked')
     : pathname.startsWith(`${BASE}/immersion-proper`) || pathname === `${BASE}/group-chat`
       ? immersionUnlocked
@@ -122,18 +132,26 @@ function StudentDashboard({ user, onLogout }) {
       {lockedStageMessage && <p role="status">{lockedStageMessage}</p>}
       <Routes>
         <Route index element={<Navigate to="roadmap" replace />} />
-        <Route path="roadmap" element={<Roadmap journey={journey} onLockedStageClick={handleLockedStageClick} />} />
+        <Route path="roadmap" element={<Roadmap
+          journey={journey}
+          lockedStageMessages={lockedStageMessages}
+          onLockedStageClick={handleLockedStageClick}
+        />} />
         <Route path="pre-immersion" element={<JourneyStage><Requirements key="missions" checklistOnly /></JourneyStage>} />
         <Route path="pre-immersion/requirements" element={<JourneyStage><Requirements key="forms" /></JourneyStage>} />
         <Route path="immersion-proper" element={stagePage('immersion', journey && <DailyMissionRoadmap journey={journey} />)} />
         <Route path="immersion-proper/placement-status" element={stagePage('immersion', <PlacementStatus />)} />
         <Route path="immersion-proper/attendance" element={stagePage('immersion',
           <Attendance makeup={journey?.makeup} onAttendanceChanged={refreshJourney} />)} />
-        <Route path="immersion-proper/daily-documentation" element={stagePage('immersion', <DailyDocumentation />)} />
+        <Route path="immersion-proper/daily-documentation" element={stagePage('immersion',
+          <DailyDocumentation asOfDate={journey?.asOfDate} journeyDays={journey?.days} onDocumentationChanged={refreshJourney} />)} />
         <Route path="post-immersion" element={stagePage('post', journey && <Progress journey={journey} />)} />
         <Route path="post-immersion/evaluation" element={stagePage('post', <StudentEvaluation />)} />
         <Route path="post-immersion/evaluate-partner" element={stagePage('post', <EvaluatePartnerInstitution />)} />
-        <Route path="post-immersion/certifications" element={stagePage('post', journey && <Certifications issued={journey.certificate.issued} />)} />
+        <Route path="post-immersion/certifications" element={canOpenCertificate
+          ? <JourneyStage><Certifications key={journey.certificate.id ?? 'pending'} certificate={journey.certificate}
+              onRefresh={refreshJourney} /></JourneyStage>
+          : stagePage('post', null)} />
         <Route path="post-immersion/documents" element={<Navigate to={`${BASE}/post-immersion/certifications`} replace />} />
 
         <Route path="group-chat" element={<StageAccess stage="immersion" journey={journey}><PartnerChat user={user} /></StageAccess>} />

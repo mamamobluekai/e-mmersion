@@ -62,8 +62,8 @@ export async function getMyJourney(signal) {
   return apiFetch('/journey', { signal });
 }
 
-export async function getMyPlacementInfo() {
-  return apiFetch('/placement/me');
+export async function getMyPlacementInfo(signal) {
+  return apiFetch('/placement/me', { signal });
 }
 
 export async function getMyCertificate() {
@@ -79,15 +79,19 @@ export async function getMyCertificate() {
   return data;
 }
 
-export async function downloadMyCertificate() {
+export async function downloadMyCertificate(certificateId) {
   const token = getToken();
-  const res = await fetch(`${API_BASE}/certificate/me/download`, {
+  const query = certificateId == null ? '' : `?certificateId=${encodeURIComponent(certificateId)}`;
+  const res = await fetch(`${API_BASE}/certificate/me/download${query}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     credentials: 'include',
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || data.message || 'Certificate download failed.');
+    throw Object.assign(new Error(data.error || data.message || 'Certificate download failed.'), { status: res.status });
+  }
+  if (!res.headers.get('content-type')?.startsWith('application/pdf')) {
+    throw new Error('The download did not return a PDF. Please try again.');
   }
   const blob = await res.blob();
   const disposition = res.headers.get('content-disposition') || '';
@@ -123,15 +127,4 @@ export async function deleteMyDocument(docId) {
 export function documentFileUrl(filePath) {
   if (!filePath) return '';
   return `${FORM_BASE}/${filePath}`;
-}
-
-export async function getActiveRequirements() {
-  const token = getToken();
-  const res = await fetch(`${API_BASE}/coordinator/document-types?all=false`, {
-    credentials: 'include',
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || data.message || 'Failed to load requirements.');
-  return data;
 }

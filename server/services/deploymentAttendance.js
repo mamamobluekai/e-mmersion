@@ -8,6 +8,7 @@ function requiredAttendanceDays(schedule) {
 }
 
 async function listDeploymentAttendance(db, { studentId = null, supervisorId, batchId = null, institutionId = null, deploymentRequestId = null }) {
+  const today = nowInManilaDateOnly();
   const { rows } = await db.query(`
     SELECT tb.id AS batch_id, tb.batch_label, dr.id AS deployment_request_id, dr.confirmed_schedule,
       pi.id AS partner_institution_id, pi.name AS partner_institution_name,
@@ -28,6 +29,8 @@ async function listDeploymentAttendance(db, { studentId = null, supervisorId, ba
       AND r.from_deployment_request_id = dr.id AND r.status = 'approved' ORDER BY r.id DESC LIMIT 1) transfer ON true
     LEFT JOIN student_attendance sa ON sa.student_id = tbs.student_id AND sa.teacher_batch_id = tb.id
       AND sa.check_in_time IS NOT NULL AND sa.check_out_time IS NOT NULL
+      AND sa.check_out_time > sa.check_in_time AND sa.date <= $6::date
+      AND sa.status NOT IN ('absent', 'excused')
       AND ((dr.confirmed_schedule->'dates') ? sa.date::text OR sa.date = ANY(scheduled_makeup_dates(tb.id, s.id)))
       AND (tbs.deployment_started_on IS NULL OR sa.date >= tbs.deployment_started_on)
       AND (tbs.deployment_ended_on IS NULL OR sa.date < tbs.deployment_ended_on)
@@ -37,15 +40,14 @@ async function listDeploymentAttendance(db, { studentId = null, supervisorId, ba
       AND ($5::int IS NULL OR dr.id = $5)
       AND (tbs.deployment_ended_on IS NULL OR transfer.id IS NOT NULL)
     GROUP BY tb.id, dr.id, pi.id, s.id, u.id, tbs.assigned_at, transfer.id
-    ORDER BY tbs.assigned_at DESC, tb.id DESC`, [studentId, supervisorId, batchId, institutionId, deploymentRequestId]);
+    ORDER BY tbs.assigned_at DESC, tb.id DESC`, [studentId, supervisorId, batchId, institutionId, deploymentRequestId, today]);
   const schedules = new Map();
   return Promise.all(rows.map(async (row) => {
     let required = requiredAttendanceDays(row.confirmed_schedule);
     let completed = row.attendance_days;
     if (row.personalized) {
-      if (!schedules.has(row.student_id)) schedules.set(row.student_id, getStudentSchedules(row.student_id, { db, includeHistoricalDays: true }));
+      if (!schedules.has(row.student_id)) schedules.set(row.student_id, getStudentSchedules(row.student_id, { db, includeHistoricalDays: true, today }));
       const schedule = (await schedules.get(row.student_id)).find((item) => item.teacher_batch_id === row.batch_id);
-      const today = nowInManilaDateOnly();
       const dates = schedule?.attendance_dates.split(',').filter(Boolean) || [];
       const credited = new Set(schedule?.credited_dates);
       completed = credited.size;

@@ -1,8 +1,9 @@
 const { getPreImmersion, getStudentJourney } = require('../services/studentJourney.service');
 
-function requireStudentStage(stage) {
+function requireStudentStage(stage, allowIssuedCertificate = false) {
   return async (req, res, next) => {
     if (req.user.role !== 'student') return next();
+    if (stage === 'post') res.set('Cache-Control', 'private, no-store');
 
     try {
       const pre = await getPreImmersion(req.user.id);
@@ -14,10 +15,12 @@ function requireStudentStage(stage) {
       }
       if (stage === 'post') {
         const journey = await getStudentJourney(req.user.id, pre);
-        if (journey.stages.post === 'locked') {
+        if (journey.stages.post === 'locked' && !(allowIssuedCertificate && journey.certificate.forced)) {
           return res.status(403).json({
             code: 'STUDENT_STAGE_LOCKED',
-            error: 'Complete the Immersion Proper missions and required hours first.',
+            error: journey.awaitingEvaluation
+              ? 'Waiting for your supervisor to submit your final evaluation.'
+              : 'Complete the Immersion Proper missions and required hours first.',
           });
         }
         res.locals.studentJourney = journey;
@@ -33,4 +36,5 @@ function requireStudentStage(stage) {
 module.exports = {
   requireImmersion: requireStudentStage('immersion'),
   requirePostImmersion: requireStudentStage('post'),
+  requireCertificateAccess: requireStudentStage('post', true),
 };

@@ -16,7 +16,7 @@ async function apiFetch(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw Object.assign(new Error(data.error || data.message || 'Request failed.'), { status: res.status });
+    throw Object.assign(new Error(data.error || data.message || 'Request failed.'), { status: res.status, code: data.code });
   }
   return data;
 }

@@ -12,10 +12,13 @@ const studentSubmissionBlockMessage = (status) => {
 const isMissingRequirementFile = (status, hasDocument) =>
   !hasDocument && (!status || status === 'PENDING');
 
-const canStudentUploadRequirementFile = (submissionStatus, requirementStatus, hasDocument) => {
+const canStudentUploadRequirementFile = (submissionStatus, requirementStatus, hasDocument, { submittedAt } = {}) => {
   const normalizedStatus = String(submissionStatus || '').trim().toLowerCase();
   if (normalizedStatus === 'hold') return false;
   if (isMissingRequirementFile(requirementStatus, hasDocument)) return true;
+  if (submittedAt === null && normalizedStatus === 'pending' && (!requirementStatus || requirementStatus === 'PENDING')) {
+    return true;
+  }
   return normalizedStatus !== 'approved' && requirementStatus === 'NEEDS REVISION';
 };
 

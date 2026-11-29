@@ -130,7 +130,7 @@
 
 .table {
   width: 100%;
-  min-width: 850px;
+  min-width: 740px;
   border-collapse: collapse;
 }
 
@@ -157,7 +157,6 @@
 
 .table tbody tr {
   transition: background 0.15s ease;
-  cursor: pointer;
 }
 
 .table tbody tr:hover {
@@ -256,50 +255,6 @@
   color: var(--about-maroon);
   background: var(--about-blush);
   border: 1px solid var(--about-border);
-}
-
-/* ---------- Student picker grid ---------- */
-.studentGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 13px;
-}
-
-.studentCard {
-  display: flex;
-  flex-direction: column;
-  padding: 16px;
-  background: #fffdfd;
-  border: 1px solid var(--about-border);
-  border-radius: 14px;
-  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
-}
-
-.studentCard:hover {
-  border-color: #d7b8be;
-  box-shadow: 0 12px 26px -20px rgba(80, 20, 32, 0.45);
-  transform: translateY(-1px);
-}
-
-.studentCardHeader {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.studentCardName {
-  color: var(--about-ink);
-  font-size: 0.95rem;
-  font-weight: 750;
-  letter-spacing: -0.01em;
-}
-
-.studentCardMeta {
-  margin-top: 2px;
-  color: var(--about-muted);
-  font-size: 0.74rem;
 }
 
 /* ---------- Evaluation form ---------- */
@@ -785,6 +740,43 @@
   font-weight: 700;
 }
 
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.filters input,
+.filters select {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 11px;
+  border: 1px solid var(--about-border);
+  border-radius: 9px;
+  background: #fff;
+  color: var(--about-ink);
+  font: inherit;
+  font-size: 0.84rem;
+}
+
+.savedRatings {
+  margin: 0;
+  padding: 0 16px 12px;
+  list-style: none;
+}
+
+.savedRatings li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.savedRatings strong {
+  flex: none;
+}
+
 .summaryCard {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -901,9 +893,82 @@
   .cardBody {
     padding: 18px 16px 20px;
   }
+
+  .table {
+    display: block;
+    min-width: 0;
+  }
+
+  .table thead,
+  .ratingTable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .table tbody,
+  .table tr {
+    display: grid;
+    gap: 8px;
+  }
+
+  .table tbody tr {
+    padding: 12px;
+    border: 1px solid var(--about-border);
+    border-radius: 10px;
+  }
+
+  .table td {
+    display: block;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .table td[data-label] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 5px;
+  }
+
+  .table td[data-label]::before {
+    content: attr(data-label);
+    color: var(--about-muted);
+  }
+
+  .table td:empty,
+  .table .scoreBarTrack {
+    display: none;
+  }
+
+  .ratingTable,
+  .ratingTable tbody,
+  .ratingTable tr,
+  .ratingTable td {
+    display: block;
+  }
+
+  .ratingTable td:first-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
 }
 
 @media (max-width: 480px) {
+  .filters {
+    grid-template-columns: 1fr;
+  }
+
+  .modalOverlay {
+    padding: 8px;
+  }
+
+  .modalBody {
+    padding: 12px;
+  }
+
   .actions {
     flex-direction: column;
   }
