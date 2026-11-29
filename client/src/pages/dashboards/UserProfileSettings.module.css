@@ -1388,3 +1388,8 @@ padding: 20px;
   transform: translateY(-1px);
   box-shadow: 0 6px 16px -4px rgba(139, 30, 45, 0.5);
 }
+.profileRequestActions {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}

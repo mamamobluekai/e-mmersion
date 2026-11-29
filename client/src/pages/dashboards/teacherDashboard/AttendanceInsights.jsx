@@ -16,9 +16,9 @@ import styles from './AttendanceInsights.module.css';
 // Daily attendance trend for the partner institution selected in the sidebar. All figures come
 // from the already-loaded attendance report, so nothing extra is fetched.
 function AttendanceInsights({ report }) {
-  const { dates = [], records = [], rows = [], loading } = report || {};
+  const { dates = [], records = [], rows = [], loading, today } = report || {};
 
-  const daily = useMemo(() => byDate(records, dates), [records, dates]);
+  const daily = useMemo(() => byDate(records, dates, today), [records, dates, today]);
 
   if (loading) {
     return (

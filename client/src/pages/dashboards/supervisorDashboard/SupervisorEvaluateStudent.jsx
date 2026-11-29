@@ -43,8 +43,12 @@ function formatEvaluatedDate(value) {
 const canEvaluate = (student) => Number(student.required_attendance_days) > 0 &&
   Number(student.attendance_days) >= Number(student.required_attendance_days);
 const institutionName = (student) => student.partner_institution_name || student.batch_label || 'Partner institution';
-const attendanceLabel = (student) => student.required_attendance_days ?
-  `${student.attendance_days ?? 0} / ${student.required_attendance_days}` : 'Schedule unavailable';
+const attendanceLabel = (student) => {
+  const required = Number(student.required_attendance_days);
+  return Number.isFinite(required) && required > 0
+    ? `${student.attendance_days ?? 0} / ${required}`
+    : 'Schedule unavailable';
+};
 const isRated = (rating) => rating === 'N/A' || (['number', 'string'].includes(typeof rating) && /^[1-5]$/.test(String(rating)));
 
 function SupervisorEvaluateStudent() {
@@ -161,8 +165,9 @@ function SupervisorEvaluateStudent() {
       });
     }
 
-    const overallScore = totalCounted > 0 ? Math.round((totalWeighted / totalCounted) * 100) / 100 : 0;
-    const overallPercentage = totalCounted > 0 ? Math.round((overallScore / 5) * 10000) / 100 : 0;
+    const rawOverall = totalCounted > 0 ? totalWeighted / totalCounted : 0;
+    const overallScore = Math.round(rawOverall * 100) / 100;
+    const overallPercentage = totalCounted > 0 ? Math.round((rawOverall / 5) * 10000) / 100 : 0;
 
     return { category_scores: categoryScores, overall_score: overallScore, overall_percentage: overallPercentage };
   }, [criteria, ratings]);
@@ -422,7 +427,6 @@ function SupervisorEvaluateStudent() {
                   <tr>
                     <th>Student ID</th>
                     <th>Name</th>
-                    <th>Partner institution</th>
                     <th>Attendance Days</th>
                     <th>Overall Rating</th>
                     <th>Date Evaluated</th>
@@ -459,7 +463,6 @@ function SupervisorEvaluateStudent() {
                             </span>
                           </span>
                         </td>
-                        <td>{institutionName(s)}</td>
                         <td>{attendanceLabel(s)}</td>
                         <td>
                           {percentage != null ? (
@@ -622,12 +625,6 @@ function SupervisorEvaluateStudent() {
                       {opt.value} — {opt.label}
                     </span>
                   ))}
-                  <span className={styles.scaleLegendItem}>
-                    <span className={styles.scaleStars} aria-hidden="true">
-                      N/A
-                    </span>
-                    Not applicable to this indicator
-                  </span>
                 </div>
               </div>
 
@@ -652,6 +649,7 @@ function SupervisorEvaluateStudent() {
                               <StarRating
                                 name={ind}
                                 value={catRatings[indIndex] || ''}
+                                allowNA={false}
                                 onChange={(v) =>
                                   handleRatingChange(String(cat.id), indIndex, v)
                                 }

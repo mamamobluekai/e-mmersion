@@ -5,8 +5,10 @@ import UserProfileSettings from '../UserProfileSettings';
 import {
   ChartNoAxesColumn,
   Users,
+  Building2,
   ClipboardPenLine,
   CalendarDays,
+  CalendarPlus,
   Map,
   FileText,
   Megaphone,
@@ -38,15 +40,26 @@ const links = [
   },
 
   {
+    to: '/dashboard/teacher/partner-institutions',
+    label: 'Partner Institutions',
+    icon: Building2,
+    group: 'Work Immersion Proper',
+    groupContent: <TeacherPartnerSwitcher />,
+  },
+  {
     to: '/dashboard/teacher/students',
     label: 'Students',
     icon: Users,
-    group: 'Work Immersion Proper',
   },
   {
     to: '/dashboard/teacher/attendance',
     label: 'Attendance Monitor',
     icon: CalendarDays,
+  },
+  {
+    to: '/dashboard/teacher/makeup-workdays',
+    label: 'Make-up Workdays',
+    icon: CalendarPlus,
   },
 
   {
@@ -108,7 +121,6 @@ function TeacherSidebar({ isOpen, onClose }) {
       links={links}
       isOpen={isOpen}
       onClose={onClose}
-      aboveNav={<TeacherPartnerSwitcher />}
     />
   );
 }

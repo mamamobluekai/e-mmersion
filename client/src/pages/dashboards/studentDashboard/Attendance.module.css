@@ -127,6 +127,41 @@
   padding: 0;
 }
 
+.makeupHours {
+  margin-bottom: 18px;
+  padding: clamp(14px, 3vw, 22px);
+  border: 1px solid var(--about-border);
+  border-radius: 14px;
+  background: var(--about-blush);
+}
+
+.makeupHours h3 {
+  margin: 0 0 9px;
+  font-size: 1rem;
+}
+
+.makeupHours dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 0;
+}
+
+.makeupHours dt,
+.makeupHours :is(p, ul) {
+  color: var(--about-muted);
+  font-size: 0.82rem;
+}
+
+.makeupHours dd {
+  margin: 0;
+  font-weight: 750;
+}
+
+.makeupHours :is(p, ul) {
+  margin: 9px 0 0;
+}
+
 .card:hover {
   transform: none;
   box-shadow: none;

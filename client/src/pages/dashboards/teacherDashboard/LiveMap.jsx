@@ -25,6 +25,20 @@ const MAP_CONFIG = {
 };
 
 const MARINDUQUE_BOUNDS = L.latLngBounds(MAP_CONFIG.bounds);
+const manilaTime = new Intl.DateTimeFormat('en-PH', {
+  timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit', hour12: true,
+});
+
+function formatTime(value) {
+  const time = value ? Date.parse(value) : NaN;
+  return Number.isFinite(time) ? manilaTime.format(time) : '—';
+}
+
+function markerPosition({ latitude, longitude }) {
+  if (latitude == null || longitude == null) return null;
+  const position = [Number(latitude), Number(longitude)];
+  return position.every(Number.isFinite) && MARINDUQUE_BOUNDS.contains(position) ? position : null;
+}
 
 const TILE_LAYERS = {
   standard: {
@@ -117,12 +131,12 @@ function readStoredView() {
     if (!Array.isArray(center) || center.length !== 2) return null;
     const lat = Number(center[0]);
     const lng = Number(center[1]);
-    if (isNaN(lat) || isNaN(lng)) return null;
+    if (![lat, lng].every(Number.isFinite) || !L.latLngBounds(MAP_CONFIG.mapBounds).contains([lat, lng])) return null;
     const z = Number(zoom);
     return {
       center: [lat, lng],
       zoom: isNaN(z) ? MAP_CONFIG.initialZoom : Math.min(MAP_CONFIG.maxZoom, Math.max(MAP_CONFIG.minZoom, z)),
-      layer: TILE_LAYERS[layer] ? layer : 'standard',
+      layer: Object.hasOwn(TILE_LAYERS, layer) ? layer : 'standard',
     };
   } catch {
     return null;
@@ -265,28 +279,31 @@ function makeAvatarIcon(student, color) {
   const sid = student.student_number || student.student_id || '';
   const ring = isCheckedIn ? '3px solid #ffffff' : '3px dashed rgba(255,255,255,0.85)';
   const opacity = isCheckedIn ? '1' : '0.75';
-  const batchTag = '';
 
   const html = `
     <div style="display:flex;flex-direction:column;align-items:center;transform:translateY(-6px);">
       <div style="position:relative;width:40px;height:40px;">
         <div style="width:40px;height:40px;border-radius:50%;background:${fill};border:${ring};box-shadow:0 2px 6px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:14px;font-family:inherit;opacity:${opacity};">
-          ${initials}
+          <span data-initials></span>
         </div>
         <div style="position:absolute;right:-2px;bottom:-2px;width:14px;height:14px;border-radius:50%;background:${isCheckedIn ? '#16a34a' : '#9ca3af'};border:2px solid #fff;"></div>
       </div>
       <div style="margin-top:3px;background:#0f172a;color:#fff;font-size:10px;font-weight:600;padding:1px 6px;border-radius:6px;white-space:nowrap;font-family:inherit;max-width:120px;overflow:hidden;text-overflow:ellipsis;">
-        ${name}
+        <span data-name></span>
       </div>
       <div style="font-size:9px;color:#334155;background:#fff;border:1px solid #e2e8f0;padding:0 5px;border-radius:5px;white-space:nowrap;font-family:inherit;">
-        #${sid}
+        <span data-student-number></span>
       </div>
-      ${batchTag}
     </div>
   `;
 
+  const marker = document.createElement('div');
+  marker.innerHTML = html;
+  marker.querySelector('[data-initials]').textContent = initials;
+  marker.querySelector('[data-name]').textContent = name;
+  marker.querySelector('[data-student-number]').textContent = `#${sid}`;
   return L.divIcon({
-    html,
+    html: marker,
     className: 'student-avatar-marker',
     iconSize: [40, 72],
     iconAnchor: [20, 20],
@@ -296,12 +313,8 @@ function makeAvatarIcon(student, color) {
 
 function StudentMarker({ student, color }) {
   const isCheckedIn = student.status === 'checked_in';
-  const icon = makeAvatarIcon(student, color);
-  const lat = Number(student.latitude);
-  const lng = Number(student.longitude);
-
-  if (!lat || !lng || isNaN(lat) || isNaN(lng)) return null;
-  if (!MARINDUQUE_BOUNDS.contains([lat, lng])) return null;
+  const icon = useMemo(() => makeAvatarIcon(student, color), [student, color]);
+  const [lat, lng] = markerPosition(student);
 
   const name = `${student.first_name || ''} ${student.last_name || ''}`.trim();
   const photo = student.photo_url;
@@ -312,9 +325,7 @@ function StudentMarker({ student, color }) {
     .join(' · ');
   const phone = student.contact_number;
   const email = student.email;
-  const lastSeen = student.recorded_at
-    ? new Date(student.recorded_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : '—';
+  const lastSeen = formatTime(student.recorded_at);
 
   return (
     <Marker key={student.student_id} position={[lat, lng]} icon={icon}>
@@ -361,16 +372,13 @@ function StudentMarker({ student, color }) {
               <span
                 className={`${styles.studentCardStatus} ${isCheckedIn ? styles.statusActive : styles.statusInactive}`}
               >
-                {isCheckedIn ? '● Present' : '○ Not checked in'}
+                {isCheckedIn ? '● Checked in' : '○ Not checked in'}
               </span>
               <div className={styles.studentCardMeta}>
                 {isCheckedIn && student.check_in_time && (
                   <div>
                     <span className={styles.studentCardLabel}>Time In:</span>{' '}
-                    {new Date(student.check_in_time).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
+                    {formatTime(student.check_in_time)}
                   </div>
                 )}
                 <div>
@@ -742,6 +750,7 @@ function TeacherLiveMap({ token }) {
   const [locations, setLocations] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [retry, setRetry] = useState(0);
   const [socketStatus, setSocketStatus] = useState('disconnected');
   const [lastUpdate, setLastUpdate] = useState(null);
   const [mapLayer, setMapLayer] = useState(() => readStoredView()?.layer || 'standard');
@@ -768,13 +777,15 @@ function TeacherLiveMap({ token }) {
   const hasInstitutions = institutions.length > 0;
 
   const students = useMemo(() => batches.flatMap((batch) =>
-    (locations[batch.id]?.students || []).map((student) => ({
+    (locations[batch.id]?.students || []).filter(markerPosition).map((student) => ({
       ...student,
       batch_id: batch.id,
       batch_label: batch.batch_label,
       institution_id: batch.partner_institution_id,
     }))
   ), [batches, locations]);
+  const outsideMapCount = batches.reduce((count, batch) => count +
+    (locations[batch.id]?.students || []).filter((student) => !markerPosition(student)).length, 0);
   const failedBatches = batches.filter((batch) => locations[batch.id]?.failed).length;
   const outsideSchedule = batches.length > 0 && batches.every((batch) => locations[batch.id]?.in_schedule === false);
 
@@ -792,7 +803,7 @@ function TeacherLiveMap({ token }) {
       setWeatherList([]);
       return undefined;
     }
-    let cancelled = false;
+    const request = new AbortController();
     const loadWeather = async () => {
       const lat = MARINDUQUE_MUNICIPALITIES.map((m) => m.center[0]).join(',');
       const lng = MARINDUQUE_MUNICIPALITIES.map((m) => m.center[1]).join(',');
@@ -801,11 +812,11 @@ function TeacherLiveMap({ token }) {
         '&current=temperature_2m,precipitation,rain,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m' +
         '&wind_speed_unit=kmh&timezone=Asia%2FManila';
       try {
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: request.signal });
         if (!res.ok) return;
         const raw = await res.json();
         const list = Array.isArray(raw) ? raw : [raw];
-        if (cancelled || !list.length) return;
+        if (request.signal.aborted || !list.length) return;
         const mean = (key) => {
           const values = list.map((e) => Number(e?.current?.[key])).filter((v) => !isNaN(v));
           if (!values.length) return 0;
@@ -868,7 +879,7 @@ function TeacherLiveMap({ token }) {
     loadWeather();
     const interval = setInterval(loadWeather, WEATHER_REFRESH_MS);
     return () => {
-      cancelled = true;
+      request.abort();
       clearInterval(interval);
     };
   }, [mapLayer]);
@@ -939,7 +950,7 @@ function TeacherLiveMap({ token }) {
         });
         socket.on('disconnect', () => setSocketStatus('disconnected'));
         socket.on('connect_error', () => setSocketStatus('disconnected'));
-        socket.on('tracking:changed', ({ batchId }) => {
+        socket.on('tracking:changed', ({ batchId } = {}) => {
           if (batchIds.includes(batchId)) queueRefresh([batchId]);
         });
       } catch (err) {
@@ -957,7 +968,7 @@ function TeacherLiveMap({ token }) {
       socket?.removeAllListeners();
       socket?.disconnect();
     };
-  }, [token]);
+  }, [token, retry]);
 
   const batchSummary = useMemo(
     () =>
@@ -985,7 +996,7 @@ function TeacherLiveMap({ token }) {
             <span className={styles.statusText}>
               {socketStatus === 'connected' ? 'Live' : hasInstitutions ? 'Polling' : 'Offline'}
             </span>
-            {lastUpdate && <span className={styles.lastUpdate}>Updated: {lastUpdate.toLocaleTimeString()}</span>}
+            {lastUpdate && <span className={styles.lastUpdate}>Updated: {formatTime(lastUpdate.toISOString())} PHT</span>}
           </div>
         </div>
 
@@ -1001,7 +1012,12 @@ function TeacherLiveMap({ token }) {
 
         {error && (
           <div className={styles.errorContainer}>
-            <p className={styles.error}>{error}</p>
+            <p className={styles.error} role="alert">{error}</p>
+            <button type="button" className={styles.batchPanelButton} onClick={() => {
+              setError(null);
+              setLoading(true);
+              setRetry((value) => value + 1);
+            }}>Retry</button>
           </div>
         )}
 
@@ -1016,7 +1032,8 @@ function TeacherLiveMap({ token }) {
         {!loading && hasInstitutions && (
           <div className={styles.mapWrapper}>
             {outsideSchedule && <p className={styles.info}>No agreed workdays today across your deployments.</p>}
-            {!outsideSchedule && failedBatches === 0 && students.length === 0 && (
+            {outsideMapCount > 0 && <p className={styles.info}>{outsideMapCount} shared {outsideMapCount === 1 ? 'location is' : 'locations are'} outside the map area or unavailable.</p>}
+            {!outsideSchedule && failedBatches === 0 && students.length === 0 && outsideMapCount === 0 && (
               <p className={styles.info}>No checked-in students are sharing locations.</p>
             )}
             <div className={styles.mapToolbar}>
@@ -1139,12 +1156,7 @@ function TeacherLiveMap({ token }) {
                             <div className={styles.drawerTimes}>
                               <span>
                                 <em>Time in</em>
-                                {student.check_in_time
-                                  ? new Date(student.check_in_time).toLocaleTimeString([], {
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })
-                                  : '—'}
+                                {formatTime(student.check_in_time)}
                               </span>
                             </div>
                           </li>

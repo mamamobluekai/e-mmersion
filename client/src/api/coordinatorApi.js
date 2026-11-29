@@ -1,4 +1,5 @@
-﻿import { API_BASE } from '../config/api';
+import { downloadReport } from './downloadReport';
+import { API_BASE } from '../config/api';
 
 function getToken() {
   return localStorage.getItem('wim-token') || '';
@@ -78,47 +79,25 @@ export async function getSpecialNeedsStudents() {
   return apiFetch('/students/special');
 }
 
-const exportTypes = {
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  csv: 'text/csv',
-};
-
-async function downloadReport(path, query, basename, format = 'xlsx') {
-  const token = getToken();
-  const params = new URLSearchParams(query);
-  params.set('format', format);
-  const response = await fetch(`${API_BASE}/coordinator${path}?${params}`, {
-    credentials: 'include',
-    cache: 'no-store',
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
-  const contentType = response.headers.get('Content-Type')?.split(';')[0].trim();
-  if (!response.ok || contentType !== exportTypes[format]) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || data.message || 'Could not export this report.');
-  }
-
-  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Manila', dateStyle: 'short' }).format(new Date());
-  const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
-    || `${basename}-${date}.${format}`;
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+function downloadCoordinatorReport(path, query, basename, format) {
+  return downloadReport(`/coordinator${path}`, query, basename, format, getToken());
 }
 
 export function exportStudentList(filters, format) {
-  return downloadReport('/students/all/export', studentListQuery(filters), 'student-list', format);
+  return downloadCoordinatorReport('/students/all/export', studentListQuery(filters), 'student-list', format);
+}
+
+export function exportPendingStudents({ strand = 'all', activity = 'all' } = {}, format) {
+  const params = new URLSearchParams();
+  if (strand && strand !== 'all') params.set('strand', strand);
+  if (activity && activity !== 'all') params.set('activity', activity);
+  return downloadCoordinatorReport('/students/pending/export', params, 'pending-students', format);
 }
 
 export function exportSpecialStudents(search, format) {
   const params = new URLSearchParams();
   if (search.trim()) params.set('search', search.trim());
-  return downloadReport('/students/special/export', params, 'student-support-roster', format);
+  return downloadCoordinatorReport('/students/special/export', params, 'student-support-roster', format);
 }
 
 export async function createStudentAccountReport(studentId, { reason, comments }) {
@@ -219,7 +198,7 @@ export async function listSubmissions(filters) {
 }
 
 export function exportStudentRequirements(filters, format) {
-  return downloadReport('/submissions/export', submissionsQuery(filters), 'student-requirements', format);
+  return downloadCoordinatorReport('/submissions/export', submissionsQuery(filters), 'student-requirements', format);
 }
 
 export async function reviewSubmission(id, { status, remarks }) {

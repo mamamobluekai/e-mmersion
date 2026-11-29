@@ -53,6 +53,64 @@
   font-size: 0.8rem;
 }
 
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.filters label {
+  display: grid;
+  gap: 5px;
+  color: #172033;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.filters :is(select, input) {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid #e2c9cf;
+  border-radius: 9px;
+  background: #fff;
+  color: #172033;
+  font: inherit;
+}
+
+dialog.detailDialog {
+  width: min(48rem, calc(100% - 2rem));
+}
+
+.detailHeading {
+  color: #172033;
+  margin: 0;
+}
+
+.dayList, .reqList {
+  list-style: none;
+  padding: 0;
+}
+
+.dayRow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 5px 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid #eadde0;
+  color: #334155;
+  font-size: 0.8rem;
+}
+
 .sectionCount {
   display: inline-flex;
   align-items: center;

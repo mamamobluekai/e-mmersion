@@ -124,14 +124,14 @@ const submitAppeal = async (req, res) => {
                 SELECT 1 FROM work_immersion_schedules wis
                 WHERE wis.teacher_batch_id = tbs.teacher_batch_id
               ) AS has_schedule,
-              EXISTS (
+              (EXISTS (
                 SELECT 1 FROM work_immersion_schedules wis
                 WHERE wis.teacher_batch_id = tbs.teacher_batch_id
                   AND (
                     $2::date BETWEEN wis.start_date AND wis.end_date
                     OR (wis.end_date IS NULL AND wis.start_date <= $2::date)
                   )
-              ) AS covers_date
+              ) OR $2::date = ANY(scheduled_makeup_dates(tb.id, s.id))) AS covers_date
        FROM teacher_batch_students tbs
        JOIN students s ON s.id = tbs.student_id
        JOIN teacher_batches tb ON tb.id = tbs.teacher_batch_id
@@ -179,7 +179,9 @@ const submitAppeal = async (req, res) => {
       // immersion day. The shared helper works in 'YYYY-MM-DD' strings, which
       // removes the UTC/local mismatch the old inline loop risked.
       const { blocked } = await loadExcludedDates(teacher_batch_id, null);
-      const isInAnySchedule = batchSchedules.rows.some((r) =>
+      const { rows: [makeup] } = await client.query(
+        'SELECT $3::date = ANY(scheduled_makeup_dates($1, $2)) AS allowed', [teacher_batch_id, student.id, sentDate]);
+      const isInAnySchedule = makeup.allowed || batchSchedules.rows.some((r) =>
         buildImmersionDateList(r.start_date, r.duration_type, r.duration_value, {
           blockedDates: blocked,
         }).includes(sentDate)

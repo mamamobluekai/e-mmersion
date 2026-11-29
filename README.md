@@ -66,3 +66,16 @@ The test captures outgoing messages at the mail service boundary and checks the 
 - Authentication and device handling in `server` use `services/{loginOtp,deviceSessions}.service.js`, `controllers/{loginOtp,user,passwordReset}.controller.js`, `controllers/adminContollers/{auth,loginActivity}.controller.js`, and `routes/{user,admin,deviceSecurity}.routes.js`.
 - Request protection and startup in `server` use `middleware/{rateLimiters,requestGuard,maintenance}.js`, `utils/{loginAttempts,securityLogger}.js`, `app.js`, and `server.js`.
 - Database setup, configuration, and tests are in `server/db/migrations/053_login_otp.sql`, `server/.env.example`, and `server/scripts/{loginOtp,partnerDeployment}.test.js`.
+
+## Student placement transfers and required hours
+
+Apply migrations [058](server/db/migrations/058_student_reassignment.sql), [059](server/db/migrations/059_student_placement_workflow.sql), [060](server/db/migrations/060_reassignment_required_hours_snapshot.sql), and [061](server/db/migrations/061_student_makeup_workdays.sql) in order before deploying the updated server. Migration 059 keeps the previous daily-hour audit entries and uses new, period-linked entries for individual curriculum requirements. Migration 061 stores scheduled make-up workdays and allows student-specific dates through attendance validation.
+
+```powershell
+node server/scripts/runMigration.js db/migrations/058_student_reassignment.sql
+node server/scripts/runMigration.js db/migrations/059_student_placement_workflow.sql
+node server/scripts/runMigration.js db/migrations/060_reassignment_required_hours_snapshot.sql
+node server/scripts/runMigration.js db/migrations/061_student_makeup_workdays.sql
+node server/scripts/runMigration.js db/migrations/062_supervisor_attendance_verification.sql
+node server/scripts/runMigration.js db/migrations/063_profile_change_requests.sql
+```

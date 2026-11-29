@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Star } from 'lucide-react';
 import { getMySupervisorFeedback } from '../../../api/evaluationApi';
-import styles from '../ImmersionFeedback.module.css';
+import styles from './SupervisorStudentFeedback.module.css';
 
 const responseCount = (count) => `${count} ${count === 1 ? 'response' : 'responses'}`;
 

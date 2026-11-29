@@ -6,11 +6,25 @@ import { evaluationCategories } from '../../../utils/evaluationCategories';
 import styles from './TeacherStudentEvaluations.module.css';
 
 function percentageOf(ev) {
-  if (!ev) return 0;
-  if (ev.overall_percentage) return Number(ev.overall_percentage);
-  if (ev.overall_score) return Math.round((Number(ev.overall_score) / 5) * 10000) / 100;
-  return 0;
+  if (!ev) return null;
+  const percentage = ev.overall_percentage != null ? Number(ev.overall_percentage)
+    : ev.overall_score != null ? Math.round(Number(ev.overall_score) * 2000) / 100 : null;
+  return percentage > 0 && percentage <= 100 ? percentage : null;
 }
+
+function rankGrades(rows) {
+  let previousScore;
+  let rank = 0;
+  return rows.sort((a, b) => (b.percentage ?? -1) - (a.percentage ?? -1) || a.name.localeCompare(b.name))
+    .map((row, index) => {
+      if (!row.evaluated) return { ...row, rank: null };
+      if (row.percentage !== previousScore) rank = index + 1;
+      previousScore = row.percentage;
+      return { ...row, rank };
+    });
+}
+
+const evaluationDate = new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeZone: 'Asia/Manila' });
 
 function gradeFor(percentage) {
   if (percentage >= 90) return 'Outstanding';
@@ -24,20 +38,23 @@ function gradeFor(percentage) {
 // Student grades for the partner institution selected in the sidebar, with a ranking of the
 // institution by evaluation score.
 function TeacherStudentEvaluations() {
-  const { institutionId } = usePartnerInstitution();
+  const { institutionId, loading: institutionsLoading, error: institutionError, reload } = usePartnerInstitution();
   const [groups, setGroups] = useState([]);
   const [criteria, setCriteria] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showOverall, setShowOverall] = useState(false);
   const [showInstitutionRank, setShowInstitutionRank] = useState(false);
-  const [selected, setSelected] = useState(null);
+  const [selection, setSelected] = useState(null);
+  const [search, setSearch] = useState(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
       setLoading(true);
       setError('');
+      setSelected(null);
       try {
         const data = await getTeacherBatchEvaluations();
         if (!cancelled) {
@@ -52,7 +69,7 @@ function TeacherStudentEvaluations() {
     }
     load();
     return () => { cancelled = true; };
-  }, []);
+  }, [attempt]);
 
   // Only the selected institution is shown; the sidebar switcher controls it.
   const group = useMemo(() => {
@@ -61,7 +78,7 @@ function TeacherStudentEvaluations() {
     return {
       batch_label: placements[0].partner_institution_name || placements[0].batch_label,
       supervisor_name: [...new Set(placements.map((entry) => entry.supervisor_name))].join(', '),
-      students: placements.flatMap((entry) => entry.students.map((student) => ({ ...student, batch_id: entry.batch_id }))),
+      students: placements.flatMap((entry) => entry.students.map((student) => ({ ...student, batch_id: entry.batch_id, batch_label: entry.batch_label }))),
     };
   }, [groups, institutionId]);
 
@@ -76,20 +93,21 @@ function TeacherStudentEvaluations() {
         email: s.email,
         percentage,
         grade: gradeFor(percentage),
-        created_at: s.evaluation?.created_at || null,
-        evaluated: Boolean(s.evaluation),
+        batch_label: s.batch_label,
+        updated_at: s.evaluation?.updated_at || s.evaluation?.created_at || null,
+        evaluated: percentage !== null,
         evaluation: s.evaluation || null,
       };
     });
 
-    return rows
-      .slice()
-      .sort((a, b) => {
-        if (a.evaluated !== b.evaluated) return a.evaluated ? -1 : 1;
-        return b.percentage - a.percentage || a.name.localeCompare(b.name);
-      })
-      .map((row, index) => ({ ...row, rank: row.evaluated ? index + 1 : null }));
+    return rankGrades(rows);
   }, [group]);
+
+  const selected = ranked.find((row) => row.batch_id === selection?.batch_id && row.student_id === selection?.student_id);
+  const searchText = search?.institutionId === institutionId ? search?.text ?? '' : '';
+  const query = searchText.trim().toLowerCase();
+  const visible = ranked.filter((row) => [row.name, row.student_number, row.batch_label]
+    .some((value) => String(value ?? '').toLowerCase().includes(query)));
 
   // Overall ranking across EVERY institution the teacher handles.
   const overallRanked = useMemo(() => {
@@ -100,18 +118,15 @@ function TeacherStudentEvaluations() {
           student_id: s.student_id,
           batch_id: g.batch_id,
           name: `${s.first_name} ${s.last_name}`.trim(),
-          batch_label: g.partner_institution_name || g.batch_label,
+          batch_label: [g.partner_institution_name, g.batch_label].filter(Boolean).join(' · '),
           percentage,
           grade: gradeFor(percentage),
-          evaluated: Boolean(s.evaluation),
+          evaluated: percentage !== null,
         };
       })
     );
 
-    return rows
-      .filter((r) => r.evaluated)
-      .sort((a, b) => b.percentage - a.percentage || a.name.localeCompare(b.name))
-      .map((row, index) => ({ ...row, rank: index + 1 }));
+    return rankGrades(rows.filter((row) => row.evaluated));
   }, [groups]);
 
   // Per-criterion breakdown for the clicked student, so a teacher can see
@@ -120,14 +135,16 @@ function TeacherStudentEvaluations() {
     if (!selected?.evaluation?.category_scores) return [];
     return evaluationCategories(selected.evaluation.category_scores, criteria)
       .map(({ id, name, percentage, indicators, ratings }) => ({
-        id, name, percentage, items: indicators.map((label, index) => ({ label, rating: ratings[index] })),
+        id, name, percentage: ratings.some((rating) => /^[1-5]$/.test(String(rating))) ? percentage : null,
+        items: indicators.map((label, index) => ({ label, rating: ratings[index] })),
       }))
       .filter((c) => c.items.length > 0)
-      .sort((a, b) => b.percentage - a.percentage);
+      .sort((a, b) => (b.percentage ?? -1) - (a.percentage ?? -1));
   }, [selected, criteria]);
 
-  const strongest = breakdown[0] || null;
-  const weakest = breakdown.length > 1 ? breakdown[breakdown.length - 1] : null;
+  const scoredCategories = breakdown.filter(({ percentage }) => percentage !== null);
+  const strongest = scoredCategories[0];
+  const weakest = scoredCategories.at(-1);
 
   return (
     <div className={styles.page}>
@@ -216,7 +233,7 @@ function TeacherStudentEvaluations() {
                         <span className={styles.skillScore}>{strongest.percentage}%</span>
                       </div>
                     )}
-                    {weakest && weakest.name !== strongest?.name && (
+                      {weakest && weakest.percentage < strongest.percentage && (
                       <div className={`${styles.skillCard} ${styles.skillCardWeak}`}>
                         <span className={styles.skillLabel}>Weakest</span>
                         <strong className={styles.skillName}>{weakest.name}</strong>
@@ -229,7 +246,7 @@ function TeacherStudentEvaluations() {
                     <div key={cat.id} className={styles.criteriaBlock}>
                       <div className={styles.criteriaBlockHead}>
                         <span className={styles.criteriaBlockName}>{cat.name}</span>
-                        <span className={styles.criteriaBlockPct}>{cat.percentage}%</span>
+                        <span className={styles.criteriaBlockPct}>{cat.percentage === null ? 'N/A' : `${cat.percentage}%`}</span>
                       </div>
                       <span className={styles.criteriaBlockBar}>
                         <span
@@ -328,9 +345,11 @@ function TeacherStudentEvaluations() {
         </div>
       )}
 
-      {error && <div className={styles.error}>{error}</div>}
-
-      {loading ? (
+      {error || institutionError ? (
+        <div className={styles.error} role="alert">{institutionError || error}{' '}
+          <button type="button" onClick={institutionError ? reload : () => setAttempt((value) => value + 1)}>Retry</button>
+        </div>
+      ) : loading || institutionsLoading ? (
         <p className={styles.loading}>Loading...</p>
       ) : !institutionId ? (
         <p className={styles.empty}>Select a partner institution in the sidebar to view grades.</p>
@@ -342,10 +361,15 @@ function TeacherStudentEvaluations() {
           <p className={styles.muted} style={{ marginBottom: 0 }}>
             Supervisor: {group.supervisor_name}
           </p>
+          {ranked.length > 0 && <label className={styles.gradeSearch}>
+            Find a student
+            <input type="search" placeholder="Name, student ID, or deployment" value={searchText}
+              onChange={(event) => setSearch({ institutionId, text: event.target.value })} />
+          </label>}
 
           {group.students.length === 0 ? (
             <p className={styles.empty}>No students in this partner institution.</p>
-          ) : (
+          ) : visible.length === 0 ? <p className={styles.empty}>No students match your search.</p> : (
             <div className={styles.tableWrap}>
               <table className={styles.table}>
                 <thead>
@@ -353,14 +377,14 @@ function TeacherStudentEvaluations() {
                     <th>Rank</th>
                     <th>Student ID</th>
                     <th>Name</th>
-                    <th>Email</th>
+                    <th>Deployment</th>
                     <th>Overall Score</th>
                     <th>Grade</th>
                     <th>Date Evaluated</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {ranked.map((s) => (
+                  {visible.map((s) => (
                     <tr
                       key={`${s.batch_id}-${s.student_id}`}
                       className={styles.clickableRow}
@@ -378,11 +402,11 @@ function TeacherStudentEvaluations() {
                       <td>{s.rank ? `#${s.rank}` : '—'}</td>
                       <td>{s.student_number}</td>
                       <td>{s.name}</td>
-                      <td>{s.email}</td>
+                      <td>{s.batch_label}</td>
                       <td>{s.evaluated ? `${s.percentage}%` : '-'}</td>
                       <td>{s.evaluated ? s.grade : '-'}</td>
                       <td>
-                        {s.created_at ? new Date(s.created_at).toLocaleDateString() : '-'}
+                        {s.updated_at ? evaluationDate.format(new Date(s.updated_at)) : '-'}
                       </td>
                     </tr>
                   ))}

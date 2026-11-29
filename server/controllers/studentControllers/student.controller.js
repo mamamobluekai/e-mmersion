@@ -1,5 +1,6 @@
 const pool = require('../../db/');
 const { nowInManilaDateOnly } = require('../../utils/manilaDate');
+const { getStudentSchedules } = require('../teacherControllers/immersionSchedule.controller');
 const {
   getOrCreateStudent,
   getOrCreateSubmission,
@@ -76,11 +77,10 @@ const getMyPlacementInfo = async (req, res) => {
       `SELECT tb.id AS batch_id,
               tb.batch_label,
               approval.decided_at AS approval_date,
-              tbs.deployment_started_on,
+              tbs.deployment_started_on, tbs.deployment_ended_on,
               dr.id AS deployment_id,
               dr.confirmed_schedule->>'start' AS start_date,
               dr.confirmed_schedule->>'end' AS end_date,
-              dr.confirmed_schedule->'dates' AS attendance_dates,
               dr.confirmed_schedule->'windows' AS attendance_windows,
               COALESCE(NULLIF(dr.confirmed_schedule->>'notes', ''), dr.proposal->>'notes') AS instructions,
               COALESCE(team.members, '[]'::jsonb) AS teachers,
@@ -108,10 +108,10 @@ const getMyPlacementInfo = async (req, res) => {
        LEFT JOIN users su ON su.id = tb.supervisor_id
        LEFT JOIN coordinators c ON c.id = tb.coordinator_id
        LEFT JOIN users cu ON cu.id = c.user_id
-       WHERE tbs.student_id = $1 AND tb.archived_at IS NULL AND tbs.deployment_ended_on IS NULL
-       ORDER BY CASE WHEN (now() AT TIME ZONE 'Asia/Manila')::date BETWEEN
-         (dr.confirmed_schedule->>'start')::date AND (dr.confirmed_schedule->>'end')::date THEN 0
-         WHEN (dr.confirmed_schedule->>'start')::date > (now() AT TIME ZONE 'Asia/Manila')::date THEN 1 ELSE 2 END,
+       WHERE tbs.student_id = $1 AND tb.archived_at IS NULL AND (tbs.deployment_ended_on IS NULL OR EXISTS (
+         SELECT 1 FROM student_reassignment_requests r WHERE r.student_id = $1 AND r.status = 'approved'
+           AND r.from_deployment_request_id = dr.id))
+       ORDER BY CASE WHEN tbs.deployment_ended_on IS NULL THEN 0 ELSE 1 END,
          tbs.assigned_at DESC NULLS LAST, dr.id DESC`,
       [studentId]
     );
@@ -124,17 +124,27 @@ const getMyPlacementInfo = async (req, res) => {
       ORDER BY a.submitted_at DESC LIMIT 1`, [studentId]);
 
     const today = nowInManilaDateOnly();
-    const placements = batchResult.rows.map((batch) => ({
+    const schedules = await getStudentSchedules(studentId, { includeHistoricalDays: true });
+    const byBatch = new Map(schedules.map((row) => [row.teacher_batch_id, row]));
+    const placements = batchResult.rows.map((batch) => {
+      const schedule = byBatch.get(batch.batch_id);
+      const dates = schedule?.attendance_dates.split(',').filter(Boolean) || [];
+      const start = batch.deployment_started_on || batch.start_date;
+      return {
         batch_id: batch.batch_id,
         batch_label: batch.batch_label,
         deployment_id: batch.deployment_id,
         approval_date: batch.approval_date,
         company_name: batch.company_name,
         company_address: batch.company_address,
-        start_date: batch.start_date,
-        end_date: batch.end_date,
-        status: today < batch.start_date ? 'Approved' : today > batch.end_date ? 'Completed' : 'Ongoing',
-        attendance_dates: batch.attendance_dates?.filter((date) => !batch.deployment_started_on || date >= batch.deployment_started_on) || [],
+        start_date: start,
+        end_date: dates.at(-1) || null,
+        status: batch.deployment_ended_on ? 'Transferred' : today < start ? 'Approved' :
+          today > (dates.at(-1) || batch.end_date) ? 'Completed' : 'Ongoing',
+        required_hours: Number(schedule?.required_target ?? schedule?.period_hours) || null,
+        unscheduled_hours: batch.deployment_ended_on ? 0 : schedule?.unscheduled_hours || 0,
+        attendance_dates: dates,
+        makeup_dates: dates.filter((date) => schedule?.makeup_dates.includes(date)),
         attendance_windows: batch.attendance_windows,
         instructions: batch.instructions,
         teachers: batch.teachers,
@@ -152,7 +162,8 @@ const getMyPlacementInfo = async (req, res) => {
               email: batch.coordinator_email,
             }
           : null,
-    }));
+      };
+    });
     res.json({ placement: placements[0] || null, placements, assignment: assignment || null });
   } catch (err) {
     console.error('getMyPlacementInfo error:', err);

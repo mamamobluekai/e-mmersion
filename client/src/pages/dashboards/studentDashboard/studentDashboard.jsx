@@ -127,7 +127,8 @@ function StudentDashboard({ user, onLogout }) {
         <Route path="pre-immersion/requirements" element={<JourneyStage><Requirements key="forms" /></JourneyStage>} />
         <Route path="immersion-proper" element={stagePage('immersion', journey && <DailyMissionRoadmap journey={journey} />)} />
         <Route path="immersion-proper/placement-status" element={stagePage('immersion', <PlacementStatus />)} />
-        <Route path="immersion-proper/attendance" element={stagePage('immersion', <Attendance />)} />
+        <Route path="immersion-proper/attendance" element={stagePage('immersion',
+          <Attendance makeup={journey?.makeup} onAttendanceChanged={refreshJourney} />)} />
         <Route path="immersion-proper/daily-documentation" element={stagePage('immersion', <DailyDocumentation />)} />
         <Route path="post-immersion" element={stagePage('post', journey && <Progress journey={journey} />)} />
         <Route path="post-immersion/evaluation" element={stagePage('post', <StudentEvaluation />)} />

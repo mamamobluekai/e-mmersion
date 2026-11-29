@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { AlertTriangle, ExternalLink, FileText, Search, Star, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
@@ -139,7 +140,7 @@ function FilePreview({ doc }) {
 
 const errorText = (err, fallback) => err.response?.data?.error || fallback;
 
-export function StudentDocumentation({ institutionId, scopeLoading, scopeError, scopePicker, canEditCriteria, readOnly = false }) {
+export function StudentDocumentation({ institutionId, batchId, scopeLoading, scopeError, scopePicker, canEditCriteria, readOnly = false }) {
   const { token } = useAuth();
   const [students, setStudents] = useState([]);
   const [query, setQuery] = useState('');
@@ -162,6 +163,7 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
   const [criterionRatings, setCriterionRatings] = useState({});
 
   const [criteria, setCriteria] = useState([]);
+  const [rubricVersion, setRubricVersion] = useState(null);
   const [criteriaLoading, setCriteriaLoading] = useState(false);
   const [criteriaOpen, setCriteriaOpen] = useState(false);
   const [editingCriteria, setEditingCriteria] = useState(false);
@@ -175,7 +177,7 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
   useEffect(() => {
     if (!institutionId || !token) return undefined;
     const request = new AbortController();
-    getInstitutionDailyDocSummary(institutionId, token, request.signal)
+    getInstitutionDailyDocSummary(institutionId, token, request.signal, batchId)
       .then((result) => {
         if (request.signal.aborted) return;
         setStudents(result.students || []);
@@ -188,7 +190,7 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
         if (!request.signal.aborted) setLoading(false);
       });
     return () => request.abort();
-  }, [institutionId, token, refreshVersion]);
+  }, [institutionId, batchId, token, refreshVersion]);
 
   const filteredStudents = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -203,7 +205,7 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
   useEffect(() => {
     if (!studentId || !institutionId || !token) return undefined;
     const request = new AbortController();
-    getStudentDailyDocs({ studentId, institutionId }, token, request.signal)
+    getStudentDailyDocs({ studentId, institutionId, batchId }, token, request.signal)
       .then((result) => {
         if (request.signal.aborted) return;
         setStudentDocs(result.docs || []);
@@ -216,12 +218,13 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
         if (!request.signal.aborted) setDocsLoading(false);
       });
     return () => request.abort();
-  }, [institutionId, studentId, token, refreshVersion]);
+  }, [institutionId, batchId, studentId, token, refreshVersion]);
 
   const loadCriteria = useCallback(async () => {
     setCriteriaLoading(true);
     try {
       const result = await getDocumentationCriteria(token);
+      setRubricVersion(result.rubricVersion);
       setCriteria(result.criteria || []);
       setCriteriaDraft(result.criteria || []);
     } catch (err) {
@@ -275,7 +278,8 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
     setFeedback(doc.teacher_feedback || '');
     // Restore the stars this teacher gave previously, so "Update Grade" keeps
     // the existing ratings instead of starting blank.
-    const saved = Array.isArray(doc.criteria_ratings) ? doc.criteria_ratings : [];
+    const saved = Array.isArray(doc.criteria_ratings)
+      ? doc.criteria_ratings.filter((entry) => entry?.rubricVersion === rubricVersion) : [];
     setCriterionRatings(
       saved.reduce((acc, entry) => {
         if (entry && entry.id !== undefined) acc[entry.id] = Number(entry.stars) || 0;
@@ -295,7 +299,7 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
   };
 
   const ratedCount = criteria.filter((c) => criterionRatings[c.id] > 0).length;
-  const allRated = criteria.length > 0 && ratedCount === criteria.length;
+  const allRated = Boolean(rubricVersion) && criteria.length > 0 && ratedCount === criteria.length;
 
   // Grade is derived from the star ratings, weighted by each criterion's points.
   const computedGrade = useMemo(() => {
@@ -313,7 +317,7 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
 
   const submitGrade = async (e) => {
     e.preventDefault();
-    if (readOnly || !reviewModal) return;
+    if (readOnly || !reviewModal || grading) return;
     if (!allRated) {
       setGradeError(`Rate all ${criteria.length} criteria with stars before submitting.`);
       return;
@@ -322,18 +326,22 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
     setGradeError('');
     try {
       const criteriaRatings = criteria.map((c) => ({ id: c.id, stars: criterionRatings[c.id] }));
-      const result = await gradeDailyDoc(reviewModal.id, { criteriaRatings, teacherFeedback: feedback }, token);
+      const result = await gradeDailyDoc(reviewModal.id, { criteriaRatings, teacherFeedback: feedback, rubricVersion }, token);
       const grade = result?.grade;
       flash(
         'success',
         grade
-          ? `Documentation graded: ${grade.total}/100 (${grade.stars} star${grade.stars === 1 ? '' : 's'} — ${grade.label}).`
+          ? `Documentation graded: ${grade.total}/100 (${grade.stars}/4, ${grade.label}).`
           : 'Documentation graded successfully.'
       );
       closeReview();
       setRefreshVersion((version) => version + 1);
     } catch (err) {
       setGradeError(errorText(err, 'Could not save the grade.'));
+      if (err.response?.status === 409) {
+        setCriterionRatings({});
+        await loadCriteria();
+      }
     } finally {
       setGrading(false);
     }
@@ -356,10 +364,11 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
     if (readOnly || !canEditCriteria) return;
     setCriteriaLoading(true);
     try {
-      const { criteria: saved } = await saveDocumentationCriteria(
+      const { criteria: saved, rubricVersion: version } = await saveDocumentationCriteria(
         criteriaDraft.map((criterion) => ({ ...criterion, id: criterion.id > 0 ? criterion.id : undefined })), token
       );
       setCriteria(saved);
+      setRubricVersion(version);
       setCriteriaDraft(saved);
       setEditingCriteria(false);
       flash('success', 'Criteria updated successfully.');
@@ -655,8 +664,7 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
                         <td>
                           {doc.final_stars ? (
                             <div className={styles.tableStars}>
-                              <StarRating value={doc.final_stars} size={13} />
-                              <span className={styles.tableStarsLabel}>{doc.final_label}</span>
+                              <span className={styles.tableStarsLabel}>{doc.teacher_score != null ? `${doc.teacher_score}/100 · ` : ''}{doc.final_stars}/4 · {doc.final_label}</span>
                             </div>
                           ) : doc.teacher_score != null ? (
                             `${doc.teacher_score}/100`
@@ -711,16 +719,17 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
                 )}
                 {!readOnly && (
                   <form onSubmit={submitGrade} className={styles.gradeForm}>
+                    {reviewModal.teacher_score != null && <p>Saved grade {reviewModal.teacher_score}/100
+                      {reviewModal.final_stars != null && ` · ${reviewModal.final_stars}/4 · ${reviewModal.final_label}`}</p>}
                     {/* Live grade, derived from the star ratings below */}
                     <div
                       className={`${styles.gradeTotalPanel} ${allRated ? styles.gradeTotalReady : ''}`}
                     >
                       <div className={styles.gradeTotalHead}>
                         <span className={styles.gradeTotalLabel}>Calculated Grade</span>
-                        {computedGrade && (
+                        {allRated && computedGrade && (
                           <>
-                            <StarRating value={computedGrade.stars} size={18} />
-                            <span className={styles.gradeTotalLabelValue}>{computedGrade.label}</span>
+                            <span className={styles.gradeTotalLabelValue}>{computedGrade.stars}/4 · {computedGrade.label}</span>
                             <span className={styles.gradeTotalValue}>{computedGrade.total} / 100</span>
                           </>
                         )}
@@ -735,7 +744,7 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
                       <span className={styles.gradeTotalTrack}>
                         <span
                           className={styles.gradeTotalFill}
-                          style={{ width: `${computedGrade ? computedGrade.total : 0}%` }}
+                          style={{ width: `${allRated && computedGrade ? computedGrade.total : 0}%` }}
                         />
                       </span>
                     </div>
@@ -803,10 +812,18 @@ export function StudentDocumentation({ institutionId, scopeLoading, scopeError, 
 
 export default function TeacherStudentDocumentation() {
   const { institutionId, loading, error } = usePartnerInstitution();
+  const [params, setParams] = useSearchParams();
+  const batchId = params.get('batch') ?? undefined;
   return (
     <StudentDocumentation
-      key={institutionId}
+      key={`${institutionId}:${batchId ?? ''}`}
       institutionId={institutionId}
+      batchId={batchId}
+      scopePicker={batchId && <button type="button" className={styles.cancelBtn} onClick={() => {
+        const next = new URLSearchParams(params);
+        next.delete('batch');
+        setParams(next);
+      }}>Show all deployments</button>}
       scopeLoading={loading}
       scopeError={error}
       canEditCriteria

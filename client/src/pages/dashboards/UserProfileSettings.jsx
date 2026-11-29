@@ -28,6 +28,7 @@ import {
 
 import { useToast } from '../../components/admin/toastContext';
 import ProfileCameraDialog from '../../components/common/ProfileCameraDialog';
+import ProfileChangeRequest from './ProfileChangeRequest';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/themeContextValue';
 import { getPasswordFormProblem } from '../../utils/passwordPolicy';
@@ -87,6 +88,7 @@ export default function UserProfileSettings({ section = null, onNavigate }) {
   const { theme, toggleTheme } = useTheme();
 
   const [profile, setProfile] = useState(null);
+  const [changeRequestOpen, setChangeRequestOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [passwordSaving, setPasswordSaving] = useState(false);
@@ -524,11 +526,17 @@ export default function UserProfileSettings({ section = null, onNavigate }) {
 
             <div className={styles.formFooter}>
               {profileLocked ? (
-                <p className={styles.profileLockNote}>
-                  <Lock size={15} />
-                  Contact your administrator to update your name, email, phone,
-                  or other profile details.
-                </p>
+                <div className={styles.profileRequestActions}>
+                  <p className={styles.profileLockNote}>
+                    <Lock size={15} />
+                    Your administrator reviews requests to change your name, email, or phone number.
+                  </p>
+                  {['student', 'teacher', 'coordinator', 'supervisor'].includes(user?.role) && (
+                    <button type="button" className={styles.secondaryButton} onClick={() => setChangeRequestOpen(true)}>
+                      Request Profile Change
+                    </button>
+                  )}
+                </div>
               ) : editing ? (
                 <>
                   <button
@@ -920,6 +928,7 @@ export default function UserProfileSettings({ section = null, onNavigate }) {
 
         </div>
       </section>
+      {changeRequestOpen && <ProfileChangeRequest onClose={() => setChangeRequestOpen(false)} onProfileLoaded={loadProfile} />}
       {cameraOpen && <ProfileCameraDialog onClose={() => setCameraOpen(false)} onSelect={uploadPicture} />}
 
       {/* MOBILE SECTION SWITCHER

@@ -76,7 +76,7 @@ function TeacherPartnerSwitcher() {
           </option>
         ))}
       </select>
-      <p className={styles.hint} title="Applies to all dashboard data. The Live Map always shows every partner institution.">
+      <p className={styles.hint}>
         Live Map shows all partner institutions
       </p>
     </div>

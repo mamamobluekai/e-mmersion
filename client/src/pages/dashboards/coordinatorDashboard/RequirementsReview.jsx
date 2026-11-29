@@ -291,7 +291,7 @@ function RequirementsReview({ readOnly = false }) {
       const data = await listSubmissions({
         status: statusFilter,
         strand: strandFilter,
-        search,
+        search: debouncedSearch,
       });
 
       setSubmissions(data.submissions || []);
@@ -670,7 +670,7 @@ function RequirementsReview({ readOnly = false }) {
     (missingCount > 0 || unapprovedCount > 0);
 
   const pendingCount = submissions.filter((s) =>
-    ['pending', 'pending review'].includes(
+    ['pending', 'pending review', 'under review', 'resubmitted - awaiting review'].includes(
       String(s.status || '').toLowerCase(),
     ),
   ).length;
@@ -704,14 +704,22 @@ function RequirementsReview({ readOnly = false }) {
               Refresh list
             </button>
           </div>
-        ) : <button
-          type="button"
-          className={styles.editReqBtn}
-          onClick={openReqModal}
-        >
-          <Settings2 size={17} />
-          Edit Requirements
-        </button>}
+        ) : (
+          <div className={exportStyles.actions}>
+            <CoordinatorExportButton
+              onExport={(format) => exportStudentRequirements({ search: debouncedSearch, strand: strandFilter }, format)}
+              disabled={loading || search.trim() !== debouncedSearch}
+            />
+            <button
+              type="button"
+              className={styles.editReqBtn}
+              onClick={openReqModal}
+            >
+              <Settings2 size={17} />
+              Edit Requirements
+            </button>
+          </div>
+        )}
       </div>
 
       <div className={styles.statsGrid}>
@@ -1377,7 +1385,7 @@ function RequirementsReview({ readOnly = false }) {
                             <span className={styles.checklistState}>{item.requirementStatus || (item.uploaded ? 'Uploaded' : 'Missing')}</span>
                           ) : primaryDoc ? (
                             <div className={styles.checklistActions}>
-                              {primaryDoc.cloudinary_url ? (
+                              {requirementFileUrl(primaryDoc) ? (
                                 <button
                                   type="button"
                                   className={styles.viewButton}
@@ -1395,10 +1403,10 @@ function RequirementsReview({ readOnly = false }) {
                                   {item.requirementStatus}
                                 </span>
                               )}
-                              {primaryDoc.cloudinary_url ? (
+                              {requirementFileUrl(primaryDoc) ? (
                                 <a
                                   className={styles.downloadButton}
-                                  href={primaryDoc.cloudinary_url}
+                                  href={requirementFileUrl(primaryDoc)}
                                   target="_blank"
                                   rel="noreferrer"
                                   download
@@ -1766,7 +1774,7 @@ function RequirementsReview({ readOnly = false }) {
                   The student has not submitted these requirements for review yet.
                 </span>
               ) : previewRequirement.item.uploaded &&
-                ['PENDING', 'RESUBMITTED - AWAITING REVIEW'].includes(
+                ['PENDING', 'UNDER REVIEW', 'RESUBMITTED - AWAITING REVIEW'].includes(
                   previewRequirement.item.requirementStatus
                 ) ? (
                 <>
@@ -1798,10 +1806,10 @@ function RequirementsReview({ readOnly = false }) {
                   {previewRequirement.item.requirementStatus || 'Incomplete'}
                 </span>
               )}
-              {!readOnly && previewRequirement.document?.cloudinary_url && (
+              {!readOnly && requirementFileUrl(previewRequirement.document) && (
                 <a
                   className={styles.downloadButton}
-                  href={previewRequirement.document.cloudinary_url}
+                  href={requirementFileUrl(previewRequirement.document)}
                   target="_blank"
                   rel="noreferrer"
                   download
@@ -1918,10 +1926,18 @@ function RequirementsReview({ readOnly = false }) {
                     <div className={styles.bulkActions}>
                       <button
                         className={styles.bulkApproveBtn}
-                        onClick={() => {
-                          removedDocTypes.forEach((dt) => restoreDocumentType(dt.id));
-                          setRemovedModalOpen(false);
-                          refreshDocTypes();
+                        onClick={async () => {
+                          if (typeSaving) return;
+                          setTypeSaving(true);
+                          try {
+                            await Promise.all(removedDocTypes.map((dt) => restoreDocumentType(dt.id)));
+                            setRemovedModalOpen(false);
+                            await refreshDocTypes();
+                          } catch (err) {
+                            showError(err.message);
+                          } finally {
+                            setTypeSaving(false);
+                          }
                         }}
                         disabled={typeSaving}
                       >
@@ -1931,10 +1947,18 @@ function RequirementsReview({ readOnly = false }) {
 
                       <button
                         className={styles.bulkDeleteBtn}
-                        onClick={() => {
-                          removedDocTypes.forEach((dt) => permanentDeleteDocumentType(dt.id));
-                          setRemovedModalOpen(false);
-                          refreshDocTypes();
+                        onClick={async () => {
+                          if (typeSaving) return;
+                          setTypeSaving(true);
+                          try {
+                            await Promise.all(removedDocTypes.map((dt) => permanentDeleteDocumentType(dt.id)));
+                            setRemovedModalOpen(false);
+                            await refreshDocTypes();
+                          } catch (err) {
+                            showError(err.message);
+                          } finally {
+                            setTypeSaving(false);
+                          }
                         }}
                         disabled={typeSaving}
                       >

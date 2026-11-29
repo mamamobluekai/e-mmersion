@@ -1,417 +1,176 @@
-// Supervisor Immersion Proper student progress.
-//
-// A student list for every batch the supervisor owns. Clicking a student opens
-// a centered modal showing:
-//   1. Requirements — each document labelled Completed / Missing / Rejected
-//   2. Attendance   — a horizontal bar graph, one bar per immersion day
-//   3. Documentation — a horizontal bar graph, one bar per immersion day
-//
-// Design system: Lexend + the maroon palette from RequirementsReview.
-import { useEffect, useMemo, useState } from 'react';
-import { getSupervisorBatches, getSupervisorStudentProgress } from '../../../api/supervisorApi';
-import { Users, X, FileText, CalendarCheck, NotebookPen, CheckCircle2, AlertCircle, Clock3, Loader2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Loader2, Users } from 'lucide-react';
+import { exportSupervisorStudentProgress, getSupervisorBatches, getSupervisorBatchProgress, getSupervisorStudentProgress } from '../../../api/supervisorApi';
+import ExportButton from '../../../components/CoordinatorExportButton';
+import { DeploymentDialog } from '../PartnerDeployments';
 import styles from './SupervisorStudentProgress.module.css';
 
-const getInitials = (first, last) =>
-  `${first?.charAt(0) || ''}${last?.charAt(0) || ''}`.toUpperCase().slice(0, 2) || 'ST';
+const fullName = (student) =>
+  [student.first_name, student.middle_name, student.last_name, student.suffix].filter(Boolean).join(' ') || 'Unnamed student';
+const dateFormat = new Intl.DateTimeFormat('en-PH', { timeZone: 'UTC', dateStyle: 'medium' });
+const timeFormat = new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', timeStyle: 'short' });
+const hoursFormat = new Intl.NumberFormat('en-PH', { maximumFractionDigits: 2 });
 
-const fullName = (s) =>
-  [s?.first_name, s?.middle_name, s?.last_name].filter(Boolean).join(' ').trim() || 'Unnamed student';
+function hoursLabel({ credited, required }) {
+  return required ? `${hoursFormat.format(credited)} of ${hoursFormat.format(required)} hours credited`
+    : `${hoursFormat.format(credited)} hours credited`;
+}
 
-const SECTION_LABELS = {
-  guardian: 'Guardian & Consent',
-  medical: 'Medical',
-  academic: 'Academic',
-  personal: 'Personal',
-};
+function Loading({ children }) {
+  return <p className={styles.loading} role="status"><Loader2 size={17} className={styles.spin} aria-hidden="true" />{children}</p>;
+}
 
-// Green >= 90, amber >= 75, red below — same tiers as the teacher insights view.
-const rateTone = (rate) => {
-  if (rate >= 90) return styles.toneGood;
-  if (rate >= 75) return styles.toneWarn;
-  return styles.toneBad;
-};
-
-const fmtTime = (value) => {
-  if (!value) return '—';
-  return new Date(value).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-};
-
-const fmtShort = (value) => {
-  if (!value) return '—';
-  return new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-};
-
-function SupervisorStudentProgress() {
-  const [batches, setBatches] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [listError, setListError] = useState('');
-
-  const [active, setActive] = useState(null);
-  const [detail, setDetail] = useState(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [detailError, setDetailError] = useState('');
-
+function StudentDetail({ student, batch, onClose }) {
+  const [result, setResult] = useState(null);
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setLoading(true);
-      setListError('');
-      try {
-        const data = await getSupervisorBatches();
-        if (!cancelled) setBatches(data.batches || []);
-      } catch (err) {
-        if (!cancelled) setListError(err.message);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    load();
-    return () => { cancelled = true; };
-  }, []);
+    const controller = new AbortController();
+    getSupervisorStudentProgress(student.student_id, batch.batch_id, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setResult({ data }); })
+      .catch((error) => { if (!controller.signal.aborted) setResult({ error: error.message }); });
+    return () => controller.abort();
+  }, [student.student_id, batch.batch_id, retry]);
 
-  // Flatten every batch into one list, remembering which batch each came from.
-  const students = useMemo(() => {
-    const rows = [];
-    for (const batch of batches) {
-      for (const student of batch.students || []) {
-        rows.push({ student, batch });
-      }
-    }
-    return rows;
-  }, [batches]);
-
-  const openStudent = async (student, batch) => {
-    setActive({ student, batch });
-    setDetail(null);
-    setDetailError('');
-    setDetailLoading(true);
-    try {
-      const data = await getSupervisorStudentProgress(student.student_id);
-      setDetail(data);
-    } catch (err) {
-      setDetailError(err.message);
-    } finally {
-      setDetailLoading(false);
-    }
-  };
-
-  const closeStudent = () => {
-    setActive(null);
-    setDetail(null);
-    setDetailError('');
-  };
-
+  const detail = result?.data?.student;
   return (
-    <section className={styles.wrapper} aria-labelledby="supervisor-student-progress-title">
-      {/* SECTION HEADER */}
-      <div className={styles.sectionHeader}>
-        <div>
-          <h1 id="supervisor-student-progress-title">Student Progress</h1>
-          <p>Click a student to review requirements, attendance and daily documentation.</p>
+    <DeploymentDialog title={fullName(student)} onClose={onClose} className={styles.detailDialog}>
+      <p className={styles.noteText}>{[batch.batch_label, batch.partner_name, student.student_number, student.transferred && 'Transferred'].filter(Boolean).join(' · ')}</p>
+      {!result && <Loading>Loading progress…</Loading>}
+      {result?.error && <div className={styles.errorAlert} role="alert">
+        {result.error} <button className={styles.secondaryButton} type="button" onClick={() => { setResult(null); setRetry(retry + 1); }}>Retry</button>
+      </div>}
+      {detail && <>
+        <div className={styles.section}>
+          <h3 className={styles.detailHeading}>Immersion hours</h3>
+          <p><strong>{hoursLabel(detail.hours)}</strong>{detail.transferred && ' through this placement'}</p>
+          <p className={styles.noteText}>{hoursFormat.format(detail.hours.local)} hours at this placement
+            {detail.hours.required > 0 && !detail.transferred && ` · ${hoursFormat.format(detail.hours.remaining)} hours remaining`}
+            {!detail.hours.required && ' · Hour requirement unavailable'}</p>
         </div>
-      </div>
-
-      {listError && (
-        <div className={styles.errorAlert} role="alert">
-          <AlertCircle size={15} />
-          <span>{listError}</span>
+        <div className={styles.section}>
+          <h3 className={styles.detailHeading}>Requirements</h3>
+          <p className={styles.noteText}>{detail.requirements.displayStatus}
+            {detail.requirements.total > 0 && ` · ${detail.requirements.approved} of ${detail.requirements.total} approved`}</p>
+          {detail.requirements.checklist?.length > 0 && <ul className={styles.reqList}>
+            {detail.requirements.checklist.map((item) => <li className={styles.reqRow} key={item.id}>
+              <span className={styles.reqName}>{item.name}</span>
+              <span className={styles.miniBadge}>{item.status === 'APPROVED' ? 'Approved' : item.status}</span>
+            </li>)}
+          </ul>}
         </div>
-      )}
-
-      {loading ? (
-        <div className={styles.loading}>
-          <Loader2 size={17} className={styles.spin} />
-          Loading students…
-        </div>
-      ) : students.length === 0 ? (
-        <div className={styles.empty}>
-          <Users size={30} />
-          <h3>No students assigned yet</h3>
-          <p>Students appear here once the coordinator deploys their batch.</p>
-        </div>
-      ) : (
-        <div className={styles.studentGrid}>
-          {students.map(({ student, batch }) => {
-            // One overall score: the mean of requirements, attendance and documentation.
-            const overallRate = Math.round(
-              ((student.requirements_rate || 0) +
-                (student.attendance_rate || 0) +
-                (student.documentation_rate || 0)) / 3
-            );
-            return (
-            <button
-              key={`${batch.request_id}-${student.student_id}`}
-              type="button"
-              className={styles.studentCard}
-              aria-haspopup="dialog"
-              onClick={() => openStudent(student, batch)}
-            >
-              <span className={styles.cardNameCol}>
-                <strong className={styles.studentName}>{fullName(student)}</strong>
-                <span className={styles.graphRow}>
-                  <span className={styles.graphRowLabel}>Progress</span>
-                  <span className={styles.graphRowTrack}>
-                    <span
-                      className={`${styles.graphRowFill} ${
-                        overallRate >= 90
-                          ? styles.toneGood
-                          : overallRate >= 75
-                            ? styles.toneWarn
-                            : styles.toneBad
-                      }`}
-                      style={{ width: `${overallRate}%` }}
-                    />
-                  </span>
-                  <span className={styles.graphRowValue}>{overallRate}%</span>
+        <div className={styles.section}>
+          <h3 className={styles.detailHeading}>Workday records</h3>
+          <p className={styles.noteText}>{detail.attendance.completed} attendance days completed
+            {detail.documentation.total > 0 && ` · ${detail.documentation.completed} of ${detail.documentation.total} journals reviewed`}</p>
+          {detail.days.length === 0 ? <p className={styles.noteText}>No workdays for this placement.</p> : (
+            <ul className={styles.dayList}>
+              {detail.days.map((day) => <li className={styles.dayRow} key={day.date}>
+                <strong>{dateFormat.format(new Date(`${day.date}T00:00:00Z`))}{day.makeup && ' · Make-up'}</strong>
+                <span><strong>{day.attendance}</strong>
+                  {day.time_in && ` · In ${timeFormat.format(new Date(day.time_in))}`}
+                  {day.time_out && ` · Out ${timeFormat.format(new Date(day.time_out))}`}
                 </span>
-              </span>
-            </button>
-            );
-          })}
+                <span>Journal · {day.documentation}{day.score != null && ` · Score ${day.score}`}</span>
+              </li>)}
+            </ul>
+          )}
         </div>
-      )}
-
-      {/* ===== STUDENT PROGRESS MODAL ===== */}
-      {active && (
-        <div className={styles.overlay} onClick={closeStudent}>
-          <div
-            className={styles.panel}
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="supervisor-progress-student"
-          >
-            <div className={styles.panelHeader}>
-              <div className={styles.panelStudent}>
-                <span className={styles.largeAvatar}>
-                  {getInitials(active.student.first_name, active.student.last_name)}
-                </span>
-                <div>
-                  <h2 id="supervisor-progress-student">{fullName(active.student)}</h2>
-                  <p>
-                    {active.student.student_number || '—'}
-                    {active.student.grade_level ? ` · Grade ${active.student.grade_level}` : ''}
-                    {active.student.track_strand ? ` · ${active.student.track_strand}` : ''}
-                    {detail?.batch?.batch_label ? ` · ${detail.batch.batch_label}` : ''}
-                  </p>
-                </div>
-              </div>
-              <button type="button" className={styles.closeButton} onClick={closeStudent} aria-label="Close">
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className={styles.panelBody}>
-              {detailLoading && (
-                <div className={styles.loading}>
-                  <Loader2 size={17} className={styles.spin} />
-                  Loading progress…
-                </div>
-              )}
-
-              {detailError && (
-                <div className={styles.errorAlert} role="alert">
-                  <AlertCircle size={15} />
-                  <span>{detailError}</span>
-                </div>
-              )}
-
-              {!detailLoading && !detailError && detail && (
-                <>
-                  {/* ---------- 1. REQUIREMENTS ---------- */}
-                  <div className={styles.section}>
-                    <div className={styles.sectionHeading}>
-                      <div className={styles.headingLeft}>
-                        <span className={styles.headingIcon}><FileText size={15} /></span>
-                        <div>
-                          <h3>Requirements</h3>
-                          <p>Documents labelled by the coordinator</p>
-                        </div>
-                      </div>
-                      <span
-                        className={`${styles.pill} ${
-                          detail.requirements.completed === detail.requirements.total
-                            ? styles.badgeGood
-                            : styles.badgePending
-                        }`}
-                      >
-                        {detail.requirements.completed}/{detail.requirements.total} completed
-                      </span>
-                    </div>
-
-                    <div className={styles.progressTrack}>
-                      <div
-                        className={`${styles.progressFill} ${styles.toneReq}`}
-                        style={{
-                          width: detail.requirements.total
-                            ? `${(detail.requirements.completed / detail.requirements.total) * 100}%`
-                            : '0%',
-                        }}
-                      />
-                    </div>
-
-                    <div className={styles.reqGroups}>
-                      {Object.entries(
-                        detail.requirements.items.reduce((groups, item) => {
-                          const key = item.section || 'other';
-                          (groups[key] = groups[key] || []).push(item);
-                          return groups;
-                        }, {})
-                      ).map(([section, items]) => (
-                        <div key={section} className={styles.reqGroup}>
-                          <div className={styles.reqGroupTitle}>
-                            {SECTION_LABELS[section] || section}
-                            <span>{items.filter((i) => i.completed).length}/{items.length}</span>
-                          </div>
-                          <div className={styles.reqList}>
-                            {items.map((item) => (
-                              <div key={item.id} className={styles.reqRow}>
-                                {item.completed ? (
-                                  <CheckCircle2 size={15} className={styles.iconGood} />
-                                ) : item.rejected ? (
-                                  <AlertCircle size={15} className={styles.iconBad} />
-                                ) : item.uploaded ? (
-                                  <Clock3 size={15} className={styles.iconWarn} />
-                                ) : (
-                                  <Clock3 size={15} className={styles.iconMuted} />
-                                )}
-                                <span className={styles.reqName}>{item.name}</span>
-                                <span
-                                  className={`${styles.miniBadge} ${
-                                    item.completed
-                                      ? styles.badgeGood
-                                      : item.rejected
-                                        ? styles.badgeBad
-                                        : item.uploaded
-                                          ? styles.badgePending
-                                          : styles.badgeMuted
-                                  }`}
-                                >
-                                  {item.completed ? 'Completed' : item.status}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  {/*__SEC1__*/}
-                  {/* ---------- 2. ATTENDANCE (horizontal graph) ---------- */}
-                  <div className={styles.section}>
-                    <div className={styles.sectionHeading}>
-                      <div className={styles.headingLeft}>
-                        <span className={styles.headingIcon}><CalendarCheck size={15} /></span>
-                        <div>
-                          <h3>Attendance</h3>
-                          <p>One bar per immersion day</p>
-                        </div>
-                      </div>
-                      <span className={`${styles.pill} ${rateTone(detail.attendance.rate)}`}>
-                        {detail.attendance.present}/{detail.attendance.total} days · {detail.attendance.rate}%
-                      </span>
-                    </div>
-
-                    <div className={styles.progressTrack}>
-                      <div
-                        className={`${styles.progressFill} ${rateTone(detail.attendance.rate)}`}
-                        style={{ width: `${detail.attendance.rate}%` }}
-                      />
-                    </div>
-
-                    {detail.attendance.days.length === 0 ? (
-                      <p className={styles.noteText}>No immersion days scheduled yet.</p>
-                    ) : (
-                      <div className={styles.graph}>
-                        {detail.attendance.days.map((day) => (
-                          <div key={day.date} className={styles.graphCol}>
-                            <div
-                              className={`${styles.graphBar} ${
-                                day.present ? styles.barPresent : styles.barAbsent
-                              }`}
-                              title={`Day ${day.day_number} · ${day.status} · ${day.date}${
-                                day.check_in_time
-                                  ? ` · in ${fmtTime(day.check_in_time)} / out ${fmtTime(day.check_out_time)}`
-                                  : ''
-                              }`}
-                            >
-                              <span className={styles.graphBarDay}>{day.day_number}</span>
-                            </div>
-                            <span className={styles.graphLabel}>{fmtShort(day.date)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* ---------- 3. DAILY DOCUMENTATION (horizontal graph) ---------- */}
-                  <div className={styles.section}>
-                    <div className={styles.sectionHeading}>
-                      <div className={styles.headingLeft}>
-                        <span className={styles.headingIcon}><NotebookPen size={15} /></span>
-                        <div>
-                          <h3>Daily Documentation</h3>
-                          <p>Submitted and reviewed per immersion day</p>
-                        </div>
-                      </div>
-                      <span className={`${styles.pill} ${rateTone(detail.documentation.rate)}`}>
-                        {detail.documentation.completed}/{detail.documentation.total} days ·{' '}
-                        {detail.documentation.rate}%
-                      </span>
-                    </div>
-
-                    <div className={styles.progressTrack}>
-                      <div
-                        className={`${styles.progressFill} ${rateTone(detail.documentation.rate)}`}
-                        style={{ width: `${detail.documentation.rate}%` }}
-                      />
-                    </div>
-
-                    {detail.documentation.days.length === 0 ? (
-                      <p className={styles.noteText}>No immersion days scheduled yet.</p>
-                    ) : (
-                      <div className={styles.graph}>
-                        {detail.documentation.days.map((day) => (
-                          <div key={day.date} className={styles.graphCol}>
-                            <div
-                              className={`${styles.graphBar} ${
-                                day.completed
-                                  ? styles.barPresent
-                                  : day.submitted
-                                    ? styles.barPending
-                                    : styles.barAbsent
-                              }`}
-                              title={`Day ${day.day_number} · ${day.status} · ${day.date}`}
-                            >
-                              <span className={styles.graphBarDay}>{day.day_number}</span>
-                            </div>
-                            <span className={styles.graphLabel}>
-                              {day.score !== null && day.score !== undefined ? day.score : fmtShort(day.date)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  {/*__SEC2__*/}
-                </>
-              )}
-            </div>
-
-            <div className={styles.panelFooter}>
-              <span className={styles.footerNote}>
-                {detail ? `Requirements: ${detail.requirements.status}` : ''}
-              </span>
-              <button type="button" className={styles.secondaryButton} onClick={closeStudent}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </section>
+      </>}
+    </DeploymentDialog>
   );
 }
 
-export default SupervisorStudentProgress;
+export default function SupervisorStudentProgress() {
+  const [deployments, setDeployments] = useState(null);
+  const [deploymentRetry, setDeploymentRetry] = useState(0);
+  const [batchId, setBatchId] = useState('');
+  const [roster, setRoster] = useState(null);
+  const [rosterRetry, setRosterRetry] = useState(0);
+  const [search, setSearch] = useState('');
+  const [active, setActive] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getSupervisorBatches({ includeStudents: false, signal: controller.signal })
+      .then(({ batches }) => {
+        if (controller.signal.aborted) return;
+        setDeployments({ batches });
+        setBatchId(batches.length ? String(batches[0].request_id) : '');
+      })
+      .catch((error) => { if (!controller.signal.aborted) setDeployments({ error: error.message }); });
+    return () => controller.abort();
+  }, [deploymentRetry]);
+
+  useEffect(() => {
+    if (!batchId) return;
+    const controller = new AbortController();
+    getSupervisorBatchProgress(batchId, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setRoster({ data }); })
+      .catch((error) => { if (!controller.signal.aborted) setRoster({ error: error.message }); });
+    return () => controller.abort();
+  }, [batchId, rosterRetry]);
+
+  const students = roster?.data?.students ?? [];
+  const query = search.trim().toLowerCase();
+  const visible = students.filter((student) =>
+    fullName(student).toLowerCase().includes(query) || String(student.student_number ?? '').includes(query));
+  const error = deployments?.error || roster?.error;
+
+  return (
+    <section className={styles.wrapper} aria-labelledby="supervisor-student-progress-title">
+      <header className={styles.sectionHeader}>
+        <div>
+          <h1 id="supervisor-student-progress-title">Student Progress</h1>
+          <p>Review immersion hours, requirements, and journals by deployment.</p>
+        </div>
+        <div className={styles.headerActions}>
+          <ExportButton disabled={students.length === 0} onExport={(format) => exportSupervisorStudentProgress(format, batchId)}
+            message="Export progress for the selected deployment." />
+        </div>
+      </header>
+
+      {deployments?.batches?.length > 0 && <div className={styles.filters}>
+        <label>Deployment
+          <select value={batchId} onChange={(event) => {
+            setRoster(null);
+            setActive(null);
+            setSearch('');
+            setBatchId(event.target.value);
+          }}>
+            {deployments.batches.map((batch) => <option key={batch.request_id} value={batch.request_id}>{batch.batch_label}</option>)}
+          </select>
+        </label>
+        <label>Find a student
+          <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Name or student number" />
+        </label>
+      </div>}
+
+      {error ? <div className={styles.errorAlert} role="alert">
+        {error} <button type="button" className={styles.secondaryButton} onClick={() => {
+          if (deployments?.error) {
+            setDeployments(null);
+            setDeploymentRetry(deploymentRetry + 1);
+          } else {
+            setRoster(null);
+            setRosterRetry(rosterRetry + 1);
+          }
+        }}>Retry</button>
+      </div> : !deployments || (batchId && !roster) ? <Loading>Loading student progress…</Loading>
+        : visible.length === 0 ? <div className={styles.empty}>
+          <Users size={30} aria-hidden="true" />
+          <h3>{query ? 'No students match your search' : batchId ? 'No students in this deployment' : 'No deployments assigned yet'}</h3>
+        </div> : <div className={styles.studentGrid}>
+          {visible.map((student) => <button key={student.student_id} type="button" className={styles.studentCard} aria-haspopup="dialog"
+            onClick={() => setActive(student)}>
+            <span className={styles.cardNameCol}>
+              <strong className={styles.studentName}>{fullName(student)}</strong>
+              <span>{hoursLabel(student.hours)}</span>
+              {student.transferred && <span className={styles.noteText}>Transferred</span>}
+            </span>
+          </button>)}
+        </div>}
+
+      {active && <StudentDetail student={active} batch={roster.data.batch} onClose={() => setActive(null)} />}
+    </section>
+  );
+}

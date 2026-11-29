@@ -223,7 +223,6 @@
   border-style: dashed;
   background: #fbfcfd;
   color: #b6bec9;
-  cursor: default;
 }
 
 .dayRest:hover {
@@ -311,6 +310,52 @@
   color: #687386;
   font-size: 0.76rem;
   font-weight: 650;
+  padding: 5px 8px;
+  border: 1px solid var(--about-border);
+  border-radius: 7px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.legendItem:is(:hover, [aria-expanded="true"]) {
+  color: var(--about-maroon);
+  background: var(--about-blush);
+}
+
+.legendItem:focus-visible {
+  outline: 2px solid var(--about-maroon);
+  outline-offset: 2px;
+}
+
+.batchPicker {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 14px;
+  font-size: 0.8rem;
+  color: var(--about-muted);
+}
+
+.batchPicker select {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--about-border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--about-ink);
+  font: inherit;
+}
+
+.statusExplanation,
+.daySummary {
+  margin: 8px 0 0;
+  color: var(--about-muted);
+  font-size: 0.8rem;
+}
+
+.daySummary strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--about-ink);
 }
 
 .legendSwatch {

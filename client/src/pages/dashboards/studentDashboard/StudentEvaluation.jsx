@@ -38,6 +38,7 @@ function StarRating({ value, showValue = true }) {
 
 function StudentEvaluation() {
   const [evaluation, setEvaluation] = useState(null);
+  const [evaluations, setEvaluations] = useState([]);
   const [criteria, setCriteria] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -63,6 +64,7 @@ function StudentEvaluation() {
         ]);
         if (!cancelled) {
           setEvaluation(evalData.evaluation);
+          setEvaluations(evalData.evaluations || []);
           setCriteria(criteriaData.criteria || []);
         }
       } catch (e) {
@@ -196,6 +198,17 @@ function StudentEvaluation() {
       </div>
 
       {error && <div className={styles.error}>{error}</div>}
+      {evaluations.length > 1 && <label>Placement evaluation
+        <select value={evaluation.id} onChange={(event) => {
+          setEvaluation(evaluations.find(({ id }) => String(id) === event.target.value));
+          setSelectedCategory(null);
+          setAppealOpen(false);
+        }}>
+          {evaluations.map((record) => <option key={record.id} value={record.id}>
+            {record.partner_institution_name || 'Immersion evaluation'} · {new Date(record.created_at).toLocaleDateString('en-PH')}
+          </option>)}
+        </select>
+      </label>}
 
       <div className={styles.section}>
         <div className={styles.summaryCard}>

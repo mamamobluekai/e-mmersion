@@ -79,6 +79,11 @@ const links = [
     group: 'SYSTEM & SUPPORT',
   },
   {
+    to: '/dashboard/admin/profile-change-requests',
+    label: 'Profile Change Requests',
+    icon: User,
+  },
+  {
     to: '/dashboard/admin/access-logs',
     label: 'Access Logs',
     icon: Search,

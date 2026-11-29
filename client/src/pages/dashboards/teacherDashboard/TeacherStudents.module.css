@@ -92,6 +92,17 @@
   font-weight: 600;
 }
 
+.errorAlert button {
+  margin-left: auto;
+  padding: 6px 12px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 /* =========================
    CARD
    ========================= */
@@ -103,17 +114,6 @@
   border: 1px solid var(--about-border);
   border-radius: 18px;
   background: #fff;
-  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
-}
-
-.card::before {
-  content: none;
-}
-
-.card:hover {
-  transform: translateY(-2px);
-  border-color: #d7b8be;
-  box-shadow: 0 12px 26px rgb(23 32 51 / 7%);
 }
 
 .cardHeader {
@@ -146,11 +146,32 @@
 
 .toolbar {
   display: flex;
-  gap: 9px;
-  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  align-items: flex-end;
   padding: 15px 0;
   border-bottom: 1px solid var(--about-border);
   margin-bottom: 18px;
+}
+
+.selector {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--about-muted);
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.selector select {
+  width: min(100%, 24rem);
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid var(--about-border);
+  border-radius: 9px;
+  background: #fff;
+  color: var(--about-ink);
+  font: inherit;
 }
 
 .searchBox {
@@ -158,7 +179,8 @@
   display: flex;
   align-items: center;
   gap: 9px;
-  flex: 1;
+  flex: 1 1 16rem;
+  min-width: 0;
   max-width: 430px;
   height: 38px;
   padding: 0 38px 0 12px;
@@ -224,11 +246,10 @@
 
 .table {
   width: 100%;
-  min-width: 850px;
   border-collapse: collapse;
 }
 
-.table th {
+.table thead th {
   height: 44px;
   padding: 0 18px;
   color: var(--about-maroon);
@@ -241,12 +262,14 @@
   letter-spacing: 0.06em;
 }
 
-.table td {
-  padding: 12px 18px;
+.table :is(td, tbody th) {
+  padding: 12px clamp(6px, 1.5vw, 18px);
   color: var(--about-muted);
   border-bottom: 1px solid var(--about-border);
   font-size: 0.82rem;
   vertical-align: middle;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .table tbody tr {
@@ -257,17 +280,15 @@
   background: var(--about-blush);
 }
 
-.table tbody tr:last-child td {
+.table tbody tr:last-child > * {
   border-bottom: none;
 }
 
-.clickableRow {
-  cursor: pointer;
-}
-
-.clickableRow:focus-visible {
+.studentButton:focus-visible,
+.tableWrap:focus-visible,
+.selector select:focus-visible {
   outline: 2px solid var(--about-maroon);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 
 .idCell {
@@ -313,14 +334,46 @@
   font-weight: 780;
 }
 
-.studentCell strong {
-  display: block;
-  color: var(--about-ink);
+.studentButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--about-maroon);
+  font: inherit;
   font-size: 0.83rem;
   font-weight: 700;
+  text-align: left;
+  cursor: pointer;
 }
 
-.studentCell span {
+.studentName {
+  color: var(--about-ink);
+}
+
+.studentRow {
+  position: relative;
+}
+
+/* Let a pointer open the profile anywhere on the row using the same button. */
+.studentButton::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+}
+
+.studentRow:focus-within {
+  background: var(--about-blush);
+}
+
+.studentButton:hover {
+  text-decoration: underline;
+}
+
+.studentMeta {
+  display: block;
   color: var(--about-muted);
   font-size: 0.72rem;
 }
@@ -421,6 +474,22 @@
     max-width: none;
   }
 
+  .card {
+    padding: 14px 12px;
+  }
+
+  .table thead th {
+    padding: 0 6px;
+  }
+
+  .table .studentAvatar {
+    display: none;
+  }
+
+  .studentButton svg {
+    display: none;
+  }
+
   .toolbar {
     padding: 13px 0;
   }
@@ -445,6 +514,11 @@
    ========================================================= */
 
 html[data-theme='dark'] .page {
+  --about-muted: var(--wim-text-secondary);
+  --about-maroon: var(--wim-brand);
+  --about-ink: var(--wim-text-strong);
+  --about-blush: var(--wim-bg-raised);
+  --about-border: var(--wim-border);
   color: var(--wim-text);
 }
 
@@ -457,8 +531,7 @@ html[data-theme='dark'] .pageHeader p {
 }
 
 html[data-theme='dark'] .card,
-html[data-theme='dark'] .table th,
-html[data-theme='dark'] .table td {
+html[data-theme='dark'] .selector select {
   border-color: var(--wim-border);
   background: var(--wim-bg-surface);
 }

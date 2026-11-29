@@ -40,7 +40,7 @@ function computeActivityStatus(user) {
   }
 }
 
-const getPendingStudents = async (req, res) => {
+const getPendingStudents = async (req, res, exportReport = false) => {
   try {
     await ensureIntakeSchema();
     const { status, strand, activity } = req.query;
@@ -105,6 +105,7 @@ const getPendingStudents = async (req, res) => {
       filteredStudents = studentsWithActivity.filter((s) => s.activity_status === activity);
     }
 
+    if (exportReport === true) return sendCoordinatorExport(res, 'pendingStudents', filteredStudents, req.query.format);
     res.json({ students: filteredStudents });
   } catch (err) {
     console.error('Get pending students error:', err);
@@ -921,4 +922,5 @@ bulkRestoreStudents,
   getSpecialNeedsStudents,
   exportStudentList: (req, res) => getAllStudents(req, res, true),
   exportSpecialStudents: (req, res) => getSpecialNeedsStudents(req, res, true),
+  exportPendingStudents: (req, res) => getPendingStudents(req, res, true),
 };

@@ -9,7 +9,14 @@ export async function partnerDeploymentApi(role, path = '', body, method) {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(body ? { 'Content-Type': 'application/json' } : {}),
   };
-  const response = await fetch(`${API_BASE}/${role === 'supervisor' ? 'supervisor' : 'coordinator'}/partner-deployments${path}`, {
+  const base = {
+    student: 'student/placement',
+    teacher: 'attendance/teacher',
+    supervisor: 'supervisor/partner-deployments',
+    coordinator: 'coordinator/partner-deployments',
+    admin: 'coordinator/partner-deployments',
+  }[role];
+  const response = await fetch(`${API_BASE}/${base}${path}`, {
     credentials: 'include',
     method: requestMethod,
     headers: methodNeedsCsrf(requestMethod) ? withCsrf(headers) : headers,

@@ -389,6 +389,13 @@ async function archivePeriod(periodId, archivedBy) {
                 'pending_amendment', dr.schedule_amendment,
                 'student_assignments', COALESCE((SELECT jsonb_agg(to_jsonb(assignment) ORDER BY assignment.student_id)
                   FROM partner_student_assignments assignment WHERE assignment.deployment_request_id = dr.id), '[]'::jsonb),
+                'reassignments', COALESCE((SELECT jsonb_agg(to_jsonb(r) - 'reason' - 'review_notes' ORDER BY r.id)
+                  FROM student_reassignment_requests r WHERE r.status = 'approved'
+                    AND dr.id IN (r.from_deployment_request_id, r.to_deployment_request_id)), '[]'::jsonb),
+                'hours_adjustments', COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id)
+                  FROM student_hours_adjustments a WHERE a.deployment_request_id = dr.id), '[]'::jsonb),
+                'makeup_workdays', COALESCE((SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id)
+                  FROM student_makeup_workdays m WHERE m.teacher_batch_id = dr.teacher_batch_id), '[]'::jsonb),
                 'history', COALESCE((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id)
                   FROM partner_deployment_events e WHERE e.deployment_request_id = dr.id), '[]'::jsonb)
               ) END AS partner_deployment,

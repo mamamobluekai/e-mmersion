@@ -1,5 +1,4 @@
-const xlsx = require('xlsx');
-const { nowInManilaDateOnly } = require('../utils/manilaDate');
+const { sendSpreadsheetExport } = require('./spreadsheetExport.service');
 
 const dateFormat = new Intl.DateTimeFormat('en-PH', {
   timeZone: 'Asia/Manila', year: 'numeric', month: 'short', day: 'numeric',
@@ -46,6 +45,21 @@ const reports = {
       ['Strand', 23, (row) => row.strand],
     ],
   },
+  pendingStudents: {
+    sheetName: 'Pending Students',
+    filename: 'pending-students',
+    columns: [
+      ['Student', 32, studentName],
+      ['Student ID', 18, studentNumber],
+      ['Email', 36, (row) => row.email],
+      ['Grade', 10, (row) => row.grade_level],
+      ['Section', 20, (row) => row.section],
+      ['Strand', 23, trackStrand],
+      ['Activity Status', 22, (row) => row.activity_label || row.activity_status],
+      ['Days Since Login', 16, (row) => row.days_since_login ?? ''],
+      ['Date Created', 17, (row) => formatDate(row.created_at)],
+    ],
+  },
   requirements: {
     sheetName: 'Student Requirements',
     filename: 'student-requirements',
@@ -63,36 +77,8 @@ const reports = {
   },
 };
 
-function csvCell(value) {
-  let text = String(value);
-  // Keep free-form student and staff fields from being evaluated as formulas.
-  if (typeof value === 'string' && /^(?:[\t\r\n]|\s*[=+\-@＝＋－＠])/u.test(text)) text = `'${text}`;
-  return `"${text.replace(/"/g, '""')}"`;
-}
-
-function sendCoordinatorExport(res, report, rows, format = 'xlsx') {
-  if (format !== 'xlsx' && format !== 'csv') {
-    return res.status(400).json({ error: 'Choose Excel or CSV as the export format.' });
-  }
-  const { sheetName, filename, columns } = reports[report];
-  const table = [
-    columns.map(([header]) => header),
-    ...rows.map((row) => columns.map(([, , value]) => value(row) ?? '')),
-  ];
-  res.set('Cache-Control', 'private, no-store');
-  res.attachment(`${filename}-${nowInManilaDateOnly()}.${format}`);
-  if (format === 'csv') {
-    const csv = table.map((row) => row.map(csvCell).join(',')).join('\r\n');
-    return res.send(`\uFEFF${csv}\r\n`);
-  }
-
-  const sheet = xlsx.utils.aoa_to_sheet(table);
-  sheet['!cols'] = columns.map(([, wch]) => ({ wch }));
-  sheet['!autofilter'] = { ref: sheet['!ref'] };
-  const workbook = xlsx.utils.book_new();
-  xlsx.utils.book_append_sheet(workbook, sheet, sheetName);
-  const buffer = xlsx.write(workbook, { bookType: 'xlsx', type: 'buffer', compression: true });
-  res.send(buffer);
+function sendCoordinatorExport(res, report, rows, format) {
+  return sendSpreadsheetExport(res, reports[report], rows, format);
 }
 
 module.exports = { sendCoordinatorExport, studentName };

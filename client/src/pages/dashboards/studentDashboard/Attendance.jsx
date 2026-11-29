@@ -18,6 +18,7 @@ import { API_BASE } from '../../../config/api';
 import styles from './Attendance.module.css';
 
 const TZ_LABEL = 'Asia/Manila';
+const hourFormat = new Intl.NumberFormat('en-PH', { maximumFractionDigits: 2 });
 
 function nowPartsInTz(tz) {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -340,10 +341,11 @@ function buildScheduleDays(schedules) {
 
       days.push({
         key: date,
-        dayNumber: scheduleDayNumber,
+        dayNumber: scheduleItem.day_numbers?.[date] ?? scheduleDayNumber,
         date,
         batchId: scheduleItem.teacher_batch_id,
         batchLabel: scheduleItem.batch_label,
+        isMakeup: scheduleItem.makeup_dates?.includes(date),
         supervisorName:
           scheduleItem.supervisor_first_name &&
           scheduleItem.supervisor_last_name
@@ -398,10 +400,11 @@ function TrashIcon({ size = 14 }) {
   );
 }
 
-function Attendance() {
+function Attendance({ makeup, onAttendanceChanged }) {
   const { token } = useAuth();
   const [searchParams] = useSearchParams();
   const requestedDay = searchParams.get('date');
+  const makeupScheduleKey = makeup?.upcomingDays.map(({ date }) => date).join(',') || '';
 
   const [loading, setLoading] = useState(true);
   const [access, setAccess] = useState(null);
@@ -604,7 +607,7 @@ function Attendance() {
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, makeupScheduleKey]);
 
   const flash = (type, text) => {
     setNotice({
@@ -695,6 +698,7 @@ function Attendance() {
       );
 
       refresh();
+      void onAttendanceChanged?.();
     } catch (err) {
       flash(
         'error',
@@ -1162,6 +1166,19 @@ const openAppeal = (
         )}
       </div>
 
+      {makeup && (makeup.missedHours > 0 || makeup.scheduledHours > 0) && <section className={styles.makeupHours} aria-labelledby="makeup-hours-title">
+        <h3 id="makeup-hours-title">Make-up hours</h3>
+        <dl>
+          <div><dt>Hours missed</dt><dd>{hourFormat.format(makeup.missedHours)} h</dd></div>
+          <div><dt>Make-up hours scheduled</dt><dd>{hourFormat.format(makeup.scheduledHours)} h</dd></div>
+          <div><dt>Hours still to schedule</dt><dd>{hourFormat.format(makeup.unscheduledHours)} h</dd></div>
+        </dl>
+        {makeup.unscheduledHours > 0 && <p>Your teacher or supervisor can add make-up dates for these hours.</p>}
+        {makeup.upcomingDays.length > 0 && <ul aria-label="Scheduled make-up dates">
+          {makeup.upcomingDays.map(({ date, hours }) => <li key={date}>{formatDateLabel(date)} · {hourFormat.format(hours)} h</li>)}
+        </ul>}
+      </section>}
+
       <div className={styles.card}>
 
         {pushSupported && (
@@ -1522,7 +1539,7 @@ const openAppeal = (
                               {isExpanded ? '▾' : '▸'}
                             </span>
                             <span className={styles.dayDayCol}>
-                              <span className={styles.dayNumber}>Day {day.dayNumber}</span>
+                              <span className={styles.dayNumber}>Day {day.dayNumber}{day.isMakeup && ' · Make-up'}</span>
                               <span className={styles.dayDate}>
                                 {formatDateLabel(day.date)}
                               </span>

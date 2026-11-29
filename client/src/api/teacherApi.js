@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { API_BASE } from '../config/api';
+import { downloadReport } from './downloadReport';
 
 function authHeaders(token) {
   return { Authorization: `Bearer ${token}` };
@@ -11,9 +12,10 @@ function getToken() {
 
 /* ---------------- Teacher Partner Institution ---------------- */
 
-export async function getMyPartnerInstitutions(token) {
+export async function getMyPartnerInstitutions(token, signal) {
   const res = await axios.get(`${API_BASE}/coordinator/teacher-partner-institutions/me`, {
     headers: authHeaders(token),
+    signal,
   });
   return res.data;
 }
@@ -26,9 +28,27 @@ export async function getTeacherInstitutionOverview(institutionId, token, signal
   return res.data;
 }
 
-export async function getPartnerInstitutionStudents(institutionId, token) {
+export async function getTeacherPartnerInstitution(institutionId, token, signal) {
+  const res = await axios.get(`${API_BASE}/coordinator/teacher-partner-institutions/${institutionId}`, {
+    headers: authHeaders(token),
+    signal,
+  });
+  return res.data;
+}
+
+export async function getPartnerInstitutionStudents(institutionId, token, signal) {
   const res = await axios.get(`${API_BASE}/coordinator/partner-institutions/${institutionId}/students`, {
     headers: authHeaders(token),
+    params: { view: 'roster' },
+    signal,
+  });
+  return res.data;
+}
+
+export async function getPartnerInstitutionStudent(institutionId, batchId, studentId, token, signal) {
+  const res = await axios.get(`${API_BASE}/coordinator/partner-institutions/${institutionId}/batches/${batchId}/students/${studentId}`, {
+    headers: authHeaders(token),
+    signal,
   });
   return res.data;
 }
@@ -50,9 +70,10 @@ export async function getTeacherBatchStudents(batchId, token) {
   return res.data;
 }
 
-export async function getTeacherReportsConcerns(token) {
+export async function getTeacherReportsConcerns(token, signal) {
   const res = await axios.get(`${API_BASE}/coordinator/teacher/reports-concerns`, {
     headers: authHeaders(token),
+    signal,
   });
   return res.data;
 }
@@ -109,6 +130,10 @@ export async function getBatchAttendanceReport(batchId, token, signal) {
     signal,
   });
   return res.data;
+}
+
+export function exportTeacherAttendance(batchId, token, format) {
+  return downloadReport(`/attendance/teacher/batch/${batchId}/report/export`, {}, 'scheduled-attendance', format, token);
 }
 
 export async function getBatchStats(batchId, date, token) {
@@ -168,9 +193,10 @@ export async function getFileById(id) {
 
 /* ---------------- Documentation ---------------- */
 
-export async function getInstitutionDailyDocSummary(institutionId, token, signal) {
+export async function getInstitutionDailyDocSummary(institutionId, token, signal, batchId) {
   const res = await axios.get(`${API_BASE}/documentation/partner-institutions/${institutionId}/summary`, {
     headers: authHeaders(token),
+    params: { batchId },
     signal,
   });
   return res.data;

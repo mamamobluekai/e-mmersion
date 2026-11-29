@@ -75,11 +75,11 @@ async function createNotification({
   entityType = null,
   entityId = null,
   eventKey = null,
-}) {
+}, { db = pool } = {}) {
   if (!userId) return null;
-  await ensureNotificationSchema();
+  if (db === pool) await ensureNotificationSchema();
 
-  const result = await pool.query(
+  const result = await db.query(
     `INSERT INTO notifications
       (user_id, title, message, type, category, priority, action_url,
        related_user_id, entity_type, entity_id, event_key)
@@ -92,7 +92,7 @@ async function createNotification({
   );
 
   const notification = result.rows[0] || null;
-  if (notification) await emitToUser(userId, notification);
+  if (notification && db === pool) await emitToUser(userId, notification);
   return notification;
 }
 
@@ -191,6 +191,7 @@ async function deleteAllNotifications(userId) {
 
 module.exports = {
   ensureNotificationSchema,
+  emitToUser,
   refreshUserNotifications,
   createNotification,
   notifyUsers,

@@ -52,6 +52,7 @@ export function useTeacherAttendanceReport({ batchId: batchIdOverride, enabled =
   return {
     dates: report.dates || [],
     records: report.records || [],
+    today: report.today,
     rows,
     loading,
     refreshing,

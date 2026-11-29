@@ -15,6 +15,7 @@ import About from '../About';
 import SpecialStudents from './SpecialStudents';
 import DeploymentBatches from './DeploymentBatches';
 import ImmersionFeedbackCriteria from './ImmersionFeedbackCriteria';
+import CoordinatorReassignments from './CoordinatorReassignments';
 
 function CoordinatorDashboard({ user, onLogout }) {
   return (
@@ -35,6 +36,7 @@ function CoordinatorDashboard({ user, onLogout }) {
          <Route path="evaluation-criteria" element={<ImmersionFeedbackCriteria />} />
          <Route path="supervisors" element={<Navigate to="/dashboard/coordinator/partner-institutions" replace />} />
          <Route path="deployment" element={<PartnerDeployments />} />
+         <Route path="reassignments" element={<CoordinatorReassignments />} />
          <Route path="deployment/:requestId/students" element={<ChooseStudentsPage />} />
          <Route path="deployment/monitoring" element={<Navigate to="/dashboard/coordinator/deployment" replace />} />
 

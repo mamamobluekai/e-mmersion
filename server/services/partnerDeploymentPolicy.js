@@ -9,6 +9,7 @@ function requireThat(condition, message, status = 400) {
 }
 
 function positiveId(value) {
+  requireThat(typeof value === 'number' || typeof value === 'string' && /^\d+$/.test(value), 'Select a valid record.');
   const id = Number(value);
   requireThat(Number.isInteger(id) && id > 0 && id <= 2147483647, 'Select a valid record.');
   return id;

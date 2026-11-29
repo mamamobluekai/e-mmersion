@@ -1,162 +1,291 @@
-/* =========================================================
-   SUPERVISOR PARTNER INSTITUTIONS
-   ========================================================= */
-
 .page {
-  padding: 24px;
-  max-width: 1400px;
-  margin: 0 auto;
+  composes: page from '../About.module.css';
+  container: partner-institutions / inline-size;
+  display: grid;
+  gap: clamp(16px, 2.5vw, 26px);
+  padding-bottom: 28px;
 }
 
 .header {
-  margin-bottom: 24px;
+  display: grid;
+  place-items: center;
+  padding: clamp(22px, 4vw, 40px) 20px;
+  border: 1px solid var(--about-border);
+  border-radius: 18px;
+  background: linear-gradient(140deg, #fff 25%, var(--about-blush));
+}
+
+.headerContent {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.headerIcon,
+.cardIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--about-maroon);
+  background: var(--about-blush);
+}
+
+.headerIcon {
+  width: 49px;
+  height: 49px;
+  border: 1px solid var(--about-border);
+  border-radius: 13px;
 }
 
 .header h1 {
-  margin: 0 0 4px;
-  font-size: 28px;
-  font-weight: 700;
-  color: #111;
+  margin: 0;
+  font-size: clamp(1.7rem, 3.5vw, 2.3rem);
+  line-height: 1.14;
+  letter-spacing: -0.035em;
 }
 
 .header p {
-  margin: 0;
-  color: #666;
-  font-size: 15px;
+  max-width: 525px;
+  margin: 7px 0 0;
+  color: var(--about-muted);
+  font-size: 0.9rem;
+  line-height: 1.6;
 }
 
-.searchBar {
-  margin-bottom: 24px;
+.toolbar,
+.views,
+.cardActions,
+.filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
-.searchInput {
-  width: 100%;
-  max-width: 400px;
-  padding: 12px 16px;
-  border: 1px solid #ddd;
+.toolbar {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.toolbar:not(:has(.search)) {
+  justify-content: center;
+}
+
+.views {
+  min-width: 0;
+  justify-content: center;
+  padding: 4px;
+  border: 1px solid var(--about-border);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.views button,
+.primary,
+.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 7px 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--about-muted);
+  font: inherit;
+  font-size: 0.81rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.views button:hover,
+.views button[aria-current],
+.secondary:hover {
+  background: var(--about-blush);
+  color: var(--about-maroon);
+}
+
+.views button[aria-current] {
+  border-color: var(--about-border);
+}
+
+.search {
+  display: flex;
+  flex: 1 1 225px;
+  max-width: 320px;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 11px;
+  border: 1px solid var(--about-border);
   border-radius: 10px;
-  font-size: 15px;
-  transition: border-color 0.2s, box-shadow 0.2s;
+  color: var(--about-muted);
+  background: #fff;
 }
 
-.searchInput:focus {
-  outline: none;
-  border-color: #8b1e2d;
-  box-shadow: 0 0 0 3px rgba(139, 30, 45, 0.15);
+.search input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--about-ink);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.page button:focus-visible,
+.search:focus-within {
+  outline: 2px solid var(--about-maroon);
+  outline-offset: 2px;
 }
 
 .grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
-  gap: 20px;
-}
-
-.approvedDeployments {
-  margin-top: 24px;
-}
-
-.card {
-  background: #fff;
-  border: 1px solid #eee;
-  border-radius: 14px;
-  overflow: hidden;
-  transition: box-shadow 0.2s, border-color 0.2s;
-}
-
-.card:hover {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
-  border-color: #ddd;
-}
-
-.cardHeader {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  padding: 20px 20px 12px;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 16px;
 }
 
-.instInfo {
-  flex: 1;
-  min-width: 0;
-}
-
-.instName {
-  margin: 0 0 6px;
-  font-size: 18px;
-  font-weight: 700;
-  color: #111;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.instMeta {
+.card {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 13px;
-  color: #666;
-}
-
-.expandBtn {
-  padding: 8px 14px;
-  border: 1px solid #8b1e2d;
-  border-radius: 8px;
+  flex: 1 1 300px;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  max-width: 510px;
+  padding: 19px;
+  border: 1px solid var(--about-border);
+  border-radius: 14px;
   background: #fff;
-  color: #8b1e2d;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.2s;
-  white-space: nowrap;
 }
 
-.expandBtn:hover {
-  background: #8b1e2d;
+.cardHeading,
+.address {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.cardIcon {
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+}
+
+.cardHeading h2 {
+  margin: 1px 0 4px;
+  font-size: 1.07rem;
+  line-height: 1.35;
+}
+
+.cardHeading p,
+.address,
+.rosterCaption {
+  margin: 0;
+  color: var(--about-muted);
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.address svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--about-maroon);
+}
+
+.cardActions {
+  justify-content: space-between;
+  margin-top: auto;
+}
+
+.primary {
+  border-color: var(--about-maroon);
+  background: var(--about-maroon);
   color: #fff;
 }
 
+.primary:hover {
+  background: #741725;
+}
+
+.secondary {
+  border-color: var(--about-border);
+  background: #fff;
+  color: var(--about-maroon);
+}
+
+.state,
+.filter {
+  margin: 0;
+  padding: 15px 17px;
+  border: 1px solid var(--about-border);
+  border-radius: 12px;
+  background: var(--about-blush);
+  color: var(--about-muted);
+  font-size: 0.88rem;
+}
+
+.state {
+  text-align: center;
+}
+
+.state button {
+  margin-top: 10px;
+}
+
+.deploymentSection {
+  display: grid;
+  gap: 14px;
+}
+
+.filter {
+  justify-content: space-between;
+}
+
 .studentList {
-  border-top: 1px solid #f0f0f0;
-  max-height: 300px;
-  overflow-y: auto;
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
 }
 
 .studentRow {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  padding: 12px 20px;
-  border: none;
-  background: transparent;
+  min-height: 52px;
+  padding: 9px;
+  border: 1px solid var(--about-border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--about-ink);
+  font: inherit;
+  font-size: 0.85rem;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.15s;
 }
 
 .studentRow:hover {
-  background: #fafafa;
-}
-
-.studentRow:not(:last-child) {
-  border-bottom: 1px solid #f5f5f5;
+  background: var(--about-blush);
 }
 
 .studentAvatar {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: #f0eaea;
-  color: #8b1e2d;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 16px;
-  flex-shrink: 0;
+  display: grid;
+  width: 35px;
+  height: 35px;
+  place-items: center;
   overflow: hidden;
+  border-radius: 50%;
+  background: var(--about-blush);
+  color: var(--about-maroon);
+  font-weight: 700;
 }
 
 .studentAvatar img {
@@ -165,72 +294,68 @@
   object-fit: cover;
 }
 
-.studentInfo {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
+.studentIdentity {
+  display: grid;
   gap: 2px;
+  min-width: 0;
 }
 
-.studentName {
-  font-weight: 600;
-  font-size: 14px;
-  color: #111;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.studentIdentity small {
+  color: var(--about-muted);
 }
 
-.studentMeta {
-  font-size: 12px;
-  color: #888;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.studentProgress {
-  flex-shrink: 0;
+.studentArrow {
+  color: var(--about-maroon);
 }
 
 .progressBadge {
-  padding: 4px 10px;
+  padding: 4px 8px;
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: capitalize;
-  background: #fff3e0;
-  color: #e65100;
+  background: #fff3df;
+  color: #87450a;
+  font-size: 0.72rem;
+  font-weight: 640;
 }
 
-.progressBadge.approved {
-  background: #e8f5e9;
-  color: #2e7d32;
+.progressBadge[data-status="approved"] {
+  background: #eaf8ef;
+  color: #166534;
 }
 
-.progressBadge.pending {
-  background: #fff3e0;
-  color: #e65100;
+.progressBadge[data-status="rejected"] {
+  background: #fce8eb;
+  color: #9f1d31;
 }
 
-.progressBadge.rejected {
-  background: #fdeaea;
-  color: #c62828;
-}
-
-.subText {
-  margin-top: 8px;
-  font-size: 14px;
-  color: #888;
-}
-
-@media (max-width: 768px) {
-  .page {
-    padding: 16px;
+@container partner-institutions (max-width: 740px) {
+  .toolbar {
+    justify-content: center;
   }
 
-  .grid {
-    grid-template-columns: 1fr;
+  .search {
+    max-width: 510px;
+  }
+}
+
+@media (max-width: 520px) {
+  .views,
+  .search {
+    width: 100%;
+  }
+
+  .views button {
+    flex: 1 1 auto;
+  }
+
+  .card {
+    padding: 15px;
+  }
+
+  .studentRow {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .studentArrow {
+    display: none;
   }
 }

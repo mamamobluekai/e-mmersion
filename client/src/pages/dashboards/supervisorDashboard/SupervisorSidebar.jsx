@@ -6,6 +6,7 @@ import {
   Upload,
   Building2,
   CalendarDays,
+  CalendarPlus,
   UsersRound,
   ClipboardPenLine,
   ScrollText,
@@ -44,6 +45,11 @@ const links = [
     label: 'Student Attendance',
     icon: CalendarDays,
     group: 'Immersion Proper',
+  },
+  {
+    to: '/dashboard/supervisor/makeup-workdays',
+    label: 'Make-up Workdays',
+    icon: CalendarPlus,
   },
   {
     to: '/dashboard/supervisor/student-progress',

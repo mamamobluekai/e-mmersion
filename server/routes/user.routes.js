@@ -32,6 +32,8 @@ const {
 } = require('../controllers/userProfile.controller');
 const { acceptTerms } = require('../controllers/terms.controller');
 const deviceSecurityRoutes = require('./deviceSecurity.routes');
+const authorize = require('../middleware/authorizeRole');
+const profileChanges = require('../controllers/profileChange.controller');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -88,6 +90,8 @@ router.post('/activation/set-password', writeLimiter, setActivationPassword);
 router.post('/terms/accept', acceptTerms);
 
 router.get('/profile', getMyProfile);
+router.get('/profile/change-requests', authorize('student', 'teacher', 'coordinator', 'supervisor'), profileChanges.mine);
+router.post('/profile/change-requests', authorize('student', 'teacher', 'coordinator', 'supervisor'), writeLimiter, profileChanges.submit);
 router.put('/profile', updateMyProfile);
 router.patch('/profile/password', changeMyPassword);
 router.post('/profile/picture', upload.single('photo'), uploadMyProfilePicture);

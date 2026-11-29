@@ -18,6 +18,7 @@ const authenticate = require('../middleware/verifyToken');
 const authorize = require('../middleware/authorizeRole');
 const { getStudentJourney } = require('../services/studentJourney.service');
 const { requireImmersion, requirePostImmersion } = require('../middleware/studentJourneyAccess');
+const { requestReassignment, listReassignmentRequests } = require('../controllers/coordinatorControllers/partnerDeployment.controller');
 
 const router = express.Router();
 const uploadMemory = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
@@ -36,6 +37,8 @@ router.get('/journey', authorize('student'), async (req, res) => {
 });
 router.get('/progress', authorize('student'), requirePostImmersion, getProgress);
 router.get('/placement/me', authorize('student'), requireImmersion, getMyPlacementInfo);
+router.get('/placement/reassignments', authorize('student'), listReassignmentRequests);
+router.post('/placement/reassignments', authorize('student'), requireImmersion, requestReassignment);
 router.put('/requirements/me', authorize('student'), upsertRequirements);
 router.put('/requirements/me/partner-preference', authorize('student'), updatePartnerPreference);
 router.post('/requirements/me/submit', authorize('student'), submitRequirements);

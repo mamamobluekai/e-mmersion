@@ -2,7 +2,9 @@ const pool = require('../../db');
 const { isDeepStrictEqual } = require('node:util');
 const { isValidManilaDate, nowInManilaDateOnly } = require('../../utils/manilaDate');
 const { loadExcludedDates } = require('../../utils/immersionDays');
-const { createNotification } = require('../../services/notification.service');
+const { createNotification, ensureNotificationSchema, emitToUser } = require('../../services/notification.service');
+const { getStudentSchedules, getStudentSchedulesByStudent } = require('../teacherControllers/immersionSchedule.controller');
+const { attendanceCredit, roundHours } = require('../../services/studentPlacementHours');
 const { getIO } = require('../../sockets');
 const { getActiveDocumentTypes, ensureRequirementReviewSchema } = require('./regexes/requirementsHelpers');
 const {
@@ -49,11 +51,6 @@ const affiliations = `
   SELECT institution_id, supervisor_user_id FROM partner_institution_supervisor_history WHERE ended_at IS NULL
   UNION
   SELECT institution_id, supervisor_user_id FROM partner_deployment_supervisors`;
-
-async function getGlobalRequiredHours() {
-  const { rows: [settings] } = await pool.query('SELECT required_hours FROM system_settings WHERE id = 1');
-  return settings?.required_hours || 80;
-}
 
 const requestDetails = `
   SELECT dr.id, dr.coordinator_id, dr.supervisor_id, dr.teacher_id, dr.immersion_period_id, dr.teacher_batch_id, dr.coordinator_batch_id,
@@ -141,6 +138,7 @@ const availableForAssignment = `
 
 function endpoint(handler) {
   return async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
     try {
       res.json(await handler(req));
     } catch (error) {
@@ -149,7 +147,7 @@ function endpoint(handler) {
         return res.status(409).json({ error: 'A selected student already has an open assignment.' });
       }
       if (error.code === '42P01' || error.code === '42703') {
-        return res.status(503).json({ error: 'Partner deployments require database migrations 044 through 047.' });
+        return res.status(503).json({ error: 'Partner deployments require the latest database migrations.' });
       }
       console.error('Partner deployments:', error);
       return res.status(500).json({ error: 'Unable to process the deployment. Please try again.' });
@@ -194,12 +192,31 @@ function canSee(req, row) {
 
 async function scope(client, req, lock = false) {
   const id = positiveId(req.params.id);
-  const { rows: [row] } = await client.query(
-    `${requestDetails} WHERE dr.id = $1 AND dr.workflow_version = 2 ${lock ? 'FOR UPDATE OF dr' : ''}`, [id]);
-  requireThat(row && canSee(req, row) && (req.user.role !== 'supervisor' || row.original_proposal), 'Deployment request not found.', 404);
-  if (lock) requireThat(Number(req.body.revision) === row.revision,
+  const supervisor = req.user.role === 'supervisor';
+  const { rows: [row] } = await client.query(`${requestDetails}
+    WHERE dr.id = $1 AND dr.workflow_version = 2
+      AND ($2::int IS NULL OR (dr.supervisor_id = $2 AND dr.status <> 'draft' AND dr.original_proposal IS NOT NULL))
+      AND ($3::int IS NULL OR dr.coordinator_id = $3)
+    ${lock ? 'FOR UPDATE OF dr' : ''}`,
+  [id, supervisor ? req.user.id : null, req.user.role === 'coordinator' ? req.user.id : null]);
+  requireThat(row && canSee(req, row), 'Deployment request not found.', 404);
+  const revision = req.body?.revision;
+  if (lock) requireThat((Number.isInteger(revision) || typeof revision === 'string' && /^\d+$/.test(revision)) &&
+    Number(revision) === row.revision,
     'This request changed. Refresh it and try again.', 409);
   return row;
+}
+
+function visibleRequest(req, row) {
+  const request = classify(row);
+  if (req.user.role !== 'supervisor') return request;
+  delete request.teacher_user_ids;
+  for (const field of ['proposal', 'original_proposal', 'previous_proposal', 'counterproposal', 'confirmed_schedule', 'schedule_amendment']) {
+    if (!request[field]) continue;
+    const { student_ids, ...terms } = request[field];
+    request[field] = terms;
+  }
+  return request;
 }
 
 async function event(client, row, actor, action, before, after, reason = null) {
@@ -304,7 +321,7 @@ const options = endpoint(async (req) => {
     requireThat(row.status === 'pending', 'This proposal has already been reviewed.', 409);
   }
   const partnerId = req.query.partner ? positiveId(req.query.partner) : null;
-  const [teachers, supervisors, strands, authorised] = await Promise.all([
+  const [teachers, supervisors, strands, authorised, requiredHours] = await Promise.all([
     pool.query(`
       SELECT t.id, concat_ws(' ', t.first_name, t.last_name) AS name
       FROM teachers t JOIN users u ON u.id = t.user_id WHERE u.role = 'teacher' AND ${activeAccount} ORDER BY name`),
@@ -322,10 +339,11 @@ const options = endpoint(async (req) => {
       LEFT JOIN partner_institution_supervisor_history h
         ON h.institution_id = a.institution_id AND h.supervisor_user_id = a.supervisor_user_id AND h.ended_at IS NULL
       WHERE a.institution_id = $1`, [partnerId]) : { rows: [] },
+    getRequiredHours(),
   ]);
   return { teachers: teachers.rows, supervisors: supervisors.rows, strands,
     authorised: authorised.rows, today: nowInManilaDateOnly(), earliest: dateAfter(nowInManilaDateOnly(), 7),
-    standard_schedule: standardSchedule };
+    standard_schedule: { required_hours: requiredHours, daily_hours: CREDITABLE_HOURS_PER_DAY, windows: defaultWindows } };
 });
 
 const partners = endpoint(async (req) => {
@@ -455,10 +473,10 @@ const list = endpoint(async (req) => {
     WHERE dr.workflow_version = 2 AND ($1::int IS NULL OR dr.coordinator_id = $1)
       AND ($2::int IS NULL OR dr.supervisor_id = $2)
       AND ($3::int IS NULL OR dr.partner_institution_id = $3)
-      AND ($2::int IS NULL OR dr.original_proposal IS NOT NULL)
+      AND ($2::int IS NULL OR (dr.status <> 'draft' AND dr.original_proposal IS NOT NULL))
     ORDER BY dr.created_at DESC, dr.id DESC`,
   [req.user.role === 'coordinator' ? req.user.id : null, req.user.role === 'supervisor' ? req.user.id : null, partner]);
-  const requests = rows.map((row) => classify(row)).filter((row) =>
+  const requests = rows.map((row) => visibleRequest(req, row)).filter((row) =>
     (!status || row.status === status) &&
     (stage === 'history' ? !row.requesting_stage : !hasRequestingStage || row.requesting_stage === stage));
   return { requests };
@@ -468,14 +486,27 @@ async function getRoster(client, batchId) {
   if (!batchId) return [];
   const { rows } = await client.query(`
     SELECT s.id, s.user_id, s.first_name, s.last_name, s.track_strand, s.section,
-      tbs.deployment_started_on, tbs.deployment_ended_on
+      tbs.deployment_started_on, tbs.deployment_ended_on,
+      COALESCE(target.new_hours, transfer_target.hours, (dr.confirmed_schedule->>'required_hours')::numeric, ip.required_hours) AS required_hours,
+      EXISTS (SELECT 1 FROM student_reassignment_requests r WHERE r.student_id = s.id
+        AND r.from_deployment_request_id = dr.id AND r.status = 'approved') AS transferred
     FROM teacher_batch_students tbs JOIN students s ON s.id = tbs.student_id
+    LEFT JOIN deployment_requests dr ON dr.teacher_batch_id = tbs.teacher_batch_id AND dr.workflow_version = 2
+    LEFT JOIN immersion_periods ip ON ip.id = dr.immersion_period_id
+    LEFT JOIN LATERAL (SELECT sha.new_hours FROM student_hours_adjustments sha
+      WHERE sha.student_id = s.id AND sha.immersion_period_id = dr.immersion_period_id
+      ORDER BY sha.id DESC LIMIT 1) target ON true
+    LEFT JOIN LATERAL (SELECT COALESCE(r.required_hours_at_transfer, (origin.confirmed_schedule->>'required_hours')::numeric) AS hours
+      FROM student_reassignment_requests r JOIN deployment_requests origin ON origin.id = r.from_deployment_request_id
+      WHERE r.student_id = s.id AND r.status = 'approved' AND origin.immersion_period_id = dr.immersion_period_id
+      ORDER BY r.reviewed_at NULLS LAST, r.id LIMIT 1) transfer_target ON true
     WHERE tbs.teacher_batch_id = $1 ORDER BY s.last_name, s.first_name`, [batchId]);
   return rows;
 }
 
 const detail = endpoint(async (req) => {
   const row = await scope(pool, req);
+  const supervisor = req.user.role === 'supervisor';
   const [roster, history, strands] = await Promise.all([
     getRoster(pool, row.teacher_batch_id),
     pool.query(`SELECT e.id, e.actor_id, e.action, e.reason, e.created_at, e.before_state, e.after_state, u.role AS actor_role,
@@ -487,17 +518,24 @@ const detail = endpoint(async (req) => {
       LEFT JOIN coordinators c ON c.user_id = u.id
       LEFT JOIN supervisors sv ON sv.user_id = u.id
       LEFT JOIN admins a ON a.user_id = u.id
-      WHERE e.deployment_request_id = $1 AND ($2::boolean OR e.action NOT IN ('student_allocated','student_withdrawn','student_replaced'))
-      ORDER BY e.id DESC`, [row.id, req.user.role !== 'supervisor']),
+      WHERE e.deployment_request_id = $1 AND ($2::boolean OR e.action = ANY($3::text[]))
+      ORDER BY e.id DESC`, [row.id, !supervisor, ['submitted', 'resubmitted', 'approved', 'rejected', 'cancelled',
+      'revision_requested', 'counterproposal_submitted', 'counterproposal_accepted', 'counterproposal_rejected',
+      'students_submitted', 'students_resubmitted', 'students_reviewed', 'batch_deployed',
+      'amendment_proposed', 'amendment_accepted', 'amendment_rejected']]),
     catalog(pool),
   ]);
-  const ids = row.proposal?.student_ids || [];
+  const ids = supervisor ? [] : row.proposal?.student_ids || [];
   const proposed = ids.length ? await pool.query(
     'SELECT id, first_name, last_name, track_strand FROM students WHERE id = ANY($1::int[]) ORDER BY last_name, first_name', [ids]) : { rows: [] };
   const active = roster.filter((student) => !student.deployment_ended_on).length;
   const seats = row.confirmed_schedule?.capacity || 0;
-  return { request: classify(row), roster: req.user.role === 'supervisor' ? roster.filter((student) => !student.deployment_ended_on) : roster,
-    history: history.rows, proposed_students: proposed.rows, strands, active, remaining: Math.max(0, seats - active),
+  const events = supervisor ? history.rows.map(({ before_state, after_state, ...entry }) => {
+    const { start, end, capacity } = after_state?.schedule || after_state || {};
+    return { ...entry, after_state: start && end ? { start, end, capacity } : null };
+  }) : history.rows;
+  return { request: visibleRequest(req, row), roster: supervisor ? roster.filter((student) => !student.deployment_ended_on) : roster,
+    history: events, proposed_students: proposed.rows, strands, active, remaining: Math.max(0, seats - active),
     allocation_status: !active ? 'not_started' : active >= seats ? 'fully_filled' : 'partially_filled' };
 });
 
@@ -654,7 +692,11 @@ async function validateSchedule(client, row, input, blocked, previous, requireNo
   const period = await schoolPeriod(client, row.immersion_period_id);
   const extraBlocked = input.excluded_dates || [];
   const requiredHours = await getRequiredHours();
-  const dates = buildFixedDurationDates({ start: input.start, blocked, extraBlocked, period, previous, today, requireNotice, requiredHours });
+  const additionalDays = previous ? Number(input.additional_workdays ?? 0) : 0;
+  requireThat(Number.isInteger(additionalDays) && additionalDays >= 0 && additionalDays <= 125,
+    'Enter a whole number of additional workdays from 0 to 125.');
+  const dates = buildFixedDurationDates({ start: input.start, blocked, extraBlocked, period, previous, today, requireNotice,
+    requiredHours: requiredHours + additionalDays * CREDITABLE_HOURS_PER_DAY });
   const seats = capacity(input.capacity);
   const { strands, caps } = acceptedStrands(input.strands, await catalog(client), seats, input.caps);
   const roster = (await getRoster(client, row.teacher_batch_id)).filter((student) => !student.deployment_ended_on);
@@ -668,8 +710,10 @@ async function validateSchedule(client, row, input, blocked, previous, requireNo
       'The amended strand caps must accommodate the current roster.', 409);
   }
   return { start: input.start, end: dates.at(-1), dates, required_hours: requiredHours,
+    ...(additionalDays ? { additional_workdays: additionalDays } : {}),
     excluded_dates: [...new Set(extraBlocked)].sort(), capacity: seats,
-    strands, caps, daily_hours: CREDITABLE_HOURS_PER_DAY, windows: defaultWindows, notes: note(input.notes) };
+    strands, caps, daily_hours: CREDITABLE_HOURS_PER_DAY, windows: row.confirmed_schedule?.windows || defaultWindows,
+    notes: note(input.notes) };
 }
 
 async function acceptSchedule(client, row, input, blocked, previous) {
@@ -791,8 +835,10 @@ async function publishSchedule(client, row, schedule, actor) {
   } else {
     await client.query('UPDATE teacher_batches SET max_students = $2, updated_at = now() WHERE id = $1', [batch, schedule.capacity]);
     if (row.confirmed_schedule.start > nowInManilaDateOnly()) {
-      await client.query(`UPDATE teacher_batch_students SET deployment_started_on = $2
-        WHERE teacher_batch_id = $1 AND deployment_ended_on IS NULL`, [batch, schedule.start]);
+      await client.query(`UPDATE teacher_batch_students roster SET deployment_started_on = GREATEST($2::date, (
+        SELECT max(r.effective_on) FROM student_reassignment_requests r WHERE r.student_id = roster.student_id
+          AND r.to_deployment_request_id = $3 AND r.status = 'approved'
+        )) WHERE teacher_batch_id = $1 AND deployment_ended_on IS NULL`, [batch, schedule.start, row.id]);
     }
   }
   await client.query(`
@@ -1105,7 +1151,7 @@ const proposeAmendment = endpoint(async (req) => {
   const { blocked } = await loadExcludedDates(null, null);
   return changeRequest(req, async (client, row) => {
     requireThat(row.status === 'approved' && row.confirmed_schedule && !row.schedule_amendment &&
-      (!row.teacher_batch_id || row.confirmed_schedule.end >= nowInManilaDateOnly()),
+      (!row.teacher_batch_id || row.confirmed_schedule.end >= nowInManilaDateOnly() || Number(req.body.additional_workdays) > 0),
     'Only an open agreement without a pending amendment can be amended.', 409);
     const pending = await client.query(`SELECT 1 FROM partner_student_assignments
       WHERE deployment_request_id = $1 AND status = 'pending' LIMIT 1`, [row.id]);
@@ -1131,7 +1177,7 @@ const decideAmendment = endpoint(async (req) => {
   return changeRequest(req, async (client, row) => {
     const amendment = row.schedule_amendment;
     requireThat(row.status === 'approved' && amendment && amendment.proposed_by !== Number(req.user.id) &&
-      (!row.teacher_batch_id || row.confirmed_schedule.end >= nowInManilaDateOnly()),
+      (!row.teacher_batch_id || row.confirmed_schedule.end >= nowInManilaDateOnly() || amendment.additional_workdays > 0),
     'Only the other party can decide a pending amendment for an open deployment.', 409);
     requireThat(['accept', 'reject'].includes(req.body.decision), 'Choose whether to accept the amendment.');
     if (req.body.decision === 'reject') return {
@@ -1273,10 +1319,12 @@ const studentAssignments = endpoint(async (req) => {
   const required = (await getActiveDocumentTypes(pool)).map(({ id }) => id);
   const { rows } = await pool.query(`WITH visible_requests AS (
     ${requestDetails} WHERE dr.workflow_version = 2 AND dr.${scopeColumn} = $1
+      AND (NOT $3::boolean OR (dr.status <> 'draft' AND dr.original_proposal IS NOT NULL AND dr.status = 'approved'))
   )
   SELECT a.deployment_request_id, a.status, a.attempt, a.submitted_at, a.decided_at, a.rejection_reason,
     s.id AS student_id, s.first_name, s.last_name, s.student_number, s.section, s.track_strand,
-    pi.name AS preferred_partner_name, COALESCE(s.preferred_partner_institution_id = dr.partner_institution_id, false) AS preferred_match,
+    CASE WHEN NOT $3::boolean OR s.preferred_partner_institution_id = dr.partner_institution_id THEN pi.name END AS preferred_partner_name,
+    COALESCE(s.preferred_partner_institution_id = dr.partner_institution_id, false) AS preferred_match,
     dr.partner_name, dr.coordinator_name, dr.teacher_name, dr.supervisor_name, dr.revision,
     CASE WHEN NOT $3::boolean AND a.status = 'pending' THEN jsonb_build_object(
       'id', dr.partner_institution_id, 'name', dr.partner_name, 'industry', dr.industry,
@@ -1305,7 +1353,7 @@ const studentAssignments = endpoint(async (req) => {
   JOIN visible_requests dr ON dr.id = a.deployment_request_id
   JOIN students s ON s.id = a.student_id
   LEFT JOIN partner_institutions pi ON pi.id = s.preferred_partner_institution_id
-  WHERE a.status <> 'released'
+  WHERE a.status <> 'released' AND (NOT $3::boolean OR a.status = 'pending')
   ORDER BY a.submitted_at DESC, s.last_name, s.first_name, s.id`, [req.user.id, required, supervisor]);
   const deploymentSummaries = {};
   const assignments = rows.map(({ deployment_summary: summary, ...row }) => {
@@ -1347,255 +1395,440 @@ const updateRoster = endpoint(async (req) => {
   return changeRequest(req, (client, row) => rosterChange(client, row, req));
 });
 
-async function verifyReassignmentEligibility(client, studentId, fromDeploymentId, toDeploymentId) {
-  const { rows: [student] } = await client.query(
-    'SELECT id, user_id FROM students WHERE id = $1 AND archived_at IS NULL FOR SHARE', [studentId]);
-  requireThat(student, 'Student not found.', 404);
+async function placementTransaction(operation) {
+  await ensureNotificationSchema();
+  const notifications = [];
+  const result = await transaction((client) => operation(client, notifications));
+  for (const notification of notifications) void emitToUser(notification.user_id, notification);
+  return result;
+}
 
-  const { rows: [fromDeployment] } = await client.query(
-    `SELECT dr.id, dr.teacher_batch_id, dr.confirmed_schedule, dr.supervisor_id, dr.coordinator_id, dr.partner_institution_id,
-            pi.name AS partner_name
-     FROM deployment_requests dr
-     JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
-     WHERE dr.id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'`, [fromDeploymentId]);
-  requireThat(fromDeployment, 'Source deployment not found or not approved.', 404);
+const placementLinks = {
+  coordinator: '/dashboard/coordinator/deployment',
+  supervisor: '/dashboard/supervisor/partner-institutions',
+  teacher: '/dashboard/teacher/attendance',
+  student: '/dashboard/student/immersion-proper/placement-status',
+};
 
-  const { rows: [toDeployment] } = await client.query(
-    `SELECT dr.id, dr.teacher_batch_id, dr.confirmed_schedule, dr.supervisor_id, dr.coordinator_id, dr.partner_institution_id,
-            pi.name AS partner_name
-     FROM deployment_requests dr
-     JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
-     WHERE dr.id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'`, [toDeploymentId]);
-  requireThat(toDeployment, 'Target deployment not found or not approved.', 404);
+async function placementNotice(client, notifications, recipients, title, message, entityType, entityId, eventKey) {
+  const unique = new Map(recipients.filter(([id]) => id));
+  for (const [userId, role] of unique) {
+    const actionUrl = entityType === 'student_makeup' && ['teacher', 'supervisor'].includes(role)
+      ? `/dashboard/${role}/makeup-workdays`
+      : role === 'coordinator' && entityType === 'student_reassignment'
+      ? `/dashboard/coordinator/reassignments?request=${entityId}` : placementLinks[role];
+    const notification = await createNotification({
+      userId, title, message, category: 'deployment', actionUrl,
+      entityType, entityId, eventKey: `${entityType}:${entityId}:${eventKey}`,
+    }, { db: client });
+    if (notification) notifications.push(notification);
+  }
+}
 
-  requireThat(fromDeployment.partner_institution_id !== toDeployment.partner_institution_id,
-    'Cannot reassign within the same partner institution.', 409);
+function placementTeam(deployment) {
+  return [[deployment.coordinator_id, 'coordinator'], [deployment.supervisor_id, 'supervisor'],
+    ...deployment.teacher_user_ids.map((id) => [id, 'teacher'])];
+}
 
-  const { rows: [assignment] } = await client.query(
-    `SELECT status FROM partner_student_assignments
-     WHERE deployment_request_id = $1 AND student_id = $2 AND status = 'accepted' FOR SHARE`, [fromDeploymentId, studentId]);
-  requireThat(assignment, 'Student is not accepted in the source deployment.', 409);
+async function lockPlacementDeployments(client, ids) {
+  await client.query('SELECT id FROM deployment_requests WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE', [ids]);
+  const { rows } = await client.query(`${requestDetails}
+    WHERE dr.workflow_version = 2 AND dr.id = ANY($1::int[])`, [ids]);
+  return new Map(rows.map((row) => [row.id, row]));
+}
 
-  const { rows: [roster] } = await client.query(
-    `SELECT deployment_started_on, deployment_ended_on FROM teacher_batch_students
-     WHERE teacher_batch_id = $1 AND student_id = $2 AND deployment_ended_on IS NULL FOR SHARE`, [fromDeployment.teacher_batch_id, studentId]);
-  requireThat(roster, 'Student is not on the active roster of the source deployment.', 409);
+async function activePlacementStudent(client, deployment, studentId) {
+  requireThat(deployment?.status === 'approved' && deployment.teacher_batch_id && deployment.immersion_period_id,
+    'Choose an approved placement with an immersion period.', 409);
+  const { rows: [student] } = await client.query(`
+    SELECT s.id, s.user_id, s.track_strand, concat_ws(' ', s.first_name, s.last_name) AS student_name,
+      roster.deployment_started_on
+    FROM teacher_batch_students roster
+    JOIN teacher_batches batch ON batch.id = roster.teacher_batch_id AND batch.archived_at IS NULL
+    JOIN students s ON s.id = roster.student_id AND s.archived_at IS NULL
+    JOIN partner_student_assignments a ON a.student_id = s.id AND a.deployment_request_id = $3 AND a.status = 'accepted'
+    WHERE roster.teacher_batch_id = $1 AND s.id = $2 AND roster.deployment_ended_on IS NULL`,
+  [deployment.teacher_batch_id, studentId, deployment.id]);
+  requireThat(student, 'The student is no longer on this placement roster.', 409);
+  return student;
+}
 
-  const { rows: [targetAssignment] } = await client.query(
-    `SELECT status FROM partner_student_assignments
-     WHERE deployment_request_id = $1 AND student_id = $2 FOR SHARE`, [toDeploymentId, studentId]);
-  requireThat(!targetAssignment || targetAssignment.status === 'released',
-    'Student already has an assignment in the target deployment.', 409);
+async function verifyTransferDestination(client, source, target, student, startOn) {
+  requireThat(target?.coordinator_id === source.coordinator_id && target.immersion_period_id === source.immersion_period_id &&
+    target.partner_institution_id !== source.partner_institution_id && target.teacher_batch_id &&
+    target.teacher_batch_id !== source.teacher_batch_id && target.partner_is_active,
+  'Choose a deployed partner institution in the same immersion period.', 409);
+  const schedule = assignmentSchedule(target);
+  const dates = schedule.dates.filter((date) => date >= startOn);
+  requireThat(dates.length && !target.schedule_amendment, 'The receiving deployment needs agreed future workdays.', 409);
+  requireThat(!schedule.strands || schedule.strands.some((strand) => strandKey(strand) === strandKey(student.track_strand)),
+  'The receiving deployment does not accept this student’s strand.', 409);
+  const { rows: [conflict] } = await client.query(`
+    SELECT EXISTS (SELECT 1 FROM teacher_batches WHERE id = $1 AND archived_at IS NOT NULL) AS archived,
+      EXISTS (SELECT 1 FROM teacher_batch_students WHERE teacher_batch_id = $1 AND student_id = $2)
+      OR EXISTS (SELECT 1 FROM partner_student_assignments WHERE deployment_request_id = $3
+        AND student_id = $2 AND status <> 'released') AS occupied`, [target.teacher_batch_id, student.id, target.id]);
+  requireThat(!conflict.archived && !conflict.occupied, 'This student already has a record in the receiving roster, or the roster is archived.', 409);
+  await checkAssignmentSeats(client, target, schedule, [student]);
+  return dates;
+}
 
-  const { rows: [existingRequest] } = await client.query(
-    `SELECT id FROM student_reassignment_requests
-     WHERE student_id = $1 AND from_deployment_request_id = $2 AND to_deployment_request_id = $3
-       AND status = 'pending'`, [studentId, fromDeploymentId, toDeploymentId]);
-  requireThat(!existingRequest, 'A reassignment request already exists for this student between these deployments.', 409);
+async function sourceAttendanceCredit(client, source, student, today, existingSchedules) {
+  const schedules = existingSchedules || await getStudentSchedules(student.id, { db: client, includeHistoricalDays: true });
+  const schedule = schedules.find((row) => row.teacher_batch_id === source.teacher_batch_id);
+  if (!schedule) return 0;
+  const dates = new Set(schedule.attendance_dates.split(','));
+  const { rows } = await client.query(`
+    SELECT a.*, EXISTS (SELECT 1 FROM attendance_appeals appeal
+      WHERE appeal.student_id = a.student_id AND appeal.teacher_batch_id = a.teacher_batch_id
+        AND appeal.appeal_date = a.date AND appeal.status = 'approved') AS approved_appeal
+    FROM student_attendance a WHERE a.student_id = $1 AND a.teacher_batch_id = $2 AND a.date <= $3`,
+  [student.id, source.teacher_batch_id, today]);
+  const daily = Number(schedule.daily_hours) || CREDITABLE_HOURS_PER_DAY;
+  return roundHours(rows.reduce((sum, row) => sum + (dates.has(row.date)
+    ? attendanceCredit(row, row.approved_appeal, daily, recordedHoursOnly()).credited : 0), 0));
+}
 
-  return { student, fromDeployment, toDeployment, roster };
+function recordedHoursOnly() {
+  return process.env.STUDENT_JOURNEY_RECORDED_HOURS_ONLY === 'true';
 }
 
 const requestReassignment = endpoint(async (req) => {
-  const studentId = positiveId(req.body.student_id);
-  const fromDeploymentId = positiveId(req.body.from_deployment_request_id);
-  const toDeploymentId = positiveId(req.body.to_deployment_request_id);
-  const reason = note(req.body.reason, { required: true, max: 2000 });
-  const verifiedHours = req.body.verified_hours ? Number(req.body.verified_hours) : 0;
-  requireThat(studentId && fromDeploymentId && toDeploymentId, 'Student, source, and target deployments are required.', 400);
-  requireThat(verifiedHours >= 0, 'Verified hours must be a non-negative number.', 400);
-
-  return transaction(async (client) => {
-    const { fromDeployment, toDeployment, roster } = await verifyReassignmentEligibility(client, studentId, fromDeploymentId, toDeploymentId);
-
+  const sourceId = positiveId(req.body.from_deployment_request_id);
+  const targetId = req.user.role === 'coordinator' && req.body.to_deployment_request_id
+    ? positiveId(req.body.to_deployment_request_id) : null;
+  const reason = note(req.body.reason, { required: true });
+  return placementTransaction(async (client, notifications) => {
+    const deployments = await lockPlacementDeployments(client, targetId ? [sourceId, targetId] : [sourceId]);
+    const source = deployments.get(sourceId);
+    const target = deployments.get(targetId);
+    const studentId = req.user.role === 'student'
+      ? (await client.query('SELECT id FROM students WHERE user_id = $1', [req.user.id])).rows[0]?.id
+      : positiveId(req.body.student_id);
+    requireThat(source && studentId && (req.user.role === 'student' || source.coordinator_id === req.user.id),
+      'Placement not found.', 404);
+    await lockStudents(client, [studentId]);
+    const student = await activePlacementStudent(client, source, studentId);
+    const today = nowInManilaDateOnly();
+    requireThat(today >= (student.deployment_started_on || source.confirmed_schedule.start) &&
+      today <= source.confirmed_schedule.end, 'Reassignment is available during an ongoing placement.', 409);
+    if (targetId) await verifyTransferDestination(client, source, target, student, dateAfter(today, 1));
     const { rows: [request] } = await client.query(`
-      INSERT INTO student_reassignment_requests (
-        student_id, from_deployment_request_id, to_deployment_request_id,
-        reason, verified_hours_at_source, requested_by
-      )
-      VALUES ($1, $2, $3, $4, $5, $6)
-      RETURNING *`, [studentId, fromDeploymentId, toDeploymentId, reason, verifiedHours, req.user.id]);
-
-    await event(client, { id: fromDeploymentId }, req.user.id, 'reassignment_requested',
-      null, { request_id: request.id, to_partner: toDeployment.partner_name, verified_hours: verifiedHours },
-      reason);
-
-    const recipients = new Set([fromDeployment.coordinator_id, fromDeployment.supervisor_id,
-      toDeployment.coordinator_id, toDeployment.supervisor_id, student.user_id]);
-    await Promise.all([...recipients].map((userId) =>
-      notify({ id: fromDeploymentId, coordinator_id: fromDeployment.coordinator_id, supervisor_id: fromDeployment.supervisor_id },
-        userId, `Reassignment requested for student ${studentId} to ${toDeployment.partner_name}.`,
-        0, { action: 'reassignment_requested' })));
-
+      INSERT INTO student_reassignment_requests (student_id, from_deployment_request_id, to_deployment_request_id, reason, requested_by)
+      VALUES ($1, $2, $3, $4, $5)
+      ON CONFLICT (student_id, from_deployment_request_id) WHERE status = 'pending' DO NOTHING
+      RETURNING id, status`, [student.id, sourceId, targetId, reason, req.user.id]);
+    requireThat(request, 'You already have a pending request for this placement.', 409);
+    await placementNotice(client, notifications, [[source.coordinator_id, 'coordinator'], ...(target ? [[target.supervisor_id, 'supervisor'],
+      ...source.teacher_user_ids.map((id) => [id, 'teacher'])] : [])],
+      'Placement reassignment requested', `${student.student_name} requested a placement transfer.`,
+      'student_reassignment', request.id, 'requested');
     return { request };
   });
 });
 
 const reviewReassignment = endpoint(async (req) => {
   const requestId = positiveId(req.params.id);
-  const decision = req.body.decision;
-  const reviewNotes = note(req.body.review_notes, { max: 2000 });
-  requireThat(requestId, 'Invalid request ID.', 400);
-  requireThat(['approved', 'rejected'].includes(decision), 'Decision must be approved or rejected.', 400);
-
-  return transaction(async (client) => {
+  const { decision } = req.body;
+  const reviewNotes = note(req.body.review_notes);
+  const targetId = decision === 'select_destination' ? positiveId(req.body.to_deployment_request_id) : null;
+  return placementTransaction(async (client, notifications) => {
+    const { rows: [observed] } = await client.query(`
+      SELECT * FROM student_reassignment_requests WHERE id = $1 AND status = 'pending'`, [requestId]);
+    requireThat(observed, 'Pending reassignment request not found.', 404);
+    const destinationId = targetId || observed.to_deployment_request_id;
+    const deployments = await lockPlacementDeployments(client, [observed.from_deployment_request_id, destinationId].filter(Boolean));
     const { rows: [request] } = await client.query(`
-      SELECT srr.*, dr_from.partner_institution_id AS from_partner_id, dr_from.coordinator_id AS from_coordinator,
-             dr_from.supervisor_id AS from_supervisor, dr_to.coordinator_id AS to_coordinator,
-             dr_to.supervisor_id AS to_supervisor, s.user_id AS student_user_id
-      FROM student_reassignment_requests srr
-      JOIN deployment_requests dr_from ON dr_from.id = srr.from_deployment_request_id
-      JOIN deployment_requests dr_to ON dr_to.id = srr.to_deployment_request_id
-      JOIN students s ON s.id = srr.student_id
-      WHERE srr.id = $1 AND srr.status = 'pending' FOR UPDATE`, [requestId]);
-    requireThat(request, 'Reassignment request not found or already reviewed.', 404);
-
-    if (decision === 'approved') {
-      const { rows: [fromDeployment] } = await client.query(
-        `SELECT teacher_batch_id, confirmed_schedule FROM deployment_requests WHERE id = $1`,
-        [request.from_deployment_request_id]);
-      const { rows: [toDeployment] } = await client.query(
-        `SELECT teacher_batch_id, confirmed_schedule FROM deployment_requests WHERE id = $1`,
-        [request.to_deployment_request_id]);
-      requireThat(fromDeployment && toDeployment, 'Deployment details not found.', 404);
-
-      const today = nowInManilaDateOnly();
-      const leavingOn = today < (fromDeployment.confirmed_schedule?.start ? new Date(fromDeployment.confirmed_schedule.start) : today)
-        ? today : dateAfter(today, 1);
-
-      await client.query(`UPDATE teacher_batch_students SET deployment_ended_on = $3
-        WHERE teacher_batch_id = $1 AND student_id = $2`, [fromDeployment.teacher_batch_id, request.student_id, leavingOn]);
-      await client.query(`UPDATE partner_student_assignments SET status = 'released'
-        WHERE deployment_request_id = $1 AND student_id = $2 AND status = 'accepted'`,
-        [request.from_deployment_request_id, request.student_id]);
-
-      const start = nextAssignmentDay({ confirmed_schedule: toDeployment.confirmed_schedule }, toDeployment.confirmed_schedule);
-      await client.query(`INSERT INTO teacher_batch_students (teacher_batch_id, student_id, deployment_started_on)
-        VALUES ($1, $2, $3)
-        ON CONFLICT (teacher_batch_id, student_id) DO UPDATE SET deployment_started_on = EXCLUDED.deployment_started_on,
-          deployment_ended_on = NULL, assigned_at = now()`, [toDeployment.teacher_batch_id, request.student_id, start]);
-      await client.query(`INSERT INTO partner_student_assignments (deployment_request_id, student_id, status)
-        VALUES ($1, $2, 'accepted')
-        ON CONFLICT (deployment_request_id, student_id) DO UPDATE SET status = 'accepted',
-          attempt = partner_student_assignments.attempt + 1, decided_at = now(), decided_by = $3`,
-        [request.to_deployment_request_id, request.student_id, req.user.id]);
+      SELECT * FROM student_reassignment_requests WHERE id = $1 AND status = 'pending' FOR UPDATE`, [requestId]);
+    requireThat(request && request.to_deployment_request_id === observed.to_deployment_request_id,
+      'This transfer request changed. Refresh and try again.', 409);
+    const source = deployments.get(request.from_deployment_request_id);
+    const target = deployments.get(destinationId);
+    const coordinator = req.user.role === 'coordinator' && source?.coordinator_id === req.user.id;
+    const teacher = req.user.role === 'teacher' && source?.teacher_user_ids.includes(req.user.id);
+    const supervisor = req.user.role === 'supervisor' && target?.supervisor_id === req.user.id;
+    requireThat(coordinator && ['approved', 'rejected', 'select_destination'].includes(decision) ||
+      teacher && decision === 'verify_hours' || supervisor && ['confirm_destination', 'decline_destination'].includes(decision),
+    'You cannot perform this reassignment action.', 403);
+    await lockStudents(client, [request.student_id]);
+    const { rows: [studentProfile] } = await client.query(`
+      SELECT user_id, concat_ws(' ', first_name, last_name) AS student_name FROM students WHERE id = $1`, [request.student_id]);
+    const today = nowInManilaDateOnly();
+    const effectiveOn = dateAfter(today, 1);
+    const entity = 'student_reassignment';
+    if (decision === 'rejected') {
+      await client.query(`UPDATE student_reassignment_requests SET status = 'rejected', reviewed_by = $2,
+        reviewed_at = now(), review_notes = $3, updated_at = now() WHERE id = $1`, [requestId, req.user.id, reviewNotes]);
+      await placementNotice(client, notifications, [[studentProfile.user_id, 'student']],
+        'Placement reassignment declined', 'Your coordinator reviewed your placement transfer request.',
+        entity, requestId, 'rejected');
+      return { status: 'rejected' };
     }
 
-    await client.query(`
-      UPDATE student_reassignment_requests
-      SET status = $2, reviewed_by = $3, reviewed_at = now(), review_notes = $4, updated_at = now()
-      WHERE id = $1`, [requestId, decision, req.user.id, reviewNotes]);
+    const student = await activePlacementStudent(client, source, request.student_id);
+    requireThat(target, 'The coordinator must select a receiving placement first.', 409);
+    if (decision === 'select_destination') {
+      await verifyTransferDestination(client, source, target, student, effectiveOn);
+      await client.query(`UPDATE student_reassignment_requests SET to_deployment_request_id = $2,
+        confirmed_at = NULL, confirmed_by = NULL, updated_at = now() WHERE id = $1`, [requestId, target.id]);
+      await placementNotice(client, notifications,
+        [[target.supervisor_id, 'supervisor'], ...source.teacher_user_ids.map((id) => [id, 'teacher'])],
+        'Placement transfer needs review', `Review the proposed transfer for ${student.student_name}.`,
+        entity, requestId, `destination:${target.id}:${request.updated_at.getTime()}`);
+      return { status: 'pending' };
+    }
 
-    await event(client, { id: request.from_deployment_request_id }, req.user.id, `reassignment_${decision}`,
-      { status: 'pending' }, { status: decision, review_notes: reviewNotes },
-      reviewNotes);
+    if (decision === 'verify_hours') {
+      const hours = await sourceAttendanceCredit(client, source, student, today);
+      await client.query(`UPDATE student_reassignment_requests SET verified_hours_at_source = $2,
+        verified_by = $3, verified_at = now(), updated_at = now() WHERE id = $1`, [requestId, hours, req.user.id]);
+      await placementNotice(client, notifications, [[source.coordinator_id, 'coordinator']],
+        'Transfer hours verified', `${student.student_name} has ${hours} credited hours at ${source.partner_name}.`,
+        entity, requestId, `verified:${request.updated_at.getTime()}`);
+      return { status: 'pending', verified_hours_at_source: hours };
+    }
 
-    const recipients = new Set([request.from_coordinator, request.from_supervisor,
-      request.to_coordinator, request.to_supervisor, request.student_user_id]);
-    await Promise.all([...recipients].filter(Boolean).map((userId) =>
-      notify({ id: request.from_deployment_request_id, coordinator_id: request.from_coordinator, supervisor_id: request.from_supervisor },
-        userId, `Student reassignment ${decision}.`,
-        0, { action: `reassignment_${decision}` })));
+    if (supervisor) {
+      const confirmed = decision === 'confirm_destination';
+      if (confirmed) await verifyTransferDestination(client, source, target, student, effectiveOn);
+      await client.query(`UPDATE student_reassignment_requests SET confirmed_by = $2,
+        confirmed_at = CASE WHEN $3 THEN now() ELSE NULL END,
+        to_deployment_request_id = CASE WHEN $3 THEN to_deployment_request_id ELSE NULL END,
+        updated_at = now() WHERE id = $1`, [requestId, confirmed ? req.user.id : null, confirmed]);
+      await placementNotice(client, notifications, [[source.coordinator_id, 'coordinator']],
+        confirmed ? 'Receiving placement confirmed' : 'Receiving placement declined',
+        `${target.partner_name} responded to the transfer for ${student.student_name}.`,
+        entity, requestId, `${decision}:${request.updated_at.getTime()}`);
+      return { status: 'pending' };
+    }
 
-    return { status: decision };
+    requireThat(request.verified_at && source.teacher_user_ids.includes(request.verified_by) &&
+      request.confirmed_at && request.confirmed_by === target.supervisor_id,
+    'The source teacher must verify hours and the receiving supervisor must confirm first.', 409);
+    const dates = await verifyTransferDestination(client, source, target, student, effectiveOn);
+    const hours = await sourceAttendanceCredit(client, source, student, today);
+    requireThat(hours === Number(request.verified_hours_at_source),
+      'Attendance credit changed. Ask the source teacher to verify the hours again.', 409);
+    const schedules = await getStudentSchedules(student.id, { db: client, includeHistoricalDays: true });
+    const periodSchedules = schedules.filter((row) => row.immersion_period_id === source.immersion_period_id);
+    let earlierHours = 0;
+    for (const prior of periodSchedules.filter((row) => row.historical && row.teacher_batch_id !== source.teacher_batch_id)) {
+      earlierHours += await sourceAttendanceCredit(client, prior, student, today, schedules);
+    }
+    const required = await studentHourTarget(client, source, student.id);
+    const remaining = roundHours(required - hours - earlierHours);
+    requireThat(remaining > 0, 'The student has already earned the required hours.', 409);
+    requireThat(dates.length * (Number(target.confirmed_schedule.daily_hours) || CREDITABLE_HOURS_PER_DAY) >= remaining,
+      `The receiving placement needs enough agreed workdays for the remaining ${remaining} hours.`, 409);
+    await client.query(`UPDATE teacher_batch_students SET deployment_ended_on = $3
+      WHERE teacher_batch_id = $1 AND student_id = $2 AND deployment_ended_on IS NULL`,
+    [source.teacher_batch_id, student.id, effectiveOn]);
+    await client.query(`UPDATE partner_student_assignments SET status = 'released'
+      WHERE deployment_request_id = $1 AND student_id = $2 AND status = 'accepted'`, [source.id, student.id]);
+    await verifyNoOverlap(client, target.teacher_batch_id, { start: dates[0], end: dates.at(-1) }, [student.id]);
+    await placeAcceptedStudents(client, target.teacher_batch_id, dates[0], [student.id]);
+    await client.query(`INSERT INTO partner_student_assignments (deployment_request_id, student_id, status, decided_by, decided_at)
+      VALUES ($1, $2, 'accepted', $3, now())
+      ON CONFLICT (deployment_request_id, student_id) DO UPDATE SET status = 'accepted', rejection_reason = NULL,
+        attempt = partner_student_assignments.attempt + 1, decided_at = now(), decided_by = EXCLUDED.decided_by`,
+    [target.id, student.id, req.user.id]);
+    await client.query(`UPDATE student_reassignment_requests SET status = 'approved', reviewed_by = $2,
+      reviewed_at = now(), review_notes = $3, effective_on = $4, required_hours_at_transfer = $5, updated_at = now() WHERE id = $1`,
+    [requestId, req.user.id, reviewNotes, dates[0], required]);
+    await placementNotice(client, notifications, [[student.user_id, 'student'], ...placementTeam(source), ...placementTeam(target)],
+      'Placement reassignment approved', `${student.student_name} starts at ${target.partner_name} on ${dates[0]}. ${remaining} hours remain.`,
+      entity, requestId, 'approved');
+    return { status: 'approved', effective_on: dates[0], remaining_hours: remaining };
   });
 });
 
 const listReassignmentRequests = endpoint(async (req) => {
-  const studentId = req.query.student_id ? positiveId(req.query.student_id) : null;
-  const fromDeploymentId = req.query.from_deployment_id ? positiveId(req.query.from_deployment_id) : null;
-  const toDeploymentId = req.query.to_deployment_id ? positiveId(req.query.to_deployment_id) : null;
-  const status = req.query.status;
+  const deploymentId = req.query.deployment_id ? positiveId(req.query.deployment_id) : null;
+  const institutionId = req.query.institution_id ? positiveId(req.query.institution_id) : null;
   const { rows } = await pool.query(`
-    SELECT srr.*, s.first_name, s.last_name, s.student_number,
-           dr_from.partner_name AS from_partner_name, dr_to.partner_name AS to_partner_name,
-           u_requested.email AS requested_by_email,
-           u_reviewed.email AS reviewed_by_email
-    FROM student_reassignment_requests srr
-    JOIN students s ON s.id = srr.student_id
-    JOIN deployment_requests dr_from ON dr_from.id = srr.from_deployment_request_id
-    JOIN deployment_requests dr_to ON dr_to.id = srr.to_deployment_request_id
-    LEFT JOIN users u_requested ON u_requested.id = srr.requested_by
-    LEFT JOIN users u_reviewed ON u_reviewed.id = srr.reviewed_by
-    WHERE ($1::int IS NULL OR srr.student_id = $1)
-      AND ($2::int IS NULL OR srr.from_deployment_request_id = $2)
-      AND ($3::int IS NULL OR srr.to_deployment_request_id = $3)
-      AND ($4::text IS NULL OR srr.status = $4)
-    ORDER BY srr.created_at DESC`, [studentId, fromDeploymentId, toDeploymentId, status]);
+    SELECT r.id, r.status, r.from_deployment_request_id, r.to_deployment_request_id, r.verified_at,
+      r.verified_hours_at_source, r.confirmed_at, r.effective_on, r.created_at,
+      CASE WHEN $2 IN ('student', 'coordinator') THEN r.reason END AS reason,
+      CASE WHEN $2 = 'coordinator' OR ($2 = 'student' AND r.status = 'rejected') THEN r.review_notes END AS review_notes,
+      s.first_name, s.last_name, source_partner.name AS from_partner_name, target_partner.name AS to_partner_name,
+      ($2 = 'supervisor' AND target.supervisor_id = $1) AS receiving_supervisor
+    FROM student_reassignment_requests r
+    JOIN students s ON s.id = r.student_id
+    JOIN deployment_requests source ON source.id = r.from_deployment_request_id
+    JOIN partner_institutions source_partner ON source_partner.id = source.partner_institution_id
+    LEFT JOIN deployment_requests target ON target.id = r.to_deployment_request_id
+    LEFT JOIN partner_institutions target_partner ON target_partner.id = target.partner_institution_id
+    WHERE (($2 = 'student' AND s.user_id = $1) OR ($2 = 'coordinator' AND source.coordinator_id = $1)
+      OR ($2 = 'supervisor' AND (source.supervisor_id = $1 OR target.supervisor_id = $1) AND r.to_deployment_request_id IS NOT NULL)
+      OR ($2 = 'teacher' AND r.to_deployment_request_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM teachers t WHERE t.user_id = $1 AND (t.id = source.teacher_id OR EXISTS (
+          SELECT 1 FROM partner_deployment_teachers link WHERE link.deployment_request_id = source.id AND link.teacher_id = t.id
+        ))
+      )))
+      AND ($3::int IS NULL OR $3 IN (source.id, target.id))
+      AND ($4::int IS NULL OR source.partner_institution_id = $4)
+    ORDER BY r.created_at DESC, r.id DESC`, [req.user.id, req.user.role, deploymentId, institutionId]);
   return { requests: rows };
 });
 
+async function studentHourTarget(client, deployment, studentId) {
+  const { rows: [target] } = await client.query(`SELECT COALESCE(
+    (SELECT new_hours FROM student_hours_adjustments
+     WHERE student_id = $1 AND immersion_period_id = $2 ORDER BY id DESC LIMIT 1),
+    (SELECT COALESCE(r.required_hours_at_transfer, (origin.confirmed_schedule->>'required_hours')::numeric)
+     FROM student_reassignment_requests r JOIN deployment_requests origin ON origin.id = r.from_deployment_request_id
+     WHERE r.student_id = $1 AND r.status = 'approved' AND origin.immersion_period_id = $2
+     ORDER BY r.reviewed_at NULLS LAST, r.id LIMIT 1)
+    ) AS hours`,
+  [studentId, deployment.immersion_period_id]);
+  return Number(target.hours ?? deployment.confirmed_schedule.required_hours ?? deployment.required_hours);
+}
+
 const adjustStudentHours = endpoint(async (req) => {
   const studentId = positiveId(req.body.student_id);
-  const deploymentId = positiveId(req.body.deployment_request_id);
+  const deploymentId = positiveId(req.params.id);
   const newHours = Number(req.body.new_hours);
-  const reason = note(req.body.reason, { required: true, max: 2000 });
-  requireThat(studentId && deploymentId && !Number.isNaN(newHours) && newHours >= 0,
-    'Student ID, deployment request ID, and new hours are required.', 400);
+  const reason = note(req.body.reason, { required: true });
+  requireThat(['string', 'number'].includes(typeof req.body.new_hours) && Number.isInteger(newHours) &&
+    newHours >= 1 && newHours <= 1000, 'Enter a required total of 1 to 1,000 whole hours.');
 
-  return transaction(async (client) => {
-    const { rows: [deployment] } = await client.query(`
-      SELECT dr.id, dr.teacher_batch_id, dr.confirmed_schedule, dr.partner_institution_id,
-             dr.coordinator_id, dr.supervisor_id, pi.name AS partner_name
-      FROM deployment_requests dr
-      JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
-      WHERE dr.id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved' FOR SHARE`, [deploymentId]);
-    requireThat(deployment, 'Deployment not found or not approved.', 404);
-
-    const { rows: [roster] } = await client.query(`
-      SELECT tbs.deployment_started_on, tbs.deployment_ended_on, s.user_id
-      FROM teacher_batch_students tbs
-      JOIN students s ON s.id = tbs.student_id
-      WHERE tbs.teacher_batch_id = $1 AND tbs.student_id = $2 AND tbs.deployment_ended_on IS NULL FOR SHARE`,
-      [deployment.teacher_batch_id, studentId]);
-    requireThat(roster, 'Student is not on the active roster of this deployment.', 409);
-
-    const { rows: [schedule] } = await client.query(`
-      SELECT daily_hours, dates FROM work_immersion_schedules WHERE teacher_batch_id = $1`,
-      [deployment.teacher_batch_id]);
-    const dailyHours = schedule?.daily_hours || 8;
-    const previousHours = dailyHours;
-
-    await client.query(`
-      INSERT INTO student_hours_adjustments (
-        student_id, deployment_request_id, partner_institution_id,
-        previous_hours, new_hours, adjustment_reason, adjusted_by
-      )
-      VALUES ($1, $2, $3, $4, $5, $6, $7)`, [studentId, deploymentId, deployment.partner_institution_id,
-        previousHours, newHours, reason, req.user.id]);
-
-    if (newHours !== dailyHours) {
-      await client.query(`
-        UPDATE work_immersion_schedules SET daily_hours = $2, updated_at = now()
-        WHERE teacher_batch_id = $1`, [deployment.teacher_batch_id, newHours]);
-    }
-
-    const recipients = new Set([deployment.coordinator_id, deployment.supervisor_id, roster.user_id]);
-    await Promise.all([...recipients].filter(Boolean).map((userId) =>
-      notify({ id: deploymentId, coordinator_id: deployment.coordinator_id, supervisor_id: deployment.supervisor_id },
-        userId, `Work immersion hours updated for student ${studentId}: ${previousHours} → ${newHours} hours/day.`,
-        0, { action: 'hours_adjusted' })));
-
-    return { previous_hours: previousHours, new_hours: newHours };
+  return placementTransaction(async (client, notifications) => {
+    const deployment = (await lockPlacementDeployments(client, [deploymentId])).get(deploymentId);
+    requireThat(deployment && canSee(req, deployment), 'Deployment not found.', 404);
+    await lockStudents(client, [studentId]);
+    const student = await activePlacementStudent(client, deployment, studentId);
+    const previousHours = await studentHourTarget(client, deployment, student.id);
+    if (previousHours === newHours) return { previous_hours: previousHours, new_hours: newHours };
+    const { rows: [adjustment] } = await client.query(`
+      INSERT INTO student_hours_adjustments (student_id, deployment_request_id, partner_institution_id,
+        immersion_period_id, previous_hours, new_hours, adjustment_reason, adjusted_by)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, [student.id, deployment.id,
+      deployment.partner_institution_id, deployment.immersion_period_id, previousHours, newHours, reason, req.user.id]);
+    const schedules = await getStudentSchedules(student.id, { db: client });
+    const unscheduled = schedules.find(({ teacher_batch_id }) => teacher_batch_id === deployment.teacher_batch_id)?.unscheduled_hours || 0;
+    const shortfall = unscheduled ? ` ${unscheduled} hours still need agreed workdays.` : '';
+    await placementNotice(client, notifications, [[student.user_id, 'student'], ...placementTeam(deployment)],
+      'Required work immersion hours updated',
+      `${student.student_name}’s required total changed from ${previousHours} to ${newHours} hours.${shortfall}`,
+      'student_hours_adjustment', adjustment.id, 'updated');
+    await client.query('UPDATE student_hours_adjustments SET notification_sent = true WHERE id = $1', [adjustment.id]);
+    return { previous_hours: previousHours, new_hours: newHours, unscheduled_hours: unscheduled };
   });
 });
 
 const listStudentHoursAdjustments = endpoint(async (req) => {
-  const studentId = req.query.student_id ? positiveId(req.query.student_id) : null;
   const deploymentId = req.query.deployment_request_id ? positiveId(req.query.deployment_request_id) : null;
+  const studentId = req.query.student_id ? positiveId(req.query.student_id) : null;
   const institutionId = req.query.partner_institution_id ? positiveId(req.query.partner_institution_id) : null;
   const { rows } = await pool.query(`
-    SELECT sha.*, s.first_name, s.last_name, s.student_number,
-           pi.name AS partner_name, u.email AS adjusted_by_email
-    FROM student_hours_adjustments sha
-    JOIN students s ON s.id = sha.student_id
+    SELECT sha.*, s.first_name, s.last_name, pi.name AS partner_name
+    FROM student_hours_adjustments sha JOIN students s ON s.id = sha.student_id
+    JOIN deployment_requests dr ON dr.id = sha.deployment_request_id
     JOIN partner_institutions pi ON pi.id = sha.partner_institution_id
-    LEFT JOIN users u ON u.id = sha.adjusted_by
-    WHERE ($1::int IS NULL OR sha.student_id = $1)
-      AND ($2::int IS NULL OR sha.deployment_request_id = $2)
-      AND ($3::int IS NULL OR sha.partner_institution_id = $3)
-    ORDER BY sha.created_at DESC`, [studentId, deploymentId, institutionId]);
+    WHERE (CASE WHEN $2 = 'supervisor' THEN dr.supervisor_id ELSE dr.coordinator_id END) = $1
+      AND ($3::int IS NULL OR sha.deployment_request_id = $3)
+      AND ($4::int IS NULL OR sha.student_id = $4) AND ($5::int IS NULL OR sha.partner_institution_id = $5)
+    ORDER BY sha.id DESC`, [req.user.id, req.user.role, deploymentId, studentId, institutionId]);
   return { adjustments: rows };
+});
+
+
+const listMakeupWorkdays = endpoint(async (req) => {
+  const batchId = req.query.batch_id ? positiveId(req.query.batch_id) : null;
+  const institutionId = req.query.institution_id ? positiveId(req.query.institution_id) : null;
+  const today = nowInManilaDateOnly();
+  const { rows } = await pool.query(`${requestDetails}
+    JOIN teacher_batches batch ON batch.id = dr.teacher_batch_id AND batch.archived_at IS NULL
+    WHERE dr.workflow_version = 2 AND dr.status = 'approved' AND ($3::int IS NULL OR dr.partner_institution_id = $3) AND (
+      ($2 = 'supervisor' AND dr.supervisor_id = $1 AND batch.supervisor_id = $1) OR
+      ($2 = 'teacher' AND (t.user_id = $1 OR $1 = ANY(team.users)))
+    ) ORDER BY dr.id DESC`, [req.user.id, req.user.role, institutionId]);
+  const batches = rows.map((row) => ({ id: row.teacher_batch_id, partner_name: row.partner_name,
+    end_date: row.confirmed_schedule?.end, reference: reference(row.id),
+    first_makeup_date: dateAfter([today, row.confirmed_schedule?.end].filter(Boolean).sort().at(-1), 1) }));
+  const deployment = rows.find((row) => row.teacher_batch_id === batchId);
+  requireThat(!batchId || deployment, 'Deployment not found.', 404);
+  const { rows: workdays } = await pool.query(`
+    SELECT r.id, r.workdays::text[] AS workdays, r.reason,
+      concat_ws(' ', s.first_name, s.last_name) AS student_name, pi.name AS partner_name
+    FROM student_makeup_workdays r
+    JOIN students s ON s.id = r.student_id
+    JOIN deployment_requests dr ON dr.teacher_batch_id = r.teacher_batch_id AND dr.workflow_version = 2
+    JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
+    WHERE r.teacher_batch_id = ANY($1::int[]) AND ($2::int IS NULL OR r.teacher_batch_id = $2)
+    ORDER BY r.id DESC`, [batches.map(({ id }) => id), batchId]);
+  let students = [];
+  if (deployment) {
+    const roster = (await getRoster(pool, batchId)).filter((student) => !student.deployment_ended_on);
+    const schedules = await getStudentSchedulesByStudent(roster.map(({ id }) => id), { makeupBatchId: batchId });
+    students = roster.flatMap((student) => {
+      const schedule = schedules.get(student.id)?.find((row) => row.teacher_batch_id === batchId);
+      const hours = schedule?.makeup_hours_to_schedule || 0;
+      return hours > 0 ? [{ id: student.id, name: `${student.first_name} ${student.last_name}`,
+        required_hours: Number(schedule.required_target), credited_hours: schedule.period_earned_hours,
+        unscheduled_hours: hours, max_days: Math.ceil(hours / (Number(schedule.daily_hours) || CREDITABLE_HOURS_PER_DAY)) }] : [];
+    });
+  }
+  return { batches, students, workdays };
+});
+
+async function validateMakeupDates(client, deployment, student, dates) {
+  const batchId = deployment.teacher_batch_id;
+  const schedules = await getStudentSchedules(student.id, { makeupBatchId: batchId, db: client, includeHistoricalDays: true });
+  const schedule = schedules.find((row) => row.teacher_batch_id === batchId);
+  const remaining = schedule?.makeup_hours_to_schedule || 0;
+  const daily = Number(schedule?.daily_hours) || CREDITABLE_HOURS_PER_DAY;
+  requireThat(remaining > 0, 'This student has no missed attendance hours left to schedule.', 409);
+  requireThat(dates.length <= Math.ceil(remaining / daily), 'These dates exceed the missed hours still needing a workday.', 409);
+
+  const { rows: [period] } = await client.query(
+    'SELECT start_date, end_date, working_days, is_active FROM immersion_periods WHERE id = $1', [deployment.immersion_period_id]);
+  const { holidays, blockedOnly } = await loadExcludedDates(batchId, deployment.supervisor_id);
+  const current = deployment.confirmed_schedule;
+  const today = nowInManilaDateOnly();
+  const weekdays = new Set((period?.working_days || 'Mon,Tue,Wed,Thu,Fri').split(',').map((day) => day.trim().slice(0, 3).toLowerCase()));
+  const assignedDates = new Set(schedules.flatMap((row) => [...row.attendance_dates.split(','),
+    ...row.makeup_dates.filter((date) => !row.deployment_ended_on || date < row.deployment_ended_on)]));
+  const excludedDates = new Set(current.excluded_dates || []);
+  requireThat(period?.is_active && dates.every((date) => date > today && date > current.end && date >= period.start_date &&
+    date <= period.end_date && weekdays.has(new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' })
+      .format(new Date(`${date}T00:00:00Z`)).toLowerCase()) &&
+    !holidays.has(date) && !blockedOnly.has(date) && !excludedDates.has(date) && !assignedDates.has(date)),
+  'Choose future, available school workdays after the original deployment and within the student’s immersion period.', 409);
+  return remaining;
+}
+
+async function getMakeupDeployment(client, batchId, supervisorId) {
+  const { rows: [row] } = await client.query(`${requestDetails}
+    JOIN teacher_batches batch ON batch.id = dr.teacher_batch_id AND batch.archived_at IS NULL
+    WHERE dr.teacher_batch_id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'
+      AND dr.supervisor_id = $2 AND batch.supervisor_id = $2
+    FOR UPDATE OF dr`, [batchId, supervisorId]);
+  requireThat(row, 'Deployment not found.', 404);
+  return row;
+}
+
+const scheduleMakeupWorkdays = endpoint(async (req) => {
+  const batchId = positiveId(req.body.teacher_batch_id);
+  const studentId = positiveId(req.body.student_id);
+  const dates = req.body.workdays;
+  requireThat(Array.isArray(dates) && dates.length > 0 && dates.length <= 125 &&
+    new Set(dates).size === dates.length && dates.every(isValidManilaDate), 'Select unique, valid make-up workdays.');
+  const reason = note(req.body.reason, { required: true });
+  return placementTransaction(async (client, notifications) => {
+    const deployment = await getMakeupDeployment(client, batchId, req.user.id);
+    await lockStudents(client, [studentId]);
+    const student = await activePlacementStudent(client, deployment, studentId);
+    const hours = await validateMakeupDates(client, deployment, student, dates);
+    const { rows: [workdays] } = await client.query(`
+      INSERT INTO student_makeup_workdays (teacher_batch_id, student_id, workdays, hours_remaining, reason, scheduled_by)
+      VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, workdays::text[] AS workdays`,
+    [batchId, studentId, [...dates].sort(), hours, reason, req.user.id]);
+    await placementNotice(client, notifications, [...placementTeam(deployment), [student.user_id, 'student']],
+      'Make-up workdays scheduled', `${student.student_name} has make-up workdays on ${workdays.workdays.join(', ')}.`,
+      'student_makeup', workdays.id, 'scheduled');
+    return { workdays: workdays.workdays };
+  });
 });
 
 module.exports = {
@@ -1605,4 +1838,5 @@ module.exports = {
   createDeploymentBatch, listDeploymentBatches, deploymentBatchRoster,
   requestReassignment, reviewReassignment, listReassignmentRequests,
   adjustStudentHours, listStudentHoursAdjustments,
+  listMakeupWorkdays, scheduleMakeupWorkdays,
 };

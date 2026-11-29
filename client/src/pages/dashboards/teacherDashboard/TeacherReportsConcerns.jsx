@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { CheckCircle, ChevronDown, ChevronUp, Filter, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
@@ -10,6 +10,7 @@ function formatDate(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value).slice(0, 10);
   return date.toLocaleDateString('en-US', {
+    timeZone: 'Asia/Manila',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -60,7 +61,7 @@ function getConcernType(report) {
 }
 
 function groupByInstitution(reports) {
-  const groups = {};
+  const groups = Object.create(null);
   reports.forEach((report) => {
     const institutionLabel = getInstitutionLabel(report);
     if (!groups[institutionLabel]) groups[institutionLabel] = [];
@@ -82,34 +83,33 @@ function sortByPriority(reports) {
 
 function TeacherReportsConcerns() {
   const { token } = useAuth();
-  const { institutionId } = usePartnerInstitution();
+  const { institutionId, loading: institutionsLoading, error: institutionError, reload } = usePartnerInstitution();
   const [reports, setReports] = useState([]);
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   const [confirmingId, setConfirmingId] = useState(null);
   const [collapsedGroups, setCollapsedGroups] = useState([]);
   const [detailReport, setDetailReport] = useState(null);
 
-  const loadReports = useCallback(async () => {
-    setLoading(true);
-    setNotice(null);
-    try {
-      const data = await getTeacherReportsConcerns(token);
-      setReports(data.reports || []);
-    } catch (err) {
-      setNotice({ type: 'error', text: err.message || 'Failed to load reports and concerns.' });
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
-
   useEffect(() => {
-    loadReports();
-  }, [loadReports]);
+    if (!token) return;
+    const request = new AbortController();
+    getTeacherReportsConcerns(token, request.signal)
+      .then(({ reports: items }) => { if (!request.signal.aborted) setReports(items || []); })
+      .catch((err) => {
+        if (!request.signal.aborted) setLoadError(err.response?.data?.error || 'Failed to load reports and concerns.');
+      })
+      .finally(() => { if (!request.signal.aborted) setLoading(false); });
+    return () => request.abort();
+  }, [token, attempt]);
 
   const handleConfirm = async (reportId) => {
+    if (confirmingId) return;
     setConfirmingId(reportId);
+    setNotice(null);
     try {
       const { report: confirmed } = await confirmReportConcern(reportId, token);
       const updateStatus = (report) => report?.id === reportId ?
@@ -118,6 +118,7 @@ function TeacherReportsConcerns() {
         updateStatus(report)
       ));
       setDetailReport(updateStatus);
+      setNotice({ type: 'success', text: 'Report confirmed.' });
     } catch (err) {
       setNotice({ type: 'error', text: err.response?.data?.error || err.message || 'Failed to confirm report.' });
     } finally {
@@ -136,7 +137,7 @@ function TeacherReportsConcerns() {
   const institutionReports = useMemo(
     () =>
       reports.filter(
-        (report) => !institutionId || Number(report.partner_institution_id) === Number(institutionId)
+        (report) => institutionId != null && String(report.partner_institution_id) === String(institutionId)
       ),
     [reports, institutionId]
   );
@@ -148,6 +149,8 @@ function TeacherReportsConcerns() {
   );
 
   const groupedReports = groupByInstitution(filteredReports);
+  const waiting = loading || institutionsLoading;
+  const error = institutionError || loadError;
 
   const toggleGroup = (label) => {
     setCollapsedGroups((prev) => (
@@ -181,7 +184,15 @@ function TeacherReportsConcerns() {
         </div>
       </header>
 
-      {notice && <div className={`${styles.notice} ${styles['notice_' + notice.type]}`}>{notice.text}</div>}
+      {notice && !detailReport && <div className={`${styles.notice} ${styles['notice_' + notice.type]}`}
+        role={notice.type === 'error' ? 'alert' : 'status'}>{notice.text}</div>}
+      {error && <div className={`${styles.notice} ${styles.notice_error}`} role="alert">
+        {error}{' '}<button type="button" onClick={institutionError ? reload : () => {
+          setLoadError('');
+          setLoading(true);
+          setAttempt((value) => value + 1);
+        }}>Retry</button>
+      </div>}
 
       <div className={styles.filterRow}>
         <div className={styles.filterGroup}>
@@ -201,17 +212,17 @@ function TeacherReportsConcerns() {
         </div>
       </div>
 
-      {!institutionId && !loading && (
+      {!institutionId && !waiting && !error && (
         <p className={styles.empty}>Select a partner institution in the sidebar to view its concerns.</p>
       )}
 
-      {loading && <p className={styles.info}>Loading reports and concerns…</p>}
+      {waiting && !error && <p className={styles.info} role="status">Loading reports and concerns…</p>}
 
-      {!loading && institutionId && Object.keys(groupedReports).length === 0 && (
+      {!waiting && !error && institutionId && Object.keys(groupedReports).length === 0 && (
         <p className={styles.empty}>No reports or concerns match these filters.</p>
       )}
 
-      {!loading && institutionId && Object.entries(groupedReports).map(([institutionLabelKey, institutionGroupReports]) => {
+      {!waiting && !error && institutionId && Object.entries(groupedReports).map(([institutionLabelKey, institutionGroupReports]) => {
         const isCollapsed = collapsedGroups.includes(institutionLabelKey);
 
         return (
@@ -385,12 +396,15 @@ function TeacherReportsConcerns() {
                 </p>
               </div>
 
+              {notice && <div className={`${styles.notice} ${styles['notice_' + notice.type]}`}
+                role={notice.type === 'error' ? 'alert' : 'status'}>{notice.text}</div>}
+
               {detailReport.status === 'open' && (
                 <button
                   type="button"
                   className={styles.confirmBtn}
                   onClick={() => handleConfirm(detailReport.id)}
-                  disabled={confirmingId === detailReport.id}
+                  disabled={confirmingId !== null}
                 >
                   <CheckCircle size={14} />
                   {confirmingId === detailReport.id ? 'Confirming...' : 'Confirm'}

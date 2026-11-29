@@ -1,42 +1,26 @@
-import { useCallback, useEffect, useState, useMemo } from 'react';
-import { getSupervisorBatches, getSupervisorBatchAttendance, reviewSupervisorAttendanceAppeal } from '../../../api/supervisorApi';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import deploymentStyles from '../PartnerDeployments.module.css';
+import { exportSupervisorAttendance, getSupervisorBatches, getSupervisorBatchAttendance, reviewSupervisorAttendanceAppeal, verifySupervisorAttendance } from '../../../api/supervisorApi';
+import ExportButton from '../../../components/CoordinatorExportButton';
 import Feedback from '../../../components/Feedback';
 import AppealDrawer from './AppealDrawer';
 import styles from './SupervisorAttendance.module.css';
 
+const manilaTime = new Intl.DateTimeFormat('en-PH', {
+  timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit',
+});
+const calendarDate = new Intl.DateTimeFormat('en-PH', {
+  timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric',
+});
+
 function formatTime(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = value && new Date(value);
+  return time && !Number.isNaN(time.getTime()) ? manilaTime.format(time) : '-';
 }
 
-function isPastDate(value) {
-  if (!value) return false;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return false;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  d.setHours(0, 0, 0, 0);
-  return d < today;
-}
-
-// A day with no attendance record was never taken, so it is "not started"
-// rather than "absent" — the student cannot be marked absent for a day
-// that attendance has not covered yet. Once that day's date has passed,
-// however, an unrecorded day counts as absent.
-// If an appeal was approved (appeal_time_in_id or appeal_time_out_id present),
-// the day counts as present even without check-in/out timestamps.
-function dayStatus(day) {
-  if (!day || day.recorded === false) {
-    return isPastDate(day?.date) ? 'absent' : 'notstarted';
-  }
-  const hasApprovedAppeal = day.appeal_time_in_id || day.appeal_time_out_id;
-  if (day.check_in_time && day.check_out_time) return 'complete';
-  if (day.check_in_time) return 'in';
-  if (hasApprovedAppeal || day.status === 'present') return 'complete';
-  if (day.status === 'absent' || day.status === 'excused') return 'absent';
-  return 'notstarted';
+function formatDayLabel(day, date) {
+  return date ? `Day ${day} · ${calendarDate.format(new Date(`${date}T00:00:00Z`))}` : `Day ${day}`;
 }
 
 const APPEAL_STATUS_LABELS = {
@@ -46,16 +30,32 @@ const APPEAL_STATUS_LABELS = {
 };
 
 function SupervisorAttendance() {
-  const [batches, setBatches] = useState([]);
+  const [batches, setBatches] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
-  const [attendance, setAttendance] = useState({ students: [], days: [], batch_label: null });
-  const [loadingBatches, setLoadingBatches] = useState(true);
-  const [loadingAtt, setLoadingAtt] = useState(false);
-  const [error, setError] = useState('');
-  const [selectedDay, setSelectedDay] = useState(1);
+  const [attendanceResult, setAttendanceResult] = useState(null);
+  const [batchError, setBatchError] = useState('');
+  const [batchRetry, setBatchRetry] = useState(0);
+  const [attendanceRetry, setAttendanceRetry] = useState(0);
+  const [selectedDate, setSelectedDate] = useState(null);
+  const [exportScope, setExportScope] = useState('day');
   const [activeAppeal, setActiveAppeal] = useState(null);
   const [reviewing, setReviewing] = useState(false);
   const [reviewError, setReviewError] = useState('');
+  const [verificationId, setVerificationId] = useState(null);
+  const [verificationError, setVerificationError] = useState('');
+
+  async function verifyRecord(recordId) {
+    setVerificationId(recordId);
+    setVerificationError('');
+    try {
+      await verifySupervisorAttendance(selectedId, recordId);
+      setAttendanceRetry((value) => value + 1);
+    } catch (error) {
+      setVerificationError(error.message || 'Could not verify attendance.');
+    } finally {
+      setVerificationId(null);
+    }
+  }
 
   const openAppeal = (appeal, student, day, label) => {
     setActiveAppeal({
@@ -85,11 +85,11 @@ function SupervisorAttendance() {
     setReviewing(true);
     setReviewError('');
     try {
-      await reviewSupervisorAttendanceAppeal(activeAppeal.id, { status, comment });
-      setActiveAppeal((current) => (current
-        ? { ...current, status, teacherComment: comment || current.teacherComment, reviewedAt: new Date().toISOString() }
+      const { appeal } = await reviewSupervisorAttendanceAppeal(activeAppeal.id, { status, comment });
+      setActiveAppeal((current) => (current?.id === appeal.id
+        ? { ...current, status: appeal.status, teacherComment: appeal.teacher_comment, reviewedAt: appeal.reviewed_at }
         : current));
-      await loadAttendance();
+      setAttendanceRetry((value) => value + 1);
     } catch (err) {
       setReviewError(err.message || 'Failed to save the decision.');
     } finally {
@@ -97,147 +97,132 @@ function SupervisorAttendance() {
     }
   };
 
-  const loadBatches = async () => {
-    setLoadingBatches(true);
-    setError('');
-    try {
-      const res = await getSupervisorBatches();
-      const list = res.batches || [];
-      setBatches(list);
-      if (list.length > 0) setSelectedId(`${list[0].source}:${list[0].request_id}`);
-      else setSelectedId(null);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoadingBatches(false);
-    }
-  };
+  useEffect(() => {
+    const controller = new AbortController();
+    getSupervisorBatches({ includeStudents: false, signal: controller.signal })
+      .then(({ batches: items }) => {
+        if (controller.signal.aborted) return;
+        const list = items || [];
+        setBatches(list);
+        setSelectedId(list[0]?.request_id ?? null);
+        setBatchError('');
+      })
+      .catch((err) => { if (!controller.signal.aborted) setBatchError(err.message); });
+    return () => controller.abort();
+  }, [batchRetry]);
 
   useEffect(() => {
-    loadBatches();
-  }, []);
-
-  const loadAttendance = useCallback(async () => {
     if (!selectedId) return;
-    setLoadingAtt(true);
-    setError('');
-    try {
-      const [source, id] = selectedId.split(':');
-      const res = await getSupervisorBatchAttendance(id, { source });
-      const data = res || { students: [], days: [], dates: [], batch_label: null };
-      setAttendance(data);
-      setSelectedDay(data.days?.[0] ?? 1);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoadingAtt(false);
-    }
-  }, [selectedId]);
+    const controller = new AbortController();
+    getSupervisorBatchAttendance(selectedId, { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) setAttendanceResult({ batchId: selectedId, data, retry: attendanceRetry });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setAttendanceResult({ batchId: selectedId, error: err.message, retry: attendanceRetry });
+      });
+    return () => controller.abort();
+  }, [selectedId, attendanceRetry]);
 
-  useEffect(() => {
-    if (selectedId) loadAttendance();
-  }, [selectedId, loadAttendance]);
-
-  const students = useMemo(() => attendance.students || [], [attendance]);
-  const days = useMemo(() => attendance.days || [], [attendance]);
-  const dates = useMemo(() => attendance.dates || [], [attendance]);
-
-  const dateForDay = (day) => {
-    const index = days.indexOf(day);
-    return index === -1 ? '' : dates[index] || '';
-  };
-
-  const formatDayLabel = (day) => {
-    const value = dateForDay(day);
-    if (!value) return `Day ${day}`;
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return `Day ${day}`;
-    return `Day ${day} · ${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
-  };
-
-  // The list shows one immersion day at a time, picked from the dropdown.
-  const dayRows = useMemo(() => {
-    if (selectedDay === null) return [];
-    return students.map((student) => ({
-      student,
-      record: student.days?.[String(selectedDay)] || null,
-    }));
-  }, [students, selectedDay]);
-
-  const daySummary = useMemo(() => {
-    const present = dayRows.filter((row) => {
-      const status = dayStatus(row.record);
-      return status === 'complete' || status === 'in';
-    }).length;
-    const absent = dayRows.filter((row) => dayStatus(row.record) === 'absent').length;
-    const notStarted = dayRows.length - present - absent;
-    return { present, absent, notStarted, total: dayRows.length };
-  }, [dayRows]);
+  const current = attendanceResult?.batchId === selectedId && attendanceResult?.retry === attendanceRetry ? attendanceResult : null;
+  const attendance = current?.data;
+  const { students = [], days = [], dates = [], today } = attendance || {};
+  const date = dates.includes(selectedDate) ? selectedDate
+    : dates.findLast((candidate) => candidate <= today) || dates[0];
+  const selectedDay = days[dates.indexOf(date)];
+  const dayRows = students.flatMap((student) => {
+    const record = student.days?.[selectedDay];
+    return record ? [{ student, record }] : [];
+  });
+  const counts = dayRows.reduce((result, { record }) => {
+    result[record.status_key] = (result[record.status_key] || 0) + 1;
+    return result;
+  }, {});
+  const canExport = exportScope === 'batch' ? students.length > 0 : dayRows.length > 0;
 
   return (
     <div className={styles.page}>
       <div className={styles.pageHeader}>
         <div>
           <h2>Student Attendance</h2>
-          <p>Daily attendance for the students assigned to your batches. Days are counted from each student's first attendance.</p>
+          <p>Review scheduled attendance by deployment and export a day or the full deployment.</p>
+          <Link className={deploymentStyles.back} to="/dashboard/supervisor/makeup-workdays">Make-up workdays</Link>
         </div>
       </div>
 
-      {error && <Feedback type="error" message={error} />}
-      {batches.length > 1 && <div className={styles.dayPicker}>
-        <label htmlFor="attendance-batch">Batch</label>
+      {batchError && <div className={styles.inlineError}>
+        <Feedback type="error" message={batchError} />
+        <button type="button" className={styles.retryButton} onClick={() => {
+          setBatchError('');
+          setBatchRetry((value) => value + 1);
+        }}>Try again</button>
+      </div>}
+      {batches?.length > 0 && <div className={styles.dayPicker}>
+        <label htmlFor="attendance-batch">Deployment</label>
         <select id="attendance-batch" className={styles.daySelect} value={selectedId || ''}
-          onChange={(event) => setSelectedId(event.target.value)}>
-          {batches.map((batch) => {
-            const key = `${batch.source}:${batch.request_id}`;
-            return <option key={key} value={key}>{batch.batch_label}</option>;
-          })}
+          onChange={(event) => {
+            setSelectedId(Number(event.target.value));
+            setSelectedDate(null);
+            setActiveAppeal(null);
+          }}>
+          {batches.map((batch) => <option key={batch.request_id} value={batch.request_id}>{batch.batch_label}</option>)}
         </select>
       </div>}
 
-      {loadingBatches ? (
-        <p className={styles.loading}>Loading batches...</p>
-      ) : batches.length === 0 ? (
-        <p className={styles.empty}>No approved deployment batches assigned to you yet.</p>
-      ) : loadingAtt ? (
-        <p className={styles.loading}>Loading attendance...</p>
-      ) : students.length === 0 ? (
-        <p className={styles.empty}>No attendance records for this batch yet.</p>
-      ) : (
-        <section className={styles.dayCard}>
+      {!batchError && (batches === null ? <p className={styles.loading} role="status">Loading deployments…</p>
+        : batches.length === 0 && <p className={styles.empty}>No approved deployments are assigned to you yet.</p>)}
+      {current?.error ? <div className={styles.inlineError}>
+        <Feedback type="error" message={current.error} />
+        <button type="button" className={styles.retryButton} onClick={() => setAttendanceRetry((value) => value + 1)}>Try again</button>
+      </div> : selectedId && !current ? <p className={styles.loading} role="status">Loading attendance…</p>
+        : attendance && days.length === 0 ? <p className={styles.empty}>This deployment has no agreed workdays.</p>
+          : attendance && <section className={styles.dayCard}>
           <div className={styles.dayToolbar}>
             <div className={styles.dayPicker}>
               <label htmlFor="attendance-day">Immersion day</label>
               <select
                 id="attendance-day"
                 className={styles.daySelect}
-                value={selectedDay ?? ''}
-                onChange={(event) => setSelectedDay(Number(event.target.value))}
+                value={date ?? ''}
+                onChange={(event) => setSelectedDate(event.target.value)}
               >
-                {days.map((day) => (
-                  <option key={day} value={day}>
-                    {formatDayLabel(day)}
+                {days.map((day, index) => (
+                  <option key={day} value={dates[index]}>
+                    {formatDayLabel(day, dates[index])}
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className={styles.dayStats}>
-              <span className={styles.dayStatGood}>{daySummary.present} present</span>
-              <span className={styles.dayStatBad}>{daySummary.absent} absent</span>
-              {daySummary.notStarted > 0 && (
-                <span className={styles.dayStatMuted}>{daySummary.notStarted} not started</span>
-              )}
-              <span className={styles.dayStatTotal}>{daySummary.total} students</span>
+            <div className={styles.exportTools}>
+              <label className={styles.exportRange}>Export range
+                <select className={`${styles.daySelect} ${styles.exportSelect}`} value={exportScope} onChange={(event) => setExportScope(event.target.value)}>
+                  <option value="day">Selected day</option>
+                  <option value="batch">Whole deployment</option>
+                </select>
+              </label>
+              <ExportButton key={selectedId} disabled={!canExport}
+                message={exportScope === 'day' ? `Export ${formatDayLabel(selectedDay, date)}.` : 'Export all scheduled days for this deployment.'}
+                onExport={(format) => exportSupervisorAttendance(selectedId, exportScope === 'day' ? date : null, format)} />
             </div>
+            {dayRows.length > 0 && <div className={styles.dayStats}>
+              <span className={styles.dayStatTotal}>{dayRows.length} scheduled</span>
+              {counts.complete > 0 && <span className={styles.dayStatGood}>{counts.complete} present</span>}
+              {counts.in > 0 && <span className={styles.dayStatMuted}>{counts.in} checked in</span>}
+              {counts.absent > 0 && <span className={styles.dayStatBad}>{counts.absent} absent</span>}
+              {counts.excused > 0 && <span className={styles.dayStatMuted}>{counts.excused} excused</span>}
+              {counts.incomplete > 0 && <span className={styles.dayStatMuted}>{counts.incomplete} incomplete</span>}
+              {counts.missing > 0 && <span className={styles.dayStatMuted}>{counts.missing} without records</span>}
+            </div>}
           </div>
 
+          {verificationError && <p role="alert">{verificationError}</p>}
           {dayRows.length === 0 ? (
-            <p className={styles.empty}>Select an immersion day to see the attendance list.</p>
+            <p className={styles.empty}>No students are scheduled for this day in this deployment.</p>
           ) : (
             <ul className={styles.dayList}>
               {dayRows.map(({ student, record }) => {
-                const status = dayStatus(record);
+                const status = record.status_key;
                 return (
                   <li key={student.student_id} className={styles.dayListItem}>
                     <span className={styles.dayListAvatar}>
@@ -246,25 +231,22 @@ function SupervisorAttendance() {
                     <span className={styles.dayListName}>
                       <strong>{student.first_name} {student.last_name}</strong>
                       <span>
-                        {student.student_number || '-'}
-                        {[student.grade_level, student.track_strand].filter(Boolean).join(' - ')}
+                        {[student.student_number, student.grade_level, student.track_strand].filter(Boolean).join(' · ') || '-'}
                       </span>
                     </span>
                     <span className={styles.dayListStatus}>
                       <span className={`${styles.pill} ${styles['pill_' + status]}`}>
-                        {status === 'complete'
-                          ? 'Present'
-                          : status === 'in'
-                            ? 'In'
-                            : status === 'notstarted'
-                              ? 'Not started'
-                              : 'Absent'}
+                        {record.can_verify ? 'Awaiting verification' : record.status_label}
                       </span>
                       {record && (record.check_in_time || record.check_out_time) && (
                         <span className={styles.timeRow}>
-                          {formatTime(record.check_in_time) || '-'} to {formatTime(record.check_out_time) || '-'}
+                          {formatTime(record.check_in_time)} to {formatTime(record.check_out_time)}
                         </span>
                       )}
+                      {record.can_verify && <button type="button" className={styles.appealButton}
+                        disabled={verificationId !== null} onClick={() => verifyRecord(record.record_id)}>
+                        {verificationId === record.record_id ? 'Verifying…' : 'Verify attendance'}
+                      </button>}
                       {record?.appeal_time_in && (
                         <button
                           type="button"
@@ -299,8 +281,7 @@ function SupervisorAttendance() {
               })}
             </ul>
           )}
-        </section>
-      )}
+        </section>}
 
       {activeAppeal && (
         <AppealDrawer

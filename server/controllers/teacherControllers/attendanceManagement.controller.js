@@ -5,6 +5,8 @@ const pool = require('../../db/');
 const { createNotification, getStudentUserId } = require('../../services/notification.service');
 const { assertBatchAccess, resolveBatchAccess } = require('../../utils/batchAccess');
 const { buildImmersionDateList, loadExcludedDates } = require('../../utils/immersionDays');
+const { verificationStatus } = require('../../services/supervisorAttendance.service');
+const { sendSpreadsheetExport } = require('../../services/spreadsheetExport.service');
 
 const TZ = 'Asia/Manila';
 
@@ -88,16 +90,21 @@ const getBatchRecords = async (req, res) => {
 // GET /api/attendance/teacher/batch/:batchId/report
 // Returns every scheduled immersion date and every enrolled student, including
 // absent students who do not yet have an attendance row.
-const getBatchAttendanceReport = async (req, res) => {
+const getBatchAttendanceReport = async (req, res, exportReport = false) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     const { batchId } = req.params;
+    if (!/^\d+$/.test(batchId) || Number(batchId) < 1 || Number(batchId) > 2147483647) {
+      return res.status(400).json({ error: 'Choose a valid deployment.' });
+    }
     const own = await assertOwnsBatch(req.user, batchId);
     if (own.error) return res.status(own.status).json({ error: own.error });
 
     const agreedDates = own.access.batch.confirmed_schedule?.dates;
     let dates;
     if (Array.isArray(agreedDates)) {
-      dates = [...new Set(agreedDates)].sort();
+      const { rows: [makeup] } = await pool.query('SELECT scheduled_makeup_dates($1)::text[] AS dates', [batchId]);
+      dates = [...new Set([...agreedDates, ...makeup.dates])].sort();
     } else {
       const { rows: schedules } = await pool.query(
         `SELECT start_date, duration_type, duration_value
@@ -109,7 +116,9 @@ const getBatchAttendanceReport = async (req, res) => {
       ))].sort();
     }
 
-    if (dates.length === 0) return res.json({ dates: [], records: [] });
+    const today = nowLocalDate();
+    if (dates.length === 0) return exportReport ? res.status(400).json({ error: 'There are no attendance records to export.' })
+      : res.json({ today, dates: [], records: [] });
 
     const result = await pool.query(
       `SELECT d.date,
@@ -117,26 +126,50 @@ const getBatchAttendanceReport = async (req, res) => {
               s.grade_level, s.track_strand, s.photo_url,
               sa.id AS attendance_id, sa.status,
               sa.check_in_time, sa.check_out_time,
-              sa.appeal_time_in_id, sa.appeal_time_out_id
+              sa.appeal_time_in_id, sa.appeal_time_out_id,
+              sa.supervisor_verified_at,
+              EXISTS (SELECT 1 FROM attendance_appeals appeal WHERE appeal.id IN (sa.appeal_time_in_id, sa.appeal_time_out_id)
+                AND appeal.status = 'approved') AS approved_appeal,
+              d.date = ANY(scheduled_makeup_dates(tbs.teacher_batch_id, tbs.student_id)) AS is_makeup
        FROM unnest($2::date[]) AS d(date)
        JOIN teacher_batch_students tbs ON tbs.teacher_batch_id = $1
          AND (tbs.deployment_started_on IS NULL OR d.date >= tbs.deployment_started_on)
          AND (tbs.deployment_ended_on IS NULL OR d.date < tbs.deployment_ended_on)
+         AND (d.date = ANY($3::date[]) OR d.date = ANY(scheduled_makeup_dates(tbs.teacher_batch_id, tbs.student_id)))
        JOIN students s ON s.id = tbs.student_id
        LEFT JOIN student_attendance sa
          ON sa.student_id = s.id
         AND sa.teacher_batch_id = $1
         AND sa.date = d.date
+       WHERE s.archived_at IS NULL OR sa.id IS NOT NULL
        ORDER BY s.last_name, s.first_name, d.date`,
-      [batchId, dates]
+      [batchId, dates, agreedDates || dates]
     );
 
-    // A date/student pair with no attendance row is NOT an absence — it means the
-    // date has not happened yet. Keep the status null so the client can tell an
-    // upcoming immersion day apart from a real absence.
+    const visibleDates = new Set([...(agreedDates || dates), ...result.rows.map(({ date }) => date)]);
+    const reportDates = dates.filter((date) => visibleDates.has(date));
+    const records = result.rows.map(({ approved_appeal, ...record }) => ({ ...record,
+      attendance_label: verificationStatus({ ...record, approved_appeal }, today),
+    }));
+    if (exportReport) {
+      if (!records.length) return res.status(400).json({ error: 'There are no attendance records to export.' });
+      const students = new Map();
+      for (const record of records) {
+        if (!students.has(record.student_id)) students.set(record.student_id, { ...record, days: new Map() });
+        students.get(record.student_id).days.set(record.date, record.attendance_label + (record.is_makeup ? ' (Make-up)' : ''));
+      }
+      return sendSpreadsheetExport(res, { sheetName: 'Scheduled Attendance', filename: 'scheduled-attendance', columns: [
+        ['Deployment', 29, () => own.access.batch.batch_label],
+        ['Student', 32, (student) => `${student.first_name} ${student.last_name}`],
+        ['Student ID', 18, (student) => student.student_number],
+        ['Grade / Strand', 20, (student) => [student.grade_level, student.track_strand].filter(Boolean).join(' / ')],
+        ...reportDates.map((date) => [date, 34, (student) => student.days.get(date) ?? 'Not assigned']),
+      ] }, [...students.values()], req.query.format);
+    }
     res.json({
-      dates,
-      records: result.rows.map((row) => ({ ...row, status: row.status || null })),
+      today,
+      dates: reportDates,
+      records,
     });
   } catch (err) {
     console.error('getBatchAttendanceReport error:', err);
@@ -229,7 +262,10 @@ const reviewAppeal = async (req, res) => {
   try {
     await ensureAppealDateColumn(client);
     const { appealId } = req.params;
-    const { status, comment } = req.body;
+    const { status, comment } = req.body || {};
+    if (!/^\d+$/.test(appealId) || Number(appealId) <= 0 || Number(appealId) > 2147483647) {
+      return res.status(400).json({ error: 'Select a valid attendance appeal.' });
+    }
     if (!['approved', 'rejected'].includes(status)) {
       return res.status(400).json({ error: 'status must be approved or rejected.' });
     }
@@ -245,13 +281,15 @@ const reviewAppeal = async (req, res) => {
     const row = appeal.rows[0];
 
     const access = await resolveBatchAccess(req.user, row.teacher_batch_id);
-    const mayReview = access.isTeacher || access.isSupervisor || access.isCoordinator;
+    const mayReview = access.batch && !access.batch.archived_at && (access.isTeacher || access.isSupervisor || access.isCoordinator);
     if (!mayReview) {
       return res.status(403).json({ error: 'Access denied.' });
     }
     const agreement = access.batch?.confirmed_schedule;
-    if (status === 'approved' && agreement && !agreement.dates.includes(row.appeal_date)) {
-      return res.status(409).json({ error: 'The appeal date must be an agreed workday.' });
+    if (status === 'approved' && agreement && !agreement.dates?.includes(row.appeal_date)) {
+      const { rows: [makeup] } = await client.query(
+        'SELECT $3::date = ANY(scheduled_makeup_dates($1, $2)) AS allowed', [row.teacher_batch_id, row.student_id, row.appeal_date]);
+      if (!makeup.allowed) return res.status(409).json({ error: 'The appeal date must be an agreed workday.' });
     }
 
     await client.query('BEGIN');
@@ -259,10 +297,14 @@ const reviewAppeal = async (req, res) => {
       `UPDATE attendance_appeals
        SET status = $1, teacher_comment = $2, reviewed_by = $3, reviewed_at = CURRENT_TIMESTAMP,
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $4
+       WHERE id = $4 AND status = 'pending'
        RETURNING *`,
       [status, comment || null, req.user.id, appealId]
     );
+    if (!updated.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'This appeal has already been reviewed. Refresh attendance to see the decision.' });
+    }
 
     // If approved, the appealed event counts as present for that student.
     // - The appeal id is written to the column that matches the appeal, so a

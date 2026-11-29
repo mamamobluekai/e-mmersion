@@ -13,6 +13,7 @@ import {
   List,
   Layers,
   ListChecks,
+  ArrowRightLeft,
 } from 'lucide-react';
 
 const links = [
@@ -50,6 +51,11 @@ const links = [
     to: '/dashboard/coordinator/deployment',
     label: 'Deployment Requests',
     icon: Send,
+  },
+  {
+    to: '/dashboard/coordinator/reassignments',
+    label: 'Student Reassignments',
+    icon: ArrowRightLeft,
   },
   {
     to: '/dashboard/coordinator/batches',

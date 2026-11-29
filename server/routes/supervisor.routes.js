@@ -7,16 +7,20 @@ const immersionExclusions = require('../controllers/supervisorControllers/immers
 const {
   list, studentAssignments, reviewStudentAssignments, options, detail, review,
   proposeAmendment, decideAmendment, listReassignmentRequests, listStudentHoursAdjustments,
-  adjustStudentHours,
+  adjustStudentHours, reviewReassignment,
 } = require('../controllers/coordinatorControllers/partnerDeployment.controller');
 const authenticate = require('../middleware/verifyToken');
 const authorize = require('../middleware/authorizeRole');
+const { writeLimiter } = require('../middleware/rateLimiters');
 
 router.use(authenticate);
 
 router.get('/dashboard', authorize('supervisor'), supervisorDashboard.getSupervisorDashboard);
 router.get('/partner-deployments', authorize('supervisor'), list);
 router.get('/partner-deployments/student-approvals', authorize('supervisor'), studentAssignments);
+router.get('/partner-deployments/reassignments', authorize('supervisor'), listReassignmentRequests);
+router.get('/partner-deployments/hours-adjustments', authorize('supervisor'), listStudentHoursAdjustments);
+router.put('/partner-deployments/reassignment/:id', authorize('supervisor'), reviewReassignment);
 router.put('/partner-deployments/:id/review-students', authorize('supervisor'), reviewStudentAssignments);
 router.get('/partner-deployments/:id/review-options', authorize('supervisor'), options);
 router.get('/partner-deployments/:id', authorize('supervisor'), detail);
@@ -24,9 +28,6 @@ router.put('/partner-deployments/:id/review', authorize('supervisor'), review);
 router.put('/partner-deployments/:id/amendment', authorize('supervisor'), proposeAmendment);
 router.put('/partner-deployments/:id/amendment-decision', authorize('supervisor'), decideAmendment);
 
-// Student reassignment and hours adjustment routes (read-only for supervisors)
-router.get('/partner-deployments/reassignments', authorize('supervisor'), listReassignmentRequests);
-router.get('/partner-deployments/hours-adjustments', authorize('supervisor'), listStudentHoursAdjustments);
 router.put('/partner-deployments/:id/adjust-hours', authorize('supervisor'), adjustStudentHours);
 
 // Supervisor: their partner institutions and the students assigned to each.
@@ -35,7 +36,10 @@ router.get('/partner-institutions/:institutionId/students', authorize('superviso
 
 // Legacy batch endpoints
 router.get('/batches', authorize('supervisor'), supervisor.getSupervisorBatchStudents);
+router.get('/batches/:requestId/progress', authorize('supervisor'), supervisor.getBatchProgress);
 router.get('/batches/:requestId/attendance', authorize('supervisor'), supervisor.getBatchAttendance);
+router.get('/batches/:requestId/attendance/export', authorize('supervisor'), supervisor.exportBatchAttendance);
+router.put('/batches/:requestId/attendance/:recordId/verify', authorize('supervisor'), writeLimiter, supervisor.verifyBatchAttendance);
 router.put('/batches/:requestId/attendance-windows', authorize('supervisor'), supervisor.updateBatchAttendanceWindows);
 
 // Per-student progress (requirements, attendance, daily documentation).
@@ -44,6 +48,12 @@ router.get(
   '/students/:studentId/progress',
   authorize('supervisor'),
   supervisor.getStudentProgress
+);
+// Export every assigned student's progress summary (xlsx or csv).
+router.get(
+  '/students/progress/export',
+  authorize('supervisor'),
+  supervisor.exportStudentProgress
 );
 router.get(
   '/batches/:batchId/blocked-dates',

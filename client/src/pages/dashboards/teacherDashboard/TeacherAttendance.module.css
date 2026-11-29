@@ -803,6 +803,22 @@
   min-width: 0;
 }
 
+.recordsHeader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+@media (max-width: 600px) {
+  .recordsHeader {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .recordsExport {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
 .calHeaderIcon {
   display: flex;
   align-items: center;

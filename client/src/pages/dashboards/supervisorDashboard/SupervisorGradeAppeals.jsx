@@ -359,7 +359,6 @@ function SupervisorGradeAppeals() {
                   >
                     <option value="approved">Approve Appeal</option>
                     <option value="rejected">Reject Appeal</option>
-                    <option value="pending">Request More Info</option>
                   </select>
                 </label>
               </div>

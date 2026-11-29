@@ -11,11 +11,12 @@ const formatDate = (date) => date && new Intl.DateTimeFormat('en-PH', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Manila',
 }).format(new Date(date));
 
-function StudentSummary({ student }) {
+function StudentSummary({ student, showAllPreferences = true }) {
   return <span className={styles.studentSummary}>
     <strong>{person(student)}</strong>
     <small>{[student.student_number, student.track_strand, student.section].filter(Boolean).join(' · ')}</small>
-    <small>{student.preferred_partner_name ? `Prefers ${student.preferred_partner_name}` : 'No preferred institution'}</small>
+    {student.preferred_partner_name ? <small>Prefers {student.preferred_partner_name}</small> :
+      showAllPreferences && <small>No preferred institution</small>}
     {student.preferred_match && <span className={styles.badge} data-state="approved">Preferred Company Match</span>}
   </span>;
 }
@@ -261,7 +262,7 @@ function StudentReviewDialog({ students, onDone, onClose }) {
         const id = student.student_id;
         const choice = choices[id] || {};
         return <div className={styles.proposalChanges} key={id}>
-          <StudentSummary student={student} />
+          <StudentSummary student={student} showAllPreferences={false} />
           {!student.eligible && <p className={styles.hint}>This student's requirements are no longer eligible for approval.</p>}
           <label>Decision for {person(student)}
             <select value={choice.status || ''} onChange={(event) => updateChoice(id, { status: event.target.value })}>

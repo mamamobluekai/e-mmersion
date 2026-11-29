@@ -1015,3 +1015,20 @@
   }
 }
 
+.gradeSearch {
+  display: grid;
+  gap: 4px;
+  max-width: 24rem;
+  margin: 14px 0;
+  font-size: 0.82rem;
+}
+
+.gradeSearch input {
+  padding: 8px 10px;
+  min-width: 0;
+  border: 1px solid #c99da8;
+  border-radius: 8px;
+  background: var(--wim-bg-surface, #fff);
+  color: inherit;
+  font: inherit;
+}

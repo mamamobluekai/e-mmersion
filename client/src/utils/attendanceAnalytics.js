@@ -17,14 +17,6 @@ export function labelForStatus(status) {
   return STATUS_LABELS[status] || status || 'Not recorded';
 }
 
-export function getAttendanceLabel(status, date) {
-  if (status) return STATUS_LABELS[status] || status;
-  const today = manilaDate.format(new Date());
-  if (date > today) return 'Not Started';
-  if (date && date < today) return 'Absent';
-  return 'Not recorded';
-}
-
 export function isPresent(status) {
   return PRESENT_STATUSES.includes(status);
 }
@@ -32,6 +24,12 @@ export function isPresent(status) {
 const manilaDate = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
 });
+
+export function getAttendanceLabel(status, date, today = manilaDate.format(new Date())) {
+  if (date > today) return 'Upcoming';
+  if (status === 'checked_in') return date === today ? 'Checked in' : 'Incomplete';
+  return labelForStatus(status);
+}
 
 /**
  * Collapse flat records into one row per student with an attendance map.
@@ -54,16 +52,17 @@ export function reportRows(records = []) {
  * arrived yet report `upcoming: true` and are never counted as absences.
  * @returns {{date: string, present: number, absent: number, late: number, appeals: number, upcoming: boolean}[]}
  */
-export function byDate(records = [], dates = []) {
-  const today = manilaDate.format(new Date());
+export function byDate(records = [], dates = [], today = manilaDate.format(new Date())) {
+  const grouped = new Map(dates.map((date) => [date, []]));
+  for (const record of records) grouped.get(record.date)?.push(record);
   return dates.map((date) => {
-    const dayRecords = records.filter((record) => record.date === date);
+    const dayRecords = grouped.get(date) ?? [];
     const upcoming = date > today;
     return {
       date,
-      present: dayRecords.filter((r) => isPresent(r.status)).length,
-      absent: upcoming ? 0 : dayRecords.filter((r) => r.status === 'absent' || (!r.status && date < today)).length,
-      late: dayRecords.filter((r) => r.status === 'late').length,
+      present: upcoming ? 0 : dayRecords.filter((r) => (r.attendance_label ?? getAttendanceLabel(r.status, date, today)) === 'Present').length,
+      absent: upcoming ? 0 : dayRecords.filter((r) => r.status === 'absent').length,
+      late: upcoming ? 0 : dayRecords.filter((r) => (r.attendance_label ?? labelForStatus(r.status)) === 'Late').length,
       appeals: dayRecords.filter(hasAppeal).length,
       upcoming,
     };

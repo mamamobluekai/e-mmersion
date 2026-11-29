@@ -30,6 +30,11 @@ export async function getUserProfile() {
   return apiFetch('/profile');
 }
 
+export const getProfileChangeRequests = (signal) => apiFetch('/profile/change-requests', { signal });
+export const requestProfileChange = (payload) => apiFetch('/profile/change-requests', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+});
+
 const securityPath = '/security';
 export const getAccountDevices = (signal) => apiFetch(`${securityPath}/devices`, { signal });
 

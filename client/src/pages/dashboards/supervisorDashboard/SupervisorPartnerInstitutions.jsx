@@ -1,164 +1,172 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { ArrowRight, ArrowRightLeft, Building2, ClipboardCheck, MapPin, Search, UsersRound } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { getSupervisorPartnerInstitutions, getSupervisorPartnerInstitutionStudents } from '../../../api/supervisorApi';
 import Feedback from '../../../components/Feedback';
 import StudentDetailModal from '../../../components/shared/StudentDetailModal';
 import { getStudentName } from '../../../components/shared/studentFields';
-import { SupervisorApprovedDeployments } from '../PartnerDeployments';
+import { DeploymentDialog, SupervisorApprovedDeployments } from '../PartnerDeployments';
+import PlacementTransfers from '../PlacementTransfers';
 import styles from './SupervisorPartnerInstitutions.module.css';
 
-function SupervisorPartnerInstitutions() {
-  const [institutions, setInstitutions] = useState([]);
-  const [selectedStudent, setSelectedStudent] = useState(null);
-  const [loading, setLoading] = useState(true);
+const views = [
+  { id: 'institutions', label: 'Institutions', Icon: Building2 },
+  { id: 'deployments', label: 'Approved deployments', Icon: ClipboardCheck },
+  { id: 'reassignments', label: 'Reassignments', Icon: ArrowRightLeft },
+];
+
+function InstitutionRoster({ institution, onClose }) {
+  const [students, setStudents] = useState(null);
+  const [selected, setSelected] = useState(null);
   const [error, setError] = useState('');
-  const [term, setTerm] = useState('');
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    async function init() {
-      setLoading(true);
-      setError('');
-      try {
-        const data = await getSupervisorPartnerInstitutions();
-        if (!cancelled) setInstitutions(data.institutions || []);
-      } catch (e) {
-        if (!cancelled) setError(e.message);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    init();
-    return () => { cancelled = true; };
-  }, []);
+    const controller = new AbortController();
+    getSupervisorPartnerInstitutionStudents(institution.id, controller.signal)
+      .then(({ students: roster }) => { if (!controller.signal.aborted) setStudents(roster || []); })
+      .catch((err) => { if (!controller.signal.aborted) setError(err.message); });
+    return () => controller.abort();
+  }, [institution.id, attempt]);
 
-  const openStudent = (student, institution) => {
-    setSelectedStudent({ student, institution });
-  };
+  if (selected) {
+    return <StudentDetailModal student={selected} batch={institution} onClose={() => setSelected(null)} />;
+  }
 
-  const closeStudent = () => {
-    setSelectedStudent(null);
-  };
-
-  const filteredInstitutions = useMemo(() => {
-    if (!term.trim()) return institutions;
-    const t = term.trim().toLowerCase();
-    return institutions.filter((inst) =>
-      inst.name.toLowerCase().includes(t) ||
-      inst.industry?.toLowerCase().includes(t)
-    );
-  }, [institutions, term]);
-
-  const openInstitutionStudents = async (institution) => {
-    const updateStudents = (students) => setInstitutions((current) =>
-      current.map((item) => item.id === institution.id ? { ...item, students } : item));
-    if (institution.students) {
-      updateStudents(undefined);
-      return;
-    }
-    try {
-      const data = await getSupervisorPartnerInstitutionStudents(institution.id);
-      updateStudents(data.students || []);
-    } catch (e) {
-      setError(e.message);
-    }
-  };
-
-  return (
-    <div className={styles.page}>
-      <header className={styles.header}>
-        <h1>Partner Institutions</h1>
-        <p>Manage students deployed to partner institutions</p>
-      </header>
-
-      <div className={styles.searchBar}>
-        <input
-          type="text"
-          placeholder="Search partner institutions..."
-          value={term}
-          onChange={(e) => setTerm(e.target.value)}
-          className={styles.searchInput}
-        />
-      </div>
-
-      {loading && <Feedback busy>Loading partner institutions…</Feedback>}
-      {error && <Feedback error={error} />}
-      {filteredInstitutions.length > 0 && <div className={styles.grid}>
-        {filteredInstitutions.map((inst) => (
-          <section key={inst.id} className={styles.card}>
-            <div className={styles.cardHeader}>
-              <div className={styles.instInfo}>
-                <h3 className={styles.instName}>{inst.name}</h3>
-                <p className={styles.instMeta}>
-                  <span>{inst.industry}</span>
-                  {Number(inst.batch_count) > 0 && <span> · {inst.batch_count} deployment{Number(inst.batch_count) !== 1 ? 's' : ''}</span>}
-                  {inst.deployment_start && <span> · {new Date(inst.deployment_start).toLocaleDateString()}</span>}
-                </p>
-              </div>
-              <button
-                className={styles.expandBtn}
-                onClick={() => openInstitutionStudents(inst)}
-              >
-                {inst.students ? 'Hide' : 'View'} Students
-              </button>
-            </div>
-
-            {inst.students && inst.students.length > 0 && (
-              <div className={styles.studentList}>
-                {inst.students.map((student) => (
-                  <button
-                    key={student.student_id}
-                    className={styles.studentRow}
-                    onClick={() => openStudent(student, inst)}
-                  >
-                    <div className={styles.studentAvatar}>
-                      {student.photo_url ? (
-                        <img src={student.photo_url} alt="" />
-                      ) : (
-                        <span>{getStudentName(student).charAt(0)}</span>
-                      )}
-                    </div>
-                    <div className={styles.studentInfo}>
-                      <span className={styles.studentName}>
-                        {getStudentName(student)}
-                      </span>
-                      <span className={styles.studentMeta}>
-                        {student.student_number} · {student.track_strand}
-                      </span>
-                    </div>
-                    <div className={styles.studentProgress}>
-                      <span className={styles.progressBadge}>
-                        {student.requirements_status || 'Pending'}
-                      </span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-        ))}
-      </div>}
-
-      {!loading && !error && filteredInstitutions.length === 0 && (
-        <Feedback empty>
-          <p>No partner institutions found</p>
-          <p className={styles.subText}>
-            {term ? 'Try a different search term.' : 'You are not assigned to any partner institutions yet.'}
-          </p>
-        </Feedback>
-      )}
-
-      <div className={styles.approvedDeployments}>
-        <SupervisorApprovedDeployments search={term} />
-      </div>
-
-      {selectedStudent && <StudentDetailModal
-        student={selectedStudent.student}
-        batch={selectedStudent.institution}
-        onClose={closeStudent}
-      />}
-
-    </div>
-  );
+  return <DeploymentDialog title={institution.name} onClose={onClose}>
+    {error ? <>
+      <Feedback>{error}</Feedback>
+      <button type="button" className={styles.secondary} onClick={() => {
+        setError('');
+        setAttempt((value) => value + 1);
+      }}>Try again</button>
+    </> : students === null ? <p role="status">Loading student roster…</p> : students.length ? <>
+      <p className={styles.rosterCaption}>{students.length} assigned {students.length === 1 ? 'student' : 'students'}</p>
+      <ul className={styles.studentList}>
+        {students.map((student) => {
+          const name = getStudentName(student);
+          const status = student.requirements_status || 'Pending';
+          return <li key={student.student_id}>
+            <button type="button" className={styles.studentRow} onClick={() => setSelected(student)}>
+              <span className={styles.studentAvatar} aria-hidden="true">
+                {student.photo_url ? <img src={student.photo_url} alt="" /> : name.charAt(0)}
+              </span>
+              <span className={styles.studentIdentity}>
+                <strong>{name}</strong>
+                <small>{[student.student_number, student.track_strand].filter(Boolean).join(' · ')}</small>
+              </span>
+              <span className={styles.progressBadge} data-status={status.toLowerCase()}>{status}</span>
+              <ArrowRight className={styles.studentArrow} size={16} aria-hidden="true" />
+            </button>
+          </li>;
+        })}
+      </ul>
+    </> : <p>No students are currently assigned to this institution.</p>}
+  </DeploymentDialog>;
 }
 
-export default SupervisorPartnerInstitutions;
+export default function SupervisorPartnerInstitutions() {
+  const [params, setParams] = useSearchParams();
+  const [institutions, setInstitutions] = useState(null);
+  const [rosterInstitution, setRosterInstitution] = useState(null);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [term, setTerm] = useState('');
+  const requestedView = params.get('view');
+  const view = params.has('request') ? 'deployments' :
+    views.some(({ id }) => id === requestedView) ? requestedView : 'institutions';
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getSupervisorPartnerInstitutions(controller.signal)
+      .then(({ institutions: rows }) => { if (!controller.signal.aborted) setInstitutions(rows || []); })
+      .catch((err) => { if (!controller.signal.aborted) setError(err.message); });
+    return () => controller.abort();
+  }, [attempt]);
+
+  const search = term.trim().toLowerCase();
+  const filtered = institutions?.filter((item) =>
+    [item.name, item.industry, item.address].some((value) => value?.toLowerCase().includes(search)));
+  const selectedPartner = institutions?.find(({ id }) => String(id) === params.get('partner'));
+
+  function switchView(next, partner) {
+    const nextParams = new URLSearchParams();
+    if (next !== 'institutions') nextParams.set('view', next);
+    if (partner) nextParams.set('partner', partner);
+    if (partner) setTerm('');
+    setParams(nextParams, { preventScrollReset: true });
+  }
+
+  return <div className={styles.page}>
+    <header className={styles.header}>
+      <div className={styles.headerContent}>
+        <span className={styles.headerIcon}><Building2 size={25} aria-hidden="true" /></span>
+        <div>
+          <h1>Partner Institutions</h1>
+          <p>View student rosters, manage approved deployments, and review placement transfers.</p>
+        </div>
+      </div>
+    </header>
+
+    <div className={styles.toolbar}>
+      <nav className={styles.views} aria-label="Partner institution sections">
+        {views.map(({ id, label, Icon }) => <button key={id} type="button" onClick={() => switchView(id)}
+          aria-current={view === id ? 'page' : undefined}>
+          <Icon size={16} aria-hidden="true" /><span>{label}</span>
+        </button>)}
+      </nav>
+      {view !== 'reassignments' && <label className={styles.search}>
+        <Search size={17} aria-hidden="true" />
+        <input type="search" aria-label={view === 'deployments' ? 'Search deployments' : 'Search institutions'}
+          placeholder={view === 'deployments' ? 'Search deployments' : 'Search institutions'}
+          value={term} onChange={(event) => setTerm(event.target.value)} />
+      </label>}
+    </div>
+
+    {view === 'institutions' && <section aria-label="Institutions">
+      {error ? <div className={styles.state}>
+        <Feedback>{error}</Feedback>
+        <button type="button" className={styles.secondary} onClick={() => {
+          setError('');
+          setAttempt((value) => value + 1);
+        }}>Try again</button>
+      </div> : institutions === null ? <p className={styles.state} role="status">Loading partner institutions…</p> :
+        filtered.length ? <div className={styles.grid}>
+          {filtered.map((institution) => {
+            const count = Number(institution.batch_count);
+            return <article key={institution.id} className={styles.card}>
+              <div className={styles.cardHeading}>
+                <span className={styles.cardIcon}><Building2 size={20} aria-hidden="true" /></span>
+                <div>
+                  <h2>{institution.name}</h2>
+                  {institution.industry && <p>{institution.industry}</p>}
+                </div>
+              </div>
+              {institution.address && <p className={styles.address}><MapPin size={15} aria-hidden="true" />{institution.address}</p>}
+              <div className={styles.cardActions}>
+                <button type="button" className={styles.primary} onClick={() => setRosterInstitution(institution)} aria-haspopup="dialog">
+                  <UsersRound size={16} aria-hidden="true" /> View students
+                </button>
+                <button type="button" className={styles.secondary} onClick={() => switchView('deployments', institution.id)}>
+                  {count} {count === 1 ? 'deployment' : 'deployments'} <ArrowRight size={15} aria-hidden="true" />
+                </button>
+              </div>
+            </article>;
+          })}
+        </div> : <p className={styles.state}>{search ? 'No institutions match your search.' : 'No partner institutions are assigned to you yet.'}</p>}
+    </section>}
+
+    {view === 'deployments' && <div className={styles.deploymentSection}>
+      {params.has('partner') && <div className={styles.filter}>
+        <span>{selectedPartner?.name || 'Selected institution'}</span>
+        <button type="button" className={styles.secondary} onClick={() => switchView('deployments')}>Clear institution filter</button>
+      </div>}
+      <SupervisorApprovedDeployments search={term} />
+    </div>}
+
+    {view === 'reassignments' && <PlacementTransfers role="supervisor" showEmpty />}
+
+    {rosterInstitution && <InstitutionRoster key={rosterInstitution.id} institution={rosterInstitution}
+      onClose={() => setRosterInstitution(null)} />}
+  </div>;
+}

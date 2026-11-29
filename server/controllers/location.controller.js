@@ -2,8 +2,10 @@
 const pool = require("../db");
 const { emitTrackingChange } = require("../sockets");
 const { getBatchScheduleForDate } = require("./teacherControllers/immersionSchedule.controller");
-const { nowInManilaDateOnly } = require("../utils/manilaDate");
+const { isValidManilaDate, nowInManilaDateOnly } = require("../utils/manilaDate");
 const { assertBatchAccess } = require("../utils/batchAccess");
+
+const validId = (id) => /^\d{1,10}$/.test(id) && Number(id) > 0 && Number(id) <= 2147483647;
 
 // POST /api/location/update
 // Called repeatedly by the student's browser (e.g. every 5-10s) while
@@ -13,7 +15,7 @@ const { assertBatchAccess } = require("../utils/batchAccess");
 // body: { latitude, longitude, accuracy }
 exports.updateLocation = async (req, res) => {
   const userId = req.user.id;
-  const { latitude, longitude, accuracy } = req.body;
+  const { latitude, longitude, accuracy } = req.body || {};
 
   if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
       !Number.isFinite(longitude) || Math.abs(longitude) > 180 ||
@@ -32,8 +34,8 @@ exports.updateLocation = async (req, res) => {
            AND (tbs.deployment_ended_on IS NULL OR sa.date < tbs.deployment_ended_on)
          JOIN teacher_batches tb ON tb.id = sa.teacher_batch_id AND tb.archived_at IS NULL
          JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
-           AND (dr.confirmed_schedule->'dates') ? sa.date::text
-         WHERE s.user_id = $1
+           AND ((dr.confirmed_schedule->'dates') ? sa.date::text OR sa.date = ANY(scheduled_makeup_dates(tb.id, sa.student_id)))
+         WHERE s.user_id = $1 AND s.archived_at IS NULL
          FOR UPDATE OF sa
        ), positions AS (
          INSERT INTO student_locations (student_id, attendance_id, latitude, longitude, accuracy)
@@ -61,6 +63,8 @@ exports.updateLocation = async (req, res) => {
 // Only returns students whose attendance date falls within an active work immersion schedule.
 exports.getBatchCurrentLocations = async (req, res) => {
   const { teacherBatchId } = req.params;
+  res.set('Cache-Control', 'private, no-store');
+  if (!validId(teacherBatchId)) return res.status(400).json({ message: 'Invalid deployment.' });
   const today = nowInManilaDateOnly();
 
   try {
@@ -85,13 +89,13 @@ exports.getBatchCurrentLocations = async (req, res) => {
               su.phone AS supervisor_phone,
               NULLIF(BTRIM(CONCAT(sv.first_name, ' ', sv.last_name)), '') AS supervisor_name
        FROM student_attendance sa
-       JOIN students st ON st.id = sa.student_id
+       JOIN students st ON st.id = sa.student_id AND st.archived_at IS NULL
        JOIN teacher_batch_students tbs ON tbs.student_id = sa.student_id AND tbs.teacher_batch_id = sa.teacher_batch_id
          AND (tbs.deployment_started_on IS NULL OR sa.date >= tbs.deployment_started_on)
          AND (tbs.deployment_ended_on IS NULL OR sa.date < tbs.deployment_ended_on)
        JOIN teacher_batches tb ON tb.id = sa.teacher_batch_id AND tb.archived_at IS NULL
        JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
-         AND (dr.confirmed_schedule->'dates') ? sa.date::text
+         AND ((dr.confirmed_schedule->'dates') ? sa.date::text OR sa.date = ANY(scheduled_makeup_dates(tb.id, sa.student_id)))
        JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
        LEFT JOIN supervisors sv ON sv.user_id = tb.supervisor_id
        LEFT JOIN users su ON su.id = tb.supervisor_id
@@ -105,7 +109,8 @@ exports.getBatchCurrentLocations = async (req, res) => {
        WHERE sa.teacher_batch_id = $1
          AND sa.date = $2
          AND sa.status = 'checked_in'
-         AND (sl.latitude IS NOT NULL OR sa.check_in_lat IS NOT NULL)`,
+         AND COALESCE(sl.latitude, sa.check_in_lat) IS NOT NULL
+         AND COALESCE(sl.longitude, sa.check_in_lng) IS NOT NULL`,
       [teacherBatchId, today]
     );
     res.json({
@@ -124,7 +129,11 @@ exports.getBatchCurrentLocations = async (req, res) => {
 // Only returns data if the date falls within an active work immersion schedule.
 exports.getStudentLocationHistory = async (req, res) => {
   const { studentId } = req.params;
-  const date = req.query.date || nowInManilaDateOnly();
+  const date = req.query.date ?? nowInManilaDateOnly();
+  res.set('Cache-Control', 'private, no-store');
+  if (!validId(studentId) || !isValidManilaDate(date)) {
+    return res.status(400).json({ message: 'Invalid student or date.' });
+  }
 
   try {
     const attendanceRes = await pool.query(

@@ -1,8 +1,12 @@
 const pool = require('../db');
+const { createHash } = require('node:crypto');
 const { getStudentSchedules } = require('./teacherControllers/immersionSchedule.controller');
 const { nowInManilaDateOnly, isValidManilaDate } = require('../utils/manilaDate');
 const { computeGradeFromRatings, validateRatings } = require('../utils/criteriaGrading');
 const { createNotification, getStudentUserId, notifyUsers } = require('../services/notification.service');
+
+const criteriaQuery = 'SELECT id, criterion_name, points, description, sort_order FROM documentation_criteria ORDER BY sort_order ASC, id ASC';
+const criteriaVersion = (criteria) => createHash('sha256').update(JSON.stringify(criteria)).digest('hex');
 
 const accessibleDeployments = `
   SELECT tb.id, tb.batch_label, dr.partner_institution_id, dr.confirmed_schedule
@@ -23,7 +27,7 @@ const accessibleDeployments = `
   )`;
 
 const assignedWorkday = `
-  (d.confirmed_schedule->'dates') ? sdd.date::text
+  ((d.confirmed_schedule->'dates') ? sdd.date::text OR sdd.date = ANY(scheduled_makeup_dates(d.id, sdd.student_id)))
   AND (tbs.deployment_started_on IS NULL OR sdd.date >= tbs.deployment_started_on)
   AND (tbs.deployment_ended_on IS NULL OR sdd.date < tbs.deployment_ended_on)`;
 
@@ -97,14 +101,15 @@ async function submitDailyDoc(req, res) {
       return res.status(400).json({ error: 'Cannot upload documentation for a future date.' });
     }
 
-    const schedules = await getStudentSchedules(studentId);
+    const schedules = await getStudentSchedules(studentId, { includeHistoricalDays: true });
     const schedule = schedules.find((item) =>
+      (!item.historical || item.transferred) &&
       (!batchId || Number(batchId) === item.teacher_batch_id) &&
       item.attendance_dates.split(',').includes(date)
     );
     if (!schedule) return res.status(400).json({ error: 'Choose a day on your assigned immersion schedule.' });
     const finalBatchId = schedule.teacher_batch_id;
-    const dayNumber = schedule.attendance_dates.split(',').indexOf(date) + (schedule.first_day_number || 1);
+    const dayNumber = schedule.day_numbers[date];
     if (!Number.isSafeInteger(Number(fileId))) {
       return res.status(400).json({ error: 'Attach an evidence file from your account.' });
     }
@@ -180,24 +185,30 @@ async function submitDailyDoc(req, res) {
 }
 
 async function gradeDailyDoc(req, res) {
+  let client;
   try {
     const { docId } = req.params;
-    const { teacherFeedback, criteriaRatings } = req.body || {};
+    const { teacherFeedback, criteriaRatings, rubricVersion } = req.body || {};
     if (!isId(docId) || (teacherFeedback !== undefined && typeof teacherFeedback !== 'string')) {
       return res.status(400).json({ error: 'Invalid documentation grade.' });
     }
 
-    const criteriaResult = await pool.query(
-      'SELECT id, criterion_name, points, description, sort_order FROM documentation_criteria ORDER BY sort_order ASC, id ASC'
-    );
+    client = await pool.connect();
+    await client.query('BEGIN');
+    await client.query('LOCK TABLE documentation_criteria IN SHARE MODE');
+    const criteriaResult = await client.query(criteriaQuery);
     const criteria = criteriaResult.rows;
+    const version = criteriaVersion(criteria);
+    if (version !== rubricVersion) {
+      return res.status(409).json({ error: 'The grading criteria changed or were not loaded. Reload the criteria and rate this entry again.' });
+    }
 
     const invalid = validateRatings(criteriaRatings, criteria);
     if (invalid) return res.status(400).json({ error: invalid });
 
     const grade = computeGradeFromRatings(criteria, criteriaRatings);
 
-    const result = await pool.query(
+    const result = await client.query(
       `WITH deployments AS (${accessibleDeployments})
        UPDATE student_daily_documentation sdd
        SET teacher_score = $4, teacher_feedback = $5, criteria_ratings = $6,
@@ -212,19 +223,20 @@ async function gradeDailyDoc(req, res) {
         req.user.role,
         docId,
         grade.total,
-        teacherFeedback || '',
-        JSON.stringify(criteriaRatings),
+        teacherFeedback?.trim() || '',
+        JSON.stringify(grade.breakdown.map((entry) => ({ ...entry, rubricVersion: version }))),
         grade.stars,
         grade.label,
       ]
     );
     if (!result.rows.length) return res.status(404).json({ error: 'Documentation not found.' });
-
-    const studentUserId = await getStudentUserId(result.rows[0].student_id);
-    void createNotification({
+    await client.query('COMMIT');
+    client.release();
+    client = null;
+    void getStudentUserId(result.rows[0].student_id).then((studentUserId) => createNotification({
       userId: studentUserId,
       title: 'Daily documentation graded',
-      message: `Your daily documentation received ${grade.stars} star${grade.stars === 1 ? '' : 's'} (${grade.label}).`,
+      message: `Your daily documentation received ${grade.total}/100 (${grade.stars}/4, ${grade.label}).`,
       type: 'documentation',
       category: 'documentation',
       actionUrl: '/dashboard/student/daily-documentation',
@@ -232,23 +244,25 @@ async function gradeDailyDoc(req, res) {
       entityType: 'daily_documentation',
       entityId: result.rows[0].id,
       eventKey: `documentation-graded:${result.rows[0].id}:${result.rows[0].updated_at}`,
-    }).catch((err) => console.error('Documentation grading notification failed:', err.message));
+    })).catch((err) => console.error('Documentation grading notification failed:', err.message));
 
     res.json({ doc: result.rows[0], grade });
   } catch (err) {
     console.error('gradeDailyDoc error:', err);
     res.status(500).json({ error: 'Server error.' });
+  } finally {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {});
+      client.release();
+    }
   }
 }
 
 async function getDocumentationCriteria(req, res) {
   try {
-    const result = await pool.query(
-      `SELECT id, criterion_name, points, description, sort_order
-       FROM documentation_criteria
-       ORDER BY sort_order ASC, id ASC`
-    );
-    res.json({ criteria: result.rows });
+    const { rows: criteria } = await pool.query(criteriaQuery);
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ criteria, rubricVersion: criteriaVersion(criteria) });
   } catch (err) {
     console.error('getDocumentationCriteria error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -301,7 +315,7 @@ async function saveDocumentationCriteria(req, res) {
       }
       await client.query('DELETE FROM documentation_criteria WHERE id <> ALL($1::int[])', [saved.map(({ id }) => id)]);
       await client.query('COMMIT');
-      res.json({ criteria: saved });
+      res.json({ criteria: saved, rubricVersion: criteriaVersion(saved) });
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;
@@ -316,8 +330,11 @@ async function saveDocumentationCriteria(req, res) {
 
 async function getDailyDocSummary(req, res) {
   try {
-    const { batchId, institutionId } = req.params;
-    if (!isId(batchId ?? institutionId)) return res.status(400).json({ error: 'Invalid documentation scope.' });
+    const { institutionId } = req.params;
+    const batchId = req.params.batchId ?? req.query.batchId;
+    if ((!batchId && !institutionId) || [batchId, institutionId].some((id) => id !== undefined && !isId(id))) {
+      return res.status(400).json({ error: 'Invalid documentation scope.' });
+    }
     const { rows: [summary] } = await pool.query(`
       WITH deployments AS (
         ${accessibleDeployments}

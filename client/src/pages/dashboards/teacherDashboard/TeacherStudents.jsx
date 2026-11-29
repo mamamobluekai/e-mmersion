@@ -1,215 +1,200 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
-import { Users, Search, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { ChevronRight, Search, Users, X } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
-import { getPartnerInstitutionStudents } from '../../../api/teacherApi';
+import { getPartnerInstitutionStudent, getPartnerInstitutionStudents } from '../../../api/teacherApi';
 import StudentDetailModal from '../../../components/shared/StudentDetailModal';
-import {
-  getStudentName,
-  getStudentContact,
-  getStudentStrand,
-  getStudentInitials,
-} from '../../../components/shared/studentFields';
+import { getStudentInitials, getStudentName, getStudentStrand } from '../../../components/shared/studentFields';
 import styles from './TeacherStudents.module.css';
 
-// Teacher's read-only student list for the partner institution selected in the sidebar.
-// Clicking a row opens the shared student information modal.
-function TeacherStudents() {
-  const { token } = useAuth();
-  const { institution, institutionId, loading: institutionsLoading } = usePartnerInstitution();
-  const [students, setStudents] = useState([]);
-  const [selected, setSelected] = useState(null);
+const dateFormat = new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeZone: 'UTC' });
+
+function deploymentDates(institution) {
+  const start = Date.parse(`${institution?.deployment_start}T00:00:00Z`);
+  const end = Date.parse(`${institution?.deployment_end}T00:00:00Z`);
+  return Number.isFinite(start) && Number.isFinite(end) && start <= end ? dateFormat.formatRange(start, end) : '';
+}
+
+function Loading({ children }) {
+  return <p className={styles.loading} role="status"><span className={styles.spinner} aria-hidden="true" />{children}</p>;
+}
+
+function LoadError({ message, onRetry }) {
+  return <div className={styles.errorAlert} role="alert">
+    <span>{message}</span>
+    <button type="button" onClick={onRetry}>Retry</button>
+  </div>;
+}
+
+function StudentProfile({ summary, institutionId, token, onClose }) {
+  const [result, setResult] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const batchId = summary.placement.batch_id;
+  const studentId = summary.student_id;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getPartnerInstitutionStudent(institutionId, batchId, studentId, token, controller.signal)
+      .then(({ student }) => { if (!controller.signal.aborted) setResult({ student, token }); })
+      .catch((error) => {
+        if (!controller.signal.aborted) setResult({ error: error.response?.data?.error || 'Could not load student details.', token });
+      });
+    return () => controller.abort();
+  }, [institutionId, batchId, studentId, token, attempt]);
+
+  const profile = result?.token === token ? result : null;
+  const student = profile?.student ?? summary;
+  const pendingContent = profile?.error
+    ? <LoadError message={profile.error} onRetry={() => { setResult(null); setAttempt(attempt + 1); }} />
+    : !profile ? <Loading>Loading student details…</Loading> : null;
+
+  return <StudentDetailModal student={student} placement={student.placement} onClose={onClose} pendingContent={pendingContent} />;
+}
+
+function InstitutionRoster({ institutionId, token }) {
+  const [result, setResult] = useState(null);
+  const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [params, setParams] = useSearchParams();
+  const batchId = params.get('batch') ?? '';
+  const [selected, setSelected] = useState(null);
 
   useEffect(() => {
-    if (!institutionId) {
-      setStudents([]);
-      setLoading(false);
-      return undefined;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setError('');
-    setStudents([]);
-    async function init() {
-      try {
-        const s = await getPartnerInstitutionStudents(institutionId, token);
-        if (!cancelled) setStudents(s?.students || []);
-      } catch (err) {
-        if (!cancelled) setError(err.message || 'Failed to load students.');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    init();
-    return () => { cancelled = true; };
-  }, [institutionId, token]);
+    if (!token) return;
+    const controller = new AbortController();
+    getPartnerInstitutionStudents(institutionId, token, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setResult({ data, token }); })
+      .catch((error) => {
+        if (!controller.signal.aborted) setResult({ error: error.response?.data?.error || 'Could not load the student roster.', token });
+      });
+    return () => controller.abort();
+  }, [institutionId, token, attempt]);
 
-  const closeStudent = useCallback(() => setSelected(null), []);
+  const roster = result?.token === token ? result : null;
+  const students = roster?.data?.students ?? [];
+  const batches = roster?.data?.batches ?? [];
+  const term = query.trim().toLowerCase();
+  const filtered = students.filter((student) =>
+    (!batchId || String(student.placement.batch_id) === batchId) &&
+    [student.student_number, getStudentName(student), student.email, getStudentStrand(student), student.section]
+      .some((field) => String(field ?? '').toLowerCase().includes(term)));
 
-  useEffect(() => {
-    setQuery('');
-    setSelected(null);
-  }, [institutionId]);
+  if (roster?.error) return <LoadError message={roster.error} onRetry={() => { setResult(null); setAttempt(attempt + 1); }} />;
+  if (!roster) return <Loading>Loading students…</Loading>;
 
-  const filtered = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    if (!term) return students;
-    return students.filter((s) =>
-      [
-        s.student_number,
-        s.student_id,
-        getStudentName(s),
-        s.email,
-        getStudentStrand(s),
-        getStudentContact(s),
-      ]
-        .filter(Boolean)
-        .some((field) => String(field).toLowerCase().includes(term))
-    );
-  }, [students, query]);
-
-  const showTable = !loading && !institutionsLoading && Boolean(institutionId);
+  const studentCount = new Set(students.map(({ student_id }) => student_id)).size;
+  const matchCount = new Set(filtered.map(({ student_id }) => student_id)).size;
+  const activeStudent = selected && filtered.find((student) =>
+    student.student_id === selected.student_id && student.placement.batch_id === selected.placement.batch_id);
 
   return (
-    <div className={styles.page}>
-
-      {/* ============ PAGE HEADER ============ */}
-      <div className={styles.pageHeader}>
-        <div>
-          <h1>My Students</h1>
-          <p>View the students assigned to your selected partner institution.</p>
-          {institution?.deployment_start && <p>Approved dates {institution.deployment_start} to {institution.deployment_end}</p>}
-        </div>
+    <section className={styles.card} aria-labelledby="teacher-roster-title">
+      <div className={styles.cardHeader}>
+        <h2 id="teacher-roster-title">Work Immersion Student List</h2>
+        <span className={styles.badge} role="status">
+          {matchCount === studentCount ? studentCount : `${matchCount} of ${studentCount}`} {studentCount === 1 ? 'student' : 'students'}
+        </span>
       </div>
 
-      {/* ============ ALERTS ============ */}
-      {error && <div className={styles.errorAlert}>{error}</div>}
-
-      {/* ============ CARD ============ */}
-      <div className={styles.card}>
-
-        <div className={styles.cardHeader}>
-          <div>
-            <h2>Student List</h2>
-          </div>
+      <div className={styles.toolbar}>
+        <div className={styles.searchBox}>
+          <Search size={16} aria-hidden="true" />
+          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+            placeholder="Name, student number, email, strand or section" aria-label="Search students" />
+          {query && <button type="button" className={styles.searchClear} onClick={() => setQuery('')} aria-label="Clear search"><X size={13} /></button>}
         </div>
+        {(batches.length > 1 || batchId) && <label className={styles.selector}>
+          Deployment
+          <select value={batchId} onChange={(event) => {
+            setSelected(null);
+            const next = new URLSearchParams(params);
+            if (event.target.value) next.set('batch', event.target.value);
+            else next.delete('batch');
+            setParams(next);
+          }}>
+            {batchId && !batches.some(({ id }) => String(id) === batchId) && <option value={batchId} disabled>Deployment unavailable</option>}
+            <option value="">All deployments</option>
+            {batches.map((batch) => <option key={batch.id} value={batch.id}>{batch.label}</option>)}
+          </select>
+        </label>}
+      </div>
 
-        <div className={styles.toolbar}>
-          <div className={styles.searchBox}>
-            <Search size={15} strokeWidth={2} aria-hidden="true" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search by name, student ID, email, strand or contact no."
-              aria-label="Search students"
-            />
-            {query && (
-              <button type="button" className={styles.searchClear} onClick={() => setQuery('')} aria-label="Clear search">
-                <X size={12} strokeWidth={2.5} />
-              </button>
-            )}
-          </div>
+      {filtered.length === 0 ? (
+        <div className={styles.empty}>
+          <Users size={30} aria-hidden="true" />
+          <h3>{term ? 'No students match your search' : batchId ? 'No students in this deployment' : 'No students at this partner institution'}</h3>
+          {term && <p>Try a different name, student number, email, strand or section.</p>}
         </div>
-
-        {(loading || institutionsLoading) && (
-          <div className={styles.loading}>
-            <span className={styles.spinner} />
-            Loading students...
-          </div>
-        )}
-
-        {!institutionsLoading && !institutionId && (
-          <div className={styles.empty}>
-            <Users size={34} strokeWidth={1.5} />
-            <h3>No partner institution assigned</h3>
-            <p>You are not assigned to a partner institution yet.</p>
-          </div>
-        )}
-
-        {showTable && filtered.length === 0 && (
-          <div className={styles.empty}>
-            <Search size={34} strokeWidth={1.5} />
-            <h3>{students.length === 0 ? 'No students yet' : 'No matching students'}</h3>
-            <p>
-              {students.length === 0
-                ? 'No students are assigned to this partner institution.'
-                : 'Try a different name, student ID, email, strand or contact number.'}
-            </p>
-          </div>
-        )}
-
-        {showTable && filtered.length > 0 && (
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>Student ID</th>
-                  <th>Name</th>
-                  <th>Email</th>
-                  <th>Strand</th>
-                  <th>Contact No.</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((s) => (
-                  <tr
-                    key={s.id || s.student_id}
-                    className={styles.clickableRow}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setSelected(s)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelected(s);
-                      }
-                    }}
-                    aria-label={`View information for ${getStudentName(s)}`}
-                  >
-                    <td className={styles.idCell}>
-                      {s.student_number || s.student_id || '—'}
-                    </td>
-                    <td>
-                      <div className={styles.studentCell}>
-                        {s.photo_url ? (
-                          <img className={styles.studentAvatar} src={s.photo_url} alt="" />
-                        ) : (
-                          <span className={styles.studentAvatar} aria-hidden="true">
-                            {getStudentInitials(s)}
-                          </span>
-                        )}
-                        <div>
-                          <strong>{getStudentName(s) || '—'}</strong>
-                          <span>{getStudentStrand(s) || 'No strand'}</span>
-                        </div>
+      ) : (
+        <div className={styles.tableWrap} tabIndex={0} role="region" aria-label="Student roster table">
+          <table className={styles.table}>
+            <thead>
+              <tr><th scope="col">Student</th><th scope="col">Strand / Section</th><th scope="col">Deployment</th><th scope="col">Details</th></tr>
+            </thead>
+            <tbody>
+              {filtered.map((student) => {
+                const name = getStudentName(student) || 'Unnamed student';
+                return <tr key={`${student.placement.batch_id}-${student.student_id}`} className={styles.studentRow}>
+                  <th scope="row">
+                    <div className={styles.studentCell}>
+                      {student.photo_url ? <img className={styles.studentAvatar} src={student.photo_url} alt="" loading="lazy" />
+                        : <span className={styles.studentAvatar} aria-hidden="true">{getStudentInitials(student)}</span>}
+                      <div>
+                        <strong className={styles.studentName}>{name}</strong>
+                        <span className={styles.studentMeta}>{student.student_number || 'No student number'}</span>
+                        {student.email && <span className={styles.studentMeta}>{student.email}</span>}
                       </div>
-                    </td>
-                    <td className={styles.email}>{s.email || '—'}</td>
-                    <td>
-                      <span className={styles.badge}>{getStudentStrand(s) || '—'}</span>
-                    </td>
-                    <td className={styles.contactCell}>{getStudentContact(s) || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {selected?.placement?.partner_institution_id === institutionId && (
-        <StudentDetailModal
-          student={selected}
-          placement={selected.placement}
-          onClose={closeStudent}
-        />
+                    </div>
+                  </th>
+                  <td>{[getStudentStrand(student), student.section].filter(Boolean).join(' · ') || '—'}</td>
+                  <td>{student.placement.batch_label}</td>
+                  <td>
+                    <button type="button" className={styles.studentButton} aria-haspopup="dialog"
+                      aria-label={`View details for ${name} in ${student.placement.batch_label}`}
+                      onClick={() => setSelected(student)}>
+                      <span>View details</span><ChevronRight size={15} aria-hidden="true" />
+                    </button>
+                  </td>
+                </tr>;
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
-    </div>
+      {activeStudent && <StudentProfile key={`${activeStudent.placement.batch_id}-${activeStudent.student_id}`}
+        summary={activeStudent} institutionId={institutionId} token={token} onClose={() => setSelected(null)} />}
+    </section>
   );
 }
 
-export default TeacherStudents;
+export default function TeacherStudents() {
+  const { token } = useAuth();
+  const { institutions, institution, institutionId, loading, error, selectInstitution, reload } = usePartnerInstitution();
+  const windowLabel = deploymentDates(institution);
+
+  return (
+    <section className={styles.page} aria-labelledby="teacher-students-title">
+      <header className={styles.pageHeader}>
+        <div>
+          <h1 id="teacher-students-title">My Students</h1>
+          {institution && <p>{institution.name}{windowLabel && ` · ${windowLabel}`}</p>}
+        </div>
+        {institutions.length > 1 && <label className={styles.selector}>
+          Partner institution
+          <select value={institutionId ?? ''} onChange={(event) => selectInstitution(event.target.value)}>
+            {!institutionId && <option value="" disabled>Choose a partner institution</option>}
+            {institutions.map((partner) => <option key={partner.id} value={partner.id}>{partner.name}</option>)}
+          </select>
+        </label>}
+      </header>
+      {loading ? <Loading>Loading partner institutions…</Loading>
+        : error ? <LoadError message={error} onRetry={reload} />
+        : institutionId ? <InstitutionRoster key={institutionId} institutionId={institutionId} token={token} />
+        : <div className={styles.empty}>
+          <Users size={30} aria-hidden="true" />
+          <h3>{institutions.length ? 'Choose a partner institution' : 'No partner institutions assigned'}</h3>
+        </div>}
+    </section>
+  );
+}

@@ -57,6 +57,35 @@
   background: var(--about-blush);
 }
 
+.exportTools,
+.exportRange,
+.inlineError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.exportRange {
+  color: var(--about-muted);
+  font-size: 0.76rem;
+  font-weight: 650;
+}
+
+.daySelect.exportSelect {
+  min-width: 0;
+}
+
+.retryButton {
+  padding: 8px 12px;
+  border: 1px solid var(--about-border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--about-maroon);
+  font: inherit;
+  cursor: pointer;
+}
+
 .dayPicker {
   display: flex;
   align-items: center;
@@ -522,10 +551,18 @@
 
 /* Not started — no attendance record exists for this day */
 
-.pill_notstarted {
+.pill_notstarted,
+.pill_missing,
+.pill_upcoming {
   border: 1px solid #cbd5e1;
   background: #f1f5f9;
   color: var(--about-muted);
+}
+
+.pill_incomplete,
+.pill_excused {
+  background: #fff4df;
+  color: #87450a;
 }
 
 /* =========================================================

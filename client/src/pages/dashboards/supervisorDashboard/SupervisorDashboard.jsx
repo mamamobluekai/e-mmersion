@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Routes, Route, Navigate, Link } from 'react-router-dom';
-import { CalendarDays, ChevronRight, ClipboardList, ClipboardPenLine, UsersRound } from 'lucide-react';
+import { Building2, CalendarDays, ChevronRight, ClipboardList, ClipboardPenLine, UsersRound } from 'lucide-react';
+import { getSupervisorDashboard } from '../../../api/supervisorApi';
 
 import DashboardLayout from '../sharedSidebar/DashboardLayout';
 import DashboardTopNav from '../sharedSidebar/DashboardTopNav';
@@ -7,6 +9,7 @@ import SupervisorSidebar from './SupervisorSidebar';
 import PartnerDeployments from '../PartnerDeployments';
 import SupervisorPartnerInstitutions from './SupervisorPartnerInstitutions';
 import SupervisorAttendance from './SupervisorAttendance';
+import MakeupWorkdays from '../MakeupWorkdays';
 import SupervisorReportsConcerns from './SupervisorReportsConcerns';
 import SupervisorSchedule from './SupervisorSchedule';
 import SupervisorEvaluateStudent from './SupervisorEvaluateStudent';
@@ -59,6 +62,8 @@ function SupervisorDashboard({ user, onLogout }) {
         <Route path="partner-institutions" element={<SupervisorPartnerInstitutions />} />
 
         <Route path="attendance" element={<SupervisorAttendance />} />
+        <Route path="makeup-workdays" element={<MakeupWorkdays role="supervisor" />} />
+        <Route path="attendance/makeup" element={<Navigate to="/dashboard/supervisor/makeup-workdays" replace />} />
 
         <Route path="student-progress" element={<SupervisorStudentProgress />} />
 
@@ -115,6 +120,49 @@ function SupervisorDashboard({ user, onLogout }) {
 }
 
 function SupervisorOverview({ user }) {
+  const [dashboard, setDashboard] = useState(null);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let loading = false;
+    async function load() {
+      if (loading) return;
+      loading = true;
+      try {
+        const result = await getSupervisorDashboard(controller.signal);
+        if (controller.signal.aborted) return;
+        setDashboard(result);
+        setError('');
+      } catch (err) {
+        if (!controller.signal.aborted) setError(err.message);
+      } finally {
+        loading = false;
+      }
+    }
+    const refreshVisible = () => { if (document.visibilityState === 'visible') void load(); };
+    void load();
+    const timer = window.setInterval(refreshVisible, 30000);
+    window.addEventListener('focus', refreshVisible);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshVisible);
+    };
+  }, [retry]);
+
+  const overview = dashboard?.overview;
+  const attendance = overview?.todayAttendance;
+  const metrics = overview ? [
+    { label: 'Active deployments', value: overview.activeBatches, Icon: Building2, color: styles.maroon },
+    { label: 'Students in active placements', value: overview.activeStudents, Icon: UsersRound, color: styles.blue },
+    { label: 'Today’s attendance', value: attendance.scheduled ? `${attendance.completed} / ${attendance.scheduled}` : '—',
+      detail: attendance.scheduled
+        ? `Completed / scheduled${attendance.checkedIn ? ` · ${attendance.checkedIn} still checked in` : ''}`
+        : 'No students scheduled today', Icon: CalendarDays, color: styles.green },
+  ] : [];
+
   return (
     <div className={aboutStyles.page}>
 
@@ -136,9 +184,19 @@ function SupervisorOverview({ user }) {
         </div>
       </div>
 
+      {error && <div className={styles.errorBox} role="alert">
+        <span>{dashboard ? 'Could not refresh attendance. Showing the last available data.' : error}</span>
+        <button type="button" onClick={() => { setError(''); setRetry((value) => value + 1); }}>Try again</button>
+      </div>}
+      {overview && <section className={`${styles.statsGrid} ${styles.overviewStats}`} aria-label="Deployment summary">
+        {metrics.map(({ label, value, detail, Icon, color }) => <div className={styles.statCard} key={label}>
+          <div className={`${styles.statIcon} ${color}`}><Icon size={20} aria-hidden="true" /></div>
+          <div className={styles.statContent}><span>{label}</span><strong>{value}</strong>{detail && <small>{detail}</small>}</div>
+        </div>)}
+      </section>}
       <div className={styles.overviewSplit}>
         <div className={styles.overviewLeft}>
-          <SupervisorCalendar compact />
+          {dashboard ? <SupervisorCalendar dashboard={dashboard} /> : !error && <p className={styles.panel} role="status">Loading attendance…</p>}
         </div>
         <div className={styles.overviewRight}>
           <SupervisorReminders />

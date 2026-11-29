@@ -8,6 +8,7 @@ const attendanceController = require('../controllers/studentControllers/attendan
 const attendanceAppeal = require('../controllers/studentControllers/attendanceAppeal.controller');
 const attendancePush = require('../controllers/studentControllers/attendancePush.controller');
 const immersionSchedule = require('../controllers/teacherControllers/immersionSchedule.controller');
+const { listReassignmentRequests, reviewReassignment, listMakeupWorkdays, scheduleMakeupWorkdays } = require('../controllers/coordinatorControllers/partnerDeployment.controller');
 const { requireImmersion } = require('../middleware/studentJourneyAccess');
 const authenticate = require('../middleware/verifyToken');
 const authorize = require('../middleware/authorizeRole');
@@ -18,6 +19,10 @@ const { writeLimiter } = require('../middleware/rateLimiters');
 // COORDINATOR who created it. Fine-grained per-batch ownership is enforced
 // inside the controllers via utils/batchAccess.
 const BATCH_ROLES = ['teacher', 'supervisor', 'coordinator'];
+router.get('/teacher/reassignments', authenticate, authorize('teacher'), listReassignmentRequests);
+router.put('/teacher/reassignments/:id', authenticate, authorize('teacher'), reviewReassignment);
+router.get('/makeup-workdays', authenticate, authorize('teacher', 'supervisor'), listMakeupWorkdays);
+router.post('/makeup-workdays', authenticate, authorize('supervisor'), writeLimiter, scheduleMakeupWorkdays);
 
 // ----- Schedule + manual override -----
 router.post('/teacher/batch/:batchId/open', authenticate, authorize(...BATCH_ROLES), attendanceSettings.openBatchAttendance);
@@ -27,7 +32,10 @@ router.get('/teacher/batch/:batchId/config', authenticate, authorize(...BATCH_RO
 
 // ----- Records, stats, appeals -----
 router.get('/teacher/batch/:batchId/records', authenticate, authorize(...BATCH_ROLES), attendanceManagement.getBatchRecords);
-router.get('/teacher/batch/:batchId/report', authenticate, authorize(...BATCH_ROLES), attendanceManagement.getBatchAttendanceReport);
+router.get('/teacher/batch/:batchId/report', authenticate, authorize(...BATCH_ROLES),
+  (req, res) => attendanceManagement.getBatchAttendanceReport(req, res));
+router.get('/teacher/batch/:batchId/report/export', authenticate, authorize(...BATCH_ROLES),
+  (req, res) => attendanceManagement.getBatchAttendanceReport(req, res, true));
 router.get('/teacher/batch/:batchId/stats', authenticate, authorize(...BATCH_ROLES), attendanceManagement.getBatchStats);
 router.get('/teacher/batch/:batchId/appeals', authenticate, authorize(...BATCH_ROLES), attendanceManagement.getBatchAppeals);
 router.post('/teacher/appeals/:appealId/review', authenticate, authorize('teacher', 'coordinator', 'supervisor'), attendanceManagement.reviewAppeal);

@@ -61,6 +61,23 @@
   line-height: 1.6;
 }
 
+.page .makeupHeader {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+}
+
+.makeupHeader > div {
+  flex: 1 1 25rem;
+}
+
+.makeupHeader > label {
+  flex: 1 1 16rem;
+  max-width: 24rem;
+}
+
 .supervisorHeader {
   composes: hero from './About.module.css';
 }
@@ -671,6 +688,19 @@
   min-width: 0;
 }
 
+.panel.transferQueue,
+.transferQueue > article {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  min-width: 0;
+  padding: clamp(14px, 2.5vw, 22px);
+}
+
+.transferQueue > :is(h3, p), .transferQueue > article > p {
+  margin: 0;
+}
+
 .page .panel > p {
   color: var(--about-muted);
   font-size: 0.92rem;
@@ -779,8 +809,7 @@
   gap: 14px;
 }
 
-.supervisorQueues,
-.supervisorApprovedGrid {
+.supervisorQueues {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
   align-items: start;
@@ -788,8 +817,17 @@
 }
 
 .supervisorApprovedGrid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: stretch;
+  gap: 16px;
+}
+
+.supervisorApprovedGrid > article {
+  flex: 1 1 300px;
+  min-width: 0;
+  max-width: 510px;
 }
 
 .supervisorFeatureCard {

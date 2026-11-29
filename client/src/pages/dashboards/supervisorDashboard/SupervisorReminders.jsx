@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarDays, ChevronRight, ClipboardList, UsersRound } from 'lucide-react';
+import { ArrowRightLeft, CalendarDays, ChevronRight, ClipboardList, UsersRound } from 'lucide-react';
 import { partnerDeploymentApi } from '../../../api/partnerDeploymentApi';
 import styles from './SupervisorDashboard.module.css';
 
 const requestPath = '/dashboard/supervisor/deployment-requests';
 const institutionsPath = '/dashboard/supervisor/partner-institutions';
 
-function buildReminders(requests, assignments) {
+function buildReminders(requests, assignments, reassignments) {
   const reminders = [];
   for (const request of requests) {
     const context = [request.partner_name, request.reference, request.coordinator_name].filter(Boolean).join(' · ');
@@ -19,12 +19,22 @@ function buildReminders(requests, assignments) {
       });
     }
     const amendment = request.schedule_amendment;
-    if (amendment && ['approved', 'ongoing'].includes(request.status) && amendment.proposed_by === request.coordinator_id) {
+    if (amendment && (['approved', 'ongoing'].includes(request.status) ||
+      request.status === 'completed' && amendment.additional_workdays > 0) && amendment.proposed_by === request.coordinator_id) {
       reminders.push({
         key: `amendment-${request.id}`, icon: CalendarDays, title: 'Review schedule amendment',
         context, date: request.updated_at, to: `${institutionsPath}?request=${request.id}`,
       });
     }
+  }
+
+  for (const request of reassignments) {
+    if (request.status !== 'pending' || !request.receiving_supervisor || request.confirmed_at) continue;
+    reminders.push({
+      key: `transfer-${request.id}`, icon: ArrowRightLeft, title: 'Confirm receiving placement',
+      context: `${request.first_name} ${request.last_name} · ${request.to_partner_name}`,
+      date: request.created_at, to: `${institutionsPath}?request=${request.to_deployment_request_id}`,
+    });
   }
 
   const pending = new Map();
@@ -48,23 +58,25 @@ function buildReminders(requests, assignments) {
 }
 
 export default function SupervisorReminders() {
-  const [result, setResult] = useState({ loading: true, requests: [], assignments: [] });
+  const [result, setResult] = useState({ loading: true, requests: [], assignments: [], reassignments: [] });
 
   useEffect(() => {
     let active = true;
     let latest = 0;
     async function load() {
       const version = ++latest;
-      const [requests, assignments] = await Promise.allSettled([
+      const [requests, assignments, reassignments] = await Promise.allSettled([
         partnerDeploymentApi('supervisor'),
         partnerDeploymentApi('supervisor', '/student-approvals'),
+        partnerDeploymentApi('supervisor', '/reassignments'),
       ]);
       if (!active || version !== latest) return;
       setResult((previous) => ({
         loading: false,
-        error: requests.status === 'rejected' || assignments.status === 'rejected',
+        error: [requests, assignments, reassignments].some(({ status }) => status === 'rejected'),
         requests: requests.status === 'fulfilled' ? requests.value.requests || [] : previous.requests,
         assignments: assignments.status === 'fulfilled' ? assignments.value.assignments || [] : previous.assignments,
+        reassignments: reassignments.status === 'fulfilled' ? reassignments.value.requests || [] : previous.reassignments,
       }));
     }
     const refreshVisible = () => {
@@ -82,7 +94,7 @@ export default function SupervisorReminders() {
     };
   }, []);
 
-  const reminders = buildReminders(result.requests, result.assignments);
+  const reminders = buildReminders(result.requests, result.assignments, result.reassignments);
 
   return <section className={styles.reminders} aria-labelledby="supervisor-reminders-title">
     <h2 id="supervisor-reminders-title">Reminders</h2>

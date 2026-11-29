@@ -32,6 +32,7 @@ const {
   getMyTeacherPartnerInstitutions,
   getPartnerInstitutionStudents,
   getTeacherInstitutionOverview,
+  getTeacherPartnerInstitution,
   listPartnerInstitutions,
   createPartnerInstitution,
   updatePartnerInstitution,
@@ -56,6 +57,7 @@ const {
   getSpecialNeedsStudents,
   exportStudentList,
   exportSpecialStudents,
+  exportPendingStudents,
 } = require('../controllers/coordinatorControllers');
 const { getTeacherReportsConcerns, confirmReportConcern } = require('../controllers/supervisorControllers/supervisor.controller');
 const { uploadStudentsExcel } = require('../controllers/coordinatorControllers/uploadStudents.controller');
@@ -91,6 +93,7 @@ router.get('/dashboard', authorize('coordinator', 'admin'), getCoordinatorDashbo
 router.get('/profile', authorize('coordinator', 'admin'), getCoordinatorProfile);
 
 router.get('/students/pending', intakeStaff, getPendingStudents);
+router.get('/students/pending/export', intakeStaff, exportPendingStudents);
 router.get('/students/all', authorize('coordinator', 'admin'), getAllStudents);
 router.get('/students/special', authorize('coordinator'), getSpecialNeedsStudents);
 router.get('/students/all/export', authorize('coordinator'), exportStudentList);
@@ -121,7 +124,7 @@ router.post('/documents/upload', authorize('student', 'admin'), uploadDoc.single
 router.delete('/documents/:id', authorize('student', 'admin'), deleteDocument);
 
 router.get('/submissions', authorize('teacher', 'coordinator', 'admin'), listSubmissions);
-router.get('/submissions/export', authorize('coordinator'), exportStudentRequirements);
+router.get('/submissions/export', authorize('teacher', 'coordinator', 'admin'), exportStudentRequirements);
 // Registered before '/submissions/:id/review' so the literal segment wins over
 // the parametric one.
 router.post('/submissions/bulk-review', intakeStaff, scopeTeacherMutation('submission', true), bulkReviewSubmissions);
@@ -138,11 +141,13 @@ router.delete('/document-types/:id/permanent', intakeStaff, permanentDeleteDocum
 
 router.get('/teacher-batches/me', authorize('teacher'), getMyTeacherBatches);
 router.get('/teacher-partner-institutions/me', authorize('teacher'), getMyTeacherPartnerInstitutions);
+router.get('/teacher-partner-institutions/:institutionId', authorize('teacher'), getTeacherPartnerInstitution);
 router.get('/teacher-partner-institutions/:institutionId/overview', authorize('teacher'), getTeacherInstitutionOverview);
 router.get('/partner-institutions/:institutionId/students', authorize('teacher', 'coordinator', 'admin'), getPartnerInstitutionStudents);
+router.get('/partner-institutions/:institutionId/batches/:batchId/students/:studentId', authorize('teacher'), getPartnerInstitutionStudents);
 router.get('/teacher-batches/:batchId/students', authorize('teacher', 'coordinator', 'admin'), getTeacherBatchStudents);
-router.get('/teacher/reports-concerns', authorize('teacher', 'coordinator', 'admin'), getTeacherReportsConcerns);
-router.patch('/teacher/reports-concerns/:reportId/confirm', authorize('teacher', 'coordinator', 'admin'), confirmReportConcern);
+router.get('/teacher/reports-concerns', authorize('teacher'), getTeacherReportsConcerns);
+router.patch('/teacher/reports-concerns/:reportId/confirm', authorize('teacher'), confirmReportConcern);
 router.get('/partner-institutions', authorize('coordinator'), listPartnerInstitutions);
 router.post('/partner-institutions', authorize('coordinator'), createPartnerInstitution);
 router.put('/partner-institutions/:id', authorize('coordinator'), updatePartnerInstitution);
@@ -166,6 +171,8 @@ router.post('/partner-deployments/batches', coordinatorOnly, createDeploymentBat
 router.get('/partner-deployments/batches/:batchId/roster', coordinatorOnly, deploymentBatchRoster);
 router.get('/partner-deployments', schoolRoles, list);
 router.post('/partner-deployments', coordinatorOnly, create);
+router.get('/partner-deployments/reassignments', coordinatorOnly, listReassignmentRequests);
+router.get('/partner-deployments/hours-adjustments', coordinatorOnly, listStudentHoursAdjustments);
 router.get('/partner-deployments/:id', schoolRoles, detail);
 router.put('/partner-deployments/:id/resubmit', coordinatorOnly, resubmit);
 router.put('/partner-deployments/:id/counterproposal-decision', coordinatorOnly, decideCounterproposal);
@@ -181,10 +188,8 @@ router.put('/partner-deployments/:id/roster', coordinatorOnly, updateRoster);
 // Student reassignment routes
 router.post('/partner-deployments/reassignment', coordinatorOnly, requestReassignment);
 router.put('/partner-deployments/reassignment/:id', coordinatorOnly, reviewReassignment);
-router.get('/partner-deployments/reassignments', coordinatorOnly, listReassignmentRequests);
 
-// Student hours adjustment routes
+// Update a student's curriculum requirement for this immersion period.
 router.put('/partner-deployments/:id/adjust-hours', coordinatorOnly, adjustStudentHours);
-router.get('/partner-deployments/hours-adjustments', coordinatorOnly, listStudentHoursAdjustments);
 
 module.exports = router;

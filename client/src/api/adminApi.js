@@ -45,6 +45,18 @@ function authHeaders(extra = {}) {
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 }
 
+export function getAdminProfileChangeRequests(status, before, signal) {
+  const params = new URLSearchParams({ status });
+  if (before) params.set('before', before);
+  return fetchJsonOrThrow(`${API_BASE}/admin/profile-change-requests?${params}`, { headers: authHeaders(), signal });
+}
+
+export function reviewAdminProfileChange(id, payload) {
+  return fetchJsonOrThrow(`${API_BASE}/admin/profile-change-requests/${id}`, {
+    method: 'PATCH', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(payload),
+  });
+}
+
 export function fetchAdminMonitoring(role, { userId, params, signal } = {}) {
   const path = userId ? `${role}/${encodeURIComponent(userId)}` : role;
   const search = params?.toString();

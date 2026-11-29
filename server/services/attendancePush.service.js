@@ -129,6 +129,7 @@ async function processAttendanceReminders(now = new Date()) {
        AND (tbs.deployment_ended_on IS NULL OR tbs.deployment_ended_on > $1::date)
      JOIN teacher_batches tb ON tb.id = tbs.teacher_batch_id AND tb.archived_at IS NULL
      JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
+       AND ((dr.confirmed_schedule->'dates') ? ($1::date)::text OR $1::date = ANY(scheduled_makeup_dates(tb.id, s.id)))
      JOIN attendance_config ac ON ac.teacher_batch_id = tb.id
      LEFT JOIN student_attendance sa
        ON sa.student_id = s.id AND sa.teacher_batch_id = tb.id AND sa.date = $1::date`,

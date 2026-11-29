@@ -307,6 +307,10 @@
   margin-bottom: 18px;
 }
 
+.statsGrid.overviewStats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+
 .statCard {
   min-width: 0;
   display: flex;

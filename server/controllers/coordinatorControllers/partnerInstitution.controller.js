@@ -1,6 +1,7 @@
 const pool = require('../../db');
 const studentActivation = require('../../services/studentActivation.service');
 const { endSessions, disconnectSessions } = require('../../services/deviceSessions.service');
+const { createNotification, ensureNotificationSchema, emitToUser } = require('../../services/notification.service');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_DESCRIPTION_LENGTH = 2500;
@@ -135,24 +136,25 @@ async function createSupervisorAssignment(client, institution, supervisor, assig
      VALUES ($1, $2, $3, $4, 'Workplace Supervisor', $5)`,
     [user.id, supervisor.firstName, supervisor.lastName, institution.name, institution.address],
   );
-  await insertSupervisorAssignment(client, institution.id, user, supervisor, assignedBy);
+  const assignmentId = await insertSupervisorAssignment(client, institution.id, user, supervisor, assignedBy);
 
   return {
     user,
     firstName: supervisor.firstName,
     lastName: supervisor.lastName,
     temporaryPassword: credential.temporaryPassword,
+    assignmentId,
   };
 }
 
 async function insertSupervisorAssignment(client, institutionId, user, supervisor, assignedBy) {
-  await client.query(
+  const { rows: [assignment] } = await client.query(
     `INSERT INTO partner_institution_supervisor_history
        (
          institution_id, supervisor_user_id, supervisor_first_name,
          supervisor_last_name, supervisor_email, supervisor_phone, assigned_by
        )
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
     [
       institutionId,
       user.id,
@@ -163,6 +165,27 @@ async function insertSupervisorAssignment(client, institutionId, user, superviso
       assignedBy,
     ],
   );
+  return assignment.id;
+}
+
+async function notifyTeachersOfSupervisorChange(client, institution, assignmentId, name) {
+  const { rows: teachers } = await client.query(`
+    SELECT DISTINCT t.user_id FROM deployment_requests dr
+    JOIN teacher_batches tb ON tb.id = dr.teacher_batch_id AND tb.archived_at IS NULL
+    JOIN teachers t ON t.id = tb.teacher_id OR EXISTS (
+      SELECT 1 FROM partner_deployment_teachers link WHERE link.deployment_request_id = dr.id AND link.teacher_id = t.id
+    )
+    WHERE dr.partner_institution_id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'`, [institution.id]);
+  const notifications = [];
+  for (const { user_id: userId } of teachers) {
+    const notification = await createNotification({ userId, title: 'Partner supervisor changed',
+      message: `${name} is now the directory supervisor for ${institution.name}. Check your deployment for its assigned contact.`,
+      actionUrl: `/dashboard/teacher/partner-institutions?institution=${institution.id}`,
+      entityType: 'partner_supervisor_assignment', entityId: assignmentId,
+      eventKey: `partner-supervisor-assignment:${assignmentId}` }, { db: client });
+    if (notification) notifications.push(notification);
+  }
+  return notifications;
 }
 
 async function assertNoOpenPartnerDeployments(client, institutionId, userId = null) {
@@ -173,7 +196,15 @@ async function assertNoOpenPartnerDeployments(client, institutionId, userId = nu
       AND (dr.status IN ('draft', 'pending', 'changes_requested', 'pending_coordinator_agreement', 'ongoing')
         OR (dr.status = 'approved' AND (
           NULLIF(dr.confirmed_schedule->>'end', '') IS NULL OR
-          dr.confirmed_schedule->>'end' >= to_char(now() AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD')
+          dr.confirmed_schedule->>'end' >= to_char(now() AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') OR EXISTS (
+            SELECT 1 FROM student_makeup_workdays makeup
+            JOIN teacher_batch_students member ON member.teacher_batch_id = makeup.teacher_batch_id AND member.student_id = makeup.student_id
+            JOIN students s ON s.id = makeup.student_id AND s.archived_at IS NULL
+            CROSS JOIN LATERAL unnest(makeup.workdays) AS days(day)
+            WHERE makeup.teacher_batch_id = dr.teacher_batch_id AND days.day >= (now() AT TIME ZONE 'Asia/Manila')::date
+              AND (member.deployment_started_on IS NULL OR days.day >= member.deployment_started_on)
+              AND (member.deployment_ended_on IS NULL OR days.day < member.deployment_ended_on)
+          )
         )))
     LIMIT 1`, [institutionId, userId]);
   if (open.rowCount) throw new RequestError(409, 'Resolve this partner’s open deployments before deactivating or replacing the assignment.');
@@ -438,6 +469,7 @@ const replacePartnerSupervisor = async (req, res) => {
     const institutionId = parseId(req.params.id);
     if (!institutionId) throw new RequestError(400, 'Invalid institution ID.');
     const supervisor = parseSupervisor(req.body || {});
+    await ensureNotificationSchema();
     const assigned = await inTransaction(async (client) => {
       const institutionResult = await client.query(
         `SELECT id, name, address, is_active
@@ -468,8 +500,11 @@ const replacePartnerSupervisor = async (req, res) => {
         supervisorAccessRetained = !(await deactivateAccount(client, oldSupervisorId));
       }
       const created = await createSupervisorAssignment(client, institution, supervisor, req.user.id);
-      return { ...created, supervisorAccessRetained };
+      const notifications = await notifyTeachersOfSupervisorChange(client, institution, created.assignmentId,
+        `${created.firstName} ${created.lastName}`);
+      return { ...created, supervisorAccessRetained, notifications };
     });
+    for (const notification of assigned.notifications) void emitToUser(notification.user_id, notification);
     const emailNotification = await sendActivationEmail(assigned);
     res.status(201).json({
       supervisor: {
@@ -490,6 +525,7 @@ const restorePartnerSupervisor = async (req, res) => {
     const institutionId = parseId(req.params.id);
     const userId = parseId(req.params.userId);
     if (!institutionId || !userId) throw new RequestError(400, 'Invalid institution or supervisor ID.');
+    await ensureNotificationSchema();
     const restored = await inTransaction(async (client) => {
       const { rows: [institution] } = await client.query(
         'SELECT id, name, address, is_active FROM partner_institutions WHERE id = $1 FOR UPDATE',
@@ -542,9 +578,12 @@ const restorePartnerSupervisor = async (req, res) => {
          WHERE user_id = $1`,
         [userId, institution.name, institution.address],
       );
-      await insertSupervisorAssignment(client, institutionId, user, supervisor, req.user.id);
-      return { user, ...supervisor, temporaryPassword, endedSessions };
+      const assignmentId = await insertSupervisorAssignment(client, institutionId, user, supervisor, req.user.id);
+      const notifications = await notifyTeachersOfSupervisorChange(client, institution, assignmentId,
+        `${supervisor.firstName} ${supervisor.lastName}`);
+      return { user, ...supervisor, temporaryPassword, endedSessions, notifications };
     });
+    for (const notification of restored.notifications) void emitToUser(notification.user_id, notification);
     disconnectSessions(restored.endedSessions);
     const emailNotification = restored.temporaryPassword ? await sendActivationEmail(restored) : null;
     res.status(201).json({ supervisor: restored.user, emailNotification });

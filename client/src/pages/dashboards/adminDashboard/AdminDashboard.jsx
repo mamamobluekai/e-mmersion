@@ -18,6 +18,7 @@ import ArchivedPeriods from './ArchivedPeriods';
 import About from '../About';
 import PartnerDeployments from '../PartnerDeployments';
 import SupportInbox from './SupportInbox';
+import ProfileChangeInbox from './ProfileChangeInbox';
 import ImmersionMonitoring from './ImmersionMonitoring';
 import StudentAttendanceMonitoring from './StudentAttendanceMonitoring';
 
@@ -51,6 +52,7 @@ function AdminDashboard({ user, onLogout }) {
         <Route path="teacher-monitoring/:userId?" element={<ImmersionMonitoring role="teacher" />} />
         <Route path="account-problems" element={<Navigate to="/dashboard/admin/support-management?tab=account" replace />} />
         <Route path="support-management" element={<SupportInbox />} />
+        <Route path="profile-change-requests" element={<ProfileChangeInbox />} />
         <Route path="*" element={<Navigate to="/dashboard/admin/dashboard" replace />} />
       </Routes>
     </DashboardLayout>

@@ -1,0 +1,368 @@
+.page {
+  composes: page from '../About.module.css';
+  --partner-surface: #fff;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px 24px;
+  margin-bottom: 20px;
+}
+
+.header h1 {
+  margin: 0;
+  font-size: clamp(1.55rem, 3.4vw, 2.25rem);
+  letter-spacing: -0.035em;
+}
+
+.header p,
+.card p {
+  margin: 5px 0 0;
+  color: var(--about-muted);
+  line-height: 1.55;
+}
+
+p.description {
+  margin-top: 15px;
+  white-space: pre-wrap;
+}
+
+.selector {
+  display: grid;
+  gap: 5px;
+  color: var(--about-muted);
+  font-size: 0.8rem;
+  font-weight: 650;
+  max-width: 100%;
+}
+
+.selector select {
+  min-height: 42px;
+  max-width: min(100%, 23rem);
+  padding: 7px 10px;
+  border: 1px solid var(--about-border);
+  border-radius: 9px;
+  background: var(--partner-surface);
+  color: var(--about-ink);
+  font: inherit;
+}
+
+.infoGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.card,
+.state {
+  min-width: 0;
+  padding: clamp(14px, 2.5vw, 24px);
+  border: 1px solid var(--about-border);
+  border-radius: 16px;
+  background: var(--partner-surface);
+}
+
+.card {
+  font-size: 0.88rem;
+}
+
+.cardHeading {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.cardHeading svg {
+  flex: none;
+  color: var(--about-maroon);
+}
+
+.card h2,
+.card h3 {
+  margin: 0;
+  line-height: 1.35;
+}
+
+.card h2 {
+  font-size: 1.05rem;
+}
+
+.linkHeading a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.linkHeading a:hover,
+.linkHeading a:focus-visible {
+  color: var(--about-maroon);
+  text-decoration: underline;
+}
+
+.card h3 {
+  font-size: 0.94rem;
+}
+
+.address {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.address svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+p.notice {
+  margin-bottom: 10px;
+  color: var(--about-maroon);
+  font-weight: 650;
+}
+
+.contacts {
+  display: grid;
+  gap: 12px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.contact + .contact {
+  border-top: 1px solid var(--about-border);
+  padding-top: 12px;
+}
+
+.contactDeployments {
+  font-size: 0.78rem;
+}
+
+.contactLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 10px;
+}
+
+.contactLinks :is(a, span) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.contactLinks svg {
+  flex: none;
+}
+
+.contactLinks a {
+  color: var(--about-maroon);
+  font-weight: 650;
+}
+
+.handover {
+  padding-top: 10px;
+}
+
+.handover summary {
+  cursor: pointer;
+  color: var(--about-maroon);
+  font-weight: 650;
+}
+
+.history {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 0;
+  padding-left: 22px;
+}
+
+.calendarSelector {
+  margin-bottom: 12px;
+}
+
+.attendanceWindows {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--about-border);
+  border-radius: 9px;
+  background: var(--about-blush);
+}
+
+.attendanceWindows h3 span,
+.attendanceWindow dt {
+  color: var(--about-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.attendanceWindow {
+  margin-top: 7px;
+}
+
+.attendanceWindow + .attendanceWindow {
+  padding-top: 7px;
+  border-top: 1px solid var(--about-border);
+}
+
+.attendanceWindow dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  margin: 3px 0 0;
+}
+
+.attendanceWindow dd {
+  margin: 0;
+  font-weight: 650;
+}
+
+.calendarToolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.calendarToolbar button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--about-border);
+  border-radius: 8px;
+  color: var(--about-maroon);
+  background: var(--partner-surface);
+  cursor: pointer;
+}
+
+.calendarToolbar button:hover {
+  background: var(--about-blush);
+}
+
+.calendarGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  text-align: center;
+}
+
+.weekday {
+  padding-bottom: 4px;
+  color: var(--about-muted);
+  font-size: 0.72rem;
+}
+
+.calendarDay {
+  display: grid;
+  place-items: center;
+  min-height: 32px;
+  border: 1px solid var(--about-border);
+  border-radius: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calendarDay[aria-current='date'] {
+  outline: 2px solid var(--about-maroon);
+  outline-offset: -2px;
+}
+
+.card [data-workday='regular'] { background: #f3dbe1; color: #661227; }
+.card [data-workday='makeup'] { background: #f8e8ca; color: #593600; }
+.card [data-workday='both'] { background: linear-gradient(135deg, #f3dbe1 50%, #f8e8ca 50%); color: #4d2230; }
+
+.legend,
+.studentNames {
+  list-style: none;
+  padding: 0;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 12px 0 0;
+  color: var(--about-muted);
+  font-size: 0.75rem;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend li span {
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--about-border);
+  border-radius: 4px;
+}
+
+.studentNames {
+  max-height: 330px;
+  margin: 0;
+  overflow-y: auto;
+}
+
+.studentNames li {
+  padding: 9px 0;
+}
+
+.studentNames li + li {
+  border-top: 1px solid var(--about-border);
+}
+
+.rosterCount {
+  margin-left: auto;
+  padding: 2px 9px;
+  border-radius: 20px;
+  background: var(--about-blush);
+  color: var(--about-maroon);
+  font-weight: 650;
+}
+
+.state button {
+  border: 1px solid var(--about-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--partner-surface);
+  text-decoration: none;
+}
+
+.state {
+  color: var(--about-muted);
+}
+
+.state p {
+  margin: 0 0 10px;
+}
+
+.state button {
+  color: var(--about-maroon);
+  cursor: pointer;
+  font: inherit;
+}
+
+@media (max-width: 670px) {
+  .infoGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+html[data-theme='dark'] .page {
+  --partner-surface: var(--wim-bg-surface);
+  --about-ink: var(--wim-text-strong);
+  --about-muted: var(--wim-text-secondary);
+  --about-border: var(--wim-border);
+  --about-blush: var(--wim-bg-raised);
+  --about-maroon: var(--wim-brand);
+}

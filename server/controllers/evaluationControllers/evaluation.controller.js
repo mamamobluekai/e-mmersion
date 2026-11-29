@@ -189,8 +189,9 @@ function computeScores(criteria, categoryScores) {
     };
   });
 
-  const overallScore = totalCounted > 0 ? Math.round((totalWeighted / totalCounted) * 100) / 100 : 0;
-  const overallPercentage = totalCounted > 0 ? Math.round((overallScore / 5) * 10000) / 100 : 0;
+  const rawOverall = totalCounted > 0 ? totalWeighted / totalCounted : 0;
+  const overallScore = Math.round(rawOverall * 100) / 100;
+  const overallPercentage = totalCounted > 0 ? Math.round((rawOverall / 5) * 10000) / 100 : 0;
 
   return { category_scores: scores, overall_score: overallScore, overall_percentage: overallPercentage };
 }
@@ -398,14 +399,10 @@ async function getMyEvaluation(req, res) {
            SELECT 1 FROM teacher_batch_students tbs
            WHERE tbs.student_id = se.student_id AND tbs.teacher_batch_id = se.batch_id
          ))
-       ORDER BY se.created_at DESC, se.id DESC
-       LIMIT 1`,
+       ORDER BY se.created_at DESC, se.id DESC`,
       [studentId]
     );
-    if (!result.rows.length) {
-      return res.json({ evaluation: null });
-    }
-    res.json({ evaluation: result.rows[0] });
+    res.json({ evaluation: result.rows[0] || null, evaluations: result.rows });
   } catch (err) {
     console.error('getMyEvaluation error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -413,6 +410,7 @@ async function getMyEvaluation(req, res) {
 }
 
 async function getTeacherBatchEvaluations(req, res) {
+  res.set('Cache-Control', 'private, no-store');
   try {
     await ensureEvaluationTables();
     const teacherUserId = req.user.id;
@@ -445,37 +443,35 @@ async function getTeacherBatchEvaluations(req, res) {
       [teacherId]
     );
 
+    const { rows: roster } = await pool.query(`
+      SELECT tbs.teacher_batch_id, s.id AS student_id, s.user_id, s.first_name, s.last_name,
+        s.student_number, s.grade_level, s.track_strand, u.email, evaluation.record AS evaluation
+      FROM teacher_batch_students tbs
+      JOIN teacher_batches tb ON tb.id = tbs.teacher_batch_id
+      JOIN students s ON s.id = tbs.student_id AND s.archived_at IS NULL
+      JOIN users u ON u.id = s.user_id
+      LEFT JOIN LATERAL (
+        SELECT json_build_object('id', se.id, 'overall_score', se.overall_score,
+          'overall_percentage', se.overall_percentage, 'created_at', se.created_at, 'updated_at', se.updated_at,
+          'comments', se.comments, 'category_scores', se.category_scores, 'evaluator_email', evaluator.email) AS record
+        FROM student_evaluations se JOIN users evaluator ON evaluator.id = se.evaluator_id
+        WHERE se.student_id = s.id AND (se.batch_id = tb.id OR (
+          se.batch_id IS NULL AND se.evaluator_id = tb.supervisor_id AND NOT EXISTS (
+            SELECT 1 FROM teacher_batch_students other WHERE other.student_id = s.id AND other.teacher_batch_id <> tb.id
+          )
+        ))
+        ORDER BY (se.batch_id IS NOT NULL) DESC, se.updated_at DESC NULLS LAST, se.created_at DESC, se.id DESC
+        LIMIT 1
+      ) evaluation ON TRUE
+      WHERE tbs.teacher_batch_id = ANY($1::int[]) AND tbs.deployment_ended_on IS NULL
+      ORDER BY s.last_name, s.first_name, s.id`, [batchesResult.rows.map(({ batch_id }) => batch_id)]);
+    const byBatch = new Map();
+    for (const { teacher_batch_id: batchId, ...student } of roster) {
+      if (!byBatch.has(batchId)) byBatch.set(batchId, []);
+      byBatch.get(batchId).push(student);
+    }
     const grouped = [];
     for (const batch of batchesResult.rows) {
-      const studentsResult = await pool.query(
-        `SELECT s.id AS student_id, s.user_id, s.first_name, s.last_name, s.student_number, s.grade_level, s.track_strand, u.email
-         FROM teacher_batch_students tbs
-         JOIN students s ON s.id = tbs.student_id
-         JOIN users u ON u.id = s.user_id
-         WHERE tbs.teacher_batch_id = $1 AND tbs.deployment_ended_on IS NULL
-         ORDER BY s.last_name ASC, s.first_name ASC`,
-        [batch.batch_id]
-      );
-
-      const students = await Promise.all(
-        studentsResult.rows.map(async (s) => {
-          const evResult = await pool.query(
-            `SELECT se.id, se.overall_score, se.overall_percentage, se.created_at, se.comments,
-                    se.category_scores, u.email AS evaluator_email
-             FROM student_evaluations se
-             JOIN users u ON u.id = se.evaluator_id
-             WHERE se.student_id = $1 AND (se.batch_id = $2 OR se.batch_id IS NULL)
-             ORDER BY (se.batch_id IS NOT NULL) DESC, se.created_at DESC, se.id DESC
-             LIMIT 1`,
-            [s.student_id, batch.batch_id]
-          );
-          return {
-            ...s,
-            evaluation: evResult.rows[0] || null,
-          };
-        })
-      );
-
       grouped.push({
         batch_id: batch.batch_id,
         batch_label: batch.batch_label,
@@ -483,7 +479,7 @@ async function getTeacherBatchEvaluations(req, res) {
         partner_institution_name: batch.partner_institution_name,
         supervisor_id: batch.supervisor_id,
         supervisor_name: `${batch.supervisor_first_name || ''} ${batch.supervisor_last_name || ''}`.trim() || 'Supervisor',
-        students,
+        students: byBatch.get(batch.batch_id) ?? [],
       });
     }
 

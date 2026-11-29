@@ -217,7 +217,7 @@ const openBatchAttendance = async (req, res) => {
     if (!gate.ok) return res.status(gate.denied.status).json({ error: gate.denied.error });
 
     const batch = gate.access.batch;
-    if (batch.archived_at || !batch.confirmed_schedule?.dates?.includes(nowInManilaDateOnly())) {
+    if (batch.archived_at || !await getBatchScheduleForDate(batchId, nowInManilaDateOnly())) {
       return res.status(409).json({ error: 'Attendance can only open on an agreed workday.' });
     }
     const r = await pool.query(

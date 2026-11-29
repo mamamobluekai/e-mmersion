@@ -1,13 +1,26 @@
 import { useState, useEffect, useCallback } from 'react';
 import { CalendarDays, ClipboardList, X } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import ExportButton from '../../../components/CoordinatorExportButton';
+import deploymentStyles from '../PartnerDeployments.module.css';
 import { useAuth } from '../../../context/AuthContext';
 import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
 import { useTeacherAttendanceReport } from '../../../hooks/useTeacherAttendanceReport';
-import { getMyTeacherBatch, getTeacherBatchStatus } from '../../../api/teacherApi';
+import { exportTeacherAttendance, getMyTeacherBatch, getTeacherBatchStatus } from '../../../api/teacherApi';
 import ImmersionScheduleCalendar from './ImmersionScheduleCalendar';
 import TeacherAttendanceRecords from './TeacherAttendanceRecords';
 import AttendanceInsights from './AttendanceInsights';
+import PlacementTransfers from '../PlacementTransfers';
 import styles from './TeacherAttendance.module.css';
+
+const windowTime = new Intl.DateTimeFormat('en-PH', {
+  hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'UTC',
+});
+
+function formatWindowTime(time) {
+  const value = Date.parse(`2000-01-01T${time?.slice(0, 5)}:00Z`);
+  return Number.isFinite(value) ? windowTime.format(value) : 'Unavailable';
+}
 
 function attendanceError(error, fallback) {
   if (error.response?.status === 401) return 'Your session has expired. Please sign in again.';
@@ -21,6 +34,14 @@ function DeploymentAttendance({ batch, institutionName, token }) {
   const [recordsOpen, setRecordsOpen] = useState(false);
   const closeCalendar = useCallback(() => setCalendarOpen(false), []);
   const report = useTeacherAttendanceReport({ batchId: batch.id });
+  const refreshReport = report.refresh;
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshReport();
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [refreshReport]);
 
   useEffect(() => {
     const request = new AbortController();
@@ -92,13 +113,13 @@ function DeploymentAttendance({ batch, institutionName, token }) {
               <span className={styles.windowLabel}>Attendance Windows</span>
               <span className={styles.windowValue}>
                 <span className={styles.windowTag}>Time In</span>
-                {windows.time_in.open.slice(0, 5)}–{windows.time_in.close.slice(0, 5)}
+                {formatWindowTime(windows.time_in.open)} – {formatWindowTime(windows.time_in.close)}
               </span>
               <span className={styles.windowValue}>
                 <span className={styles.windowTag}>Time Out</span>
-                {windows.time_out.open.slice(0, 5)}–{windows.time_out.close.slice(0, 5)}
+                {formatWindowTime(windows.time_out.open)} – {formatWindowTime(windows.time_out.close)}
               </span>
-              <span className={styles.windowNote}>{status.timezone}</span>
+              <span className={styles.windowNote}>Philippine time</span>
             </div>
           )}
         </div>
@@ -114,7 +135,7 @@ function DeploymentAttendance({ batch, institutionName, token }) {
               <CalendarDays size={18} strokeWidth={2} aria-hidden="true" />
               <span className={styles.scheduleButtonText}>
                 <strong>View Immersion Schedule</strong>
-                <span>{report.dates.length} agreed workdays</span>
+                <span>{report.loading ? 'Loading workdays…' : `${report.dates.length} scheduled workdays`}</span>
               </span>
             </button>
             <button type="button" className={styles.scheduleButton} onClick={() => setRecordsOpen(true)}>
@@ -129,7 +150,9 @@ function DeploymentAttendance({ batch, institutionName, token }) {
       </section>
 
       {report.error
-        ? <p className={styles.error} role="alert">{report.error}</p>
+        ? <div className={styles.error} role="alert">{report.error}{' '}
+          <button type="button" onClick={refreshReport}>Retry</button>
+        </div>
         : <AttendanceInsights report={report} />}
 
       {calendarOpen && report.dates.length > 0 && (
@@ -155,13 +178,18 @@ function DeploymentAttendance({ batch, institutionName, token }) {
             aria-modal="true"
             aria-labelledby="attendance-records-title"
           >
-            <div className={styles.calHeader}>
+            <div className={`${styles.calHeader} ${styles.recordsHeader}`}>
               <div className={styles.calIdentity}>
                 <span className={styles.calHeaderIcon} aria-hidden="true"><ClipboardList size={20} strokeWidth={2} /></span>
                 <div>
                   <h2 id="attendance-records-title">Scheduled Immersion Attendance</h2>
                   <p>{batch.batch_label}</p>
                 </div>
+              </div>
+              <div className={styles.recordsExport}>
+                <ExportButton disabled={report.loading || Boolean(report.error) || !report.rows.length}
+                  message="Export all scheduled dates in this deployment as Excel or CSV."
+                  onExport={(format) => exportTeacherAttendance(batch.id, token, format)} />
               </div>
               <button
                 type="button"
@@ -183,22 +211,28 @@ function DeploymentAttendance({ batch, institutionName, token }) {
 }
 
 function InstitutionAttendance({ batches, institutionName, token }) {
-  const [selectedId, setSelectedId] = useState(null);
-  const batch = batches.find(({ id }) => id === selectedId) || batches[0];
+  const [params, setParams] = useSearchParams();
+  const selectedId = params.get('batch');
+  const batch = selectedId === null ? batches[0] : batches.find(({ id }) => String(id) === selectedId);
 
-  if (!batch) return <p className={styles.info}>No published deployments are assigned to you at this institution.</p>;
+  if (!batches.length) return <p className={styles.info}>No published deployments are assigned to you at this institution.</p>;
 
   return (
     <>
-      {batches.length > 1 && (
+      {(batches.length > 1 || !batch) && (
         <label className={styles.deploymentPicker}>
           Deployment
-          <select value={batch.id} onChange={(event) => setSelectedId(Number(event.target.value))}>
+          <select value={batch?.id ?? ''} onChange={(event) => {
+            const next = new URLSearchParams(params);
+            next.set('batch', event.target.value);
+            setParams(next);
+          }}>
+            {!batch && <option value="" disabled>Deployment unavailable</option>}
             {batches.map(({ id, batch_label }) => <option key={id} value={id}>{batch_label}</option>)}
           </select>
         </label>
       )}
-      <DeploymentAttendance key={batch.id} batch={batch} institutionName={institutionName} token={token} />
+      {batch && <DeploymentAttendance key={batch.id} batch={batch} institutionName={institutionName} token={token} />}
     </>
   );
 }
@@ -233,8 +267,11 @@ function TeacherAttendance() {
         <div>
           <h2 className={styles.title}>Attendance Monitor</h2>
           <p className={styles.pageDescription}>View attendance windows and records for your assigned deployments.</p>
+          <Link className={deploymentStyles.back} to="/dashboard/teacher/makeup-workdays">Make-up workdays</Link>
         </div>
       </div>
+
+      {institutionId && !error && <PlacementTransfers key={institutionId} role="teacher" institutionId={institutionId} />}
 
       {loadError ? (
         <p className={styles.error} role="alert">{loadError}</p>
@@ -245,7 +282,7 @@ function TeacherAttendance() {
       ) : current?.batches && (
         <InstitutionAttendance
           key={institutionId}
-          batches={current.batches.filter((batch) => batch.partner_institution_id === institutionId)}
+          batches={current.batches.filter((batch) => String(batch.partner_institution_id) === String(institutionId))}
           institutionName={institutionName}
           token={token}
         />

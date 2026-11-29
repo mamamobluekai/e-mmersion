@@ -1,29 +1,16 @@
 // Supervisor-facing views for assigned batches, students, and attendance.
 const pool = require('../../db');
+const { positiveId } = require('../../services/partnerDeploymentPolicy');
 const { createNotification } = require('../../services/notification.service');
 const { validateWindows } = require('../teacherControllers/attendanceSettings.controller');
-const { getStudentSchedules } = require('../teacherControllers/immersionSchedule.controller');
+const { getStudentSchedulesByStudent } = require('../teacherControllers/immersionSchedule.controller');
+const { loadSupervisorAttendance, sendSupervisorAttendanceExport } = require('../../services/supervisorAttendance.service');
+const { loadSupervisorProgress, sendSupervisorProgressExport } = require('../../services/supervisorProgress.service');
 
 // "08:00" -> "8:00 AM" for notification text.
 function formatWindowTime(value) {
   const [hour, minute] = String(value).split(':').map(Number);
   return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour >= 12 ? 'PM' : 'AM'}`;
-}
-
-// node-postgres returns DATE columns as JS Dates anchored to UTC midnight.
-// Serializing those directly would let the client land on a neighbouring
-// calendar day in another timezone, so we always read the UTC components —
-// that is the exact day the database stored.
-function formatDateOnly(value) {
-  if (value == null) return null;
-  if (value instanceof Date) {
-    return `${value.getUTCFullYear()}-${String(value.getUTCMonth() + 1).padStart(2, '0')}-${String(value.getUTCDate()).padStart(2, '0')}`;
-  }
-  return String(value).slice(0, 10);
-}
-
-function shapeAppeal(appeal) {
-  return { ...appeal, appeal_date: formatDateOnly(appeal.appeal_date) };
 }
 
 async function ensureSupervisorReportsTable(client = pool) {
@@ -66,7 +53,7 @@ async function getSupervisorBatches(supervisorUserId) {
      LEFT JOIN teachers t ON t.id = tb.teacher_id
      LEFT JOIN users tu ON tu.id = t.user_id
      JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
-     WHERE tb.supervisor_id = $1 AND tb.archived_at IS NULL
+     WHERE tb.supervisor_id = $1 AND dr.supervisor_id = $1 AND tb.archived_at IS NULL
      ORDER BY tb.created_at DESC`, [supervisorUserId]
   );
   return teacher.rows;
@@ -156,178 +143,25 @@ async function getSupervisorPartnerInstitutionStudents(req, res) {
   return res.json({ students: result.rows });
 }
 
-async function resolveImmersionDaysForStudent(studentId, batchId) {
-  const schedule = (await getStudentSchedules(studentId)).find((row) => row.teacher_batch_id === batchId);
-  return schedule ? schedule.attendance_dates.split(',').filter(Boolean).map((date, index) => ({
-    date, number: schedule.first_day_number + index, is_makeup: false,
-  })) : [];
-}
-
-const getStudentProgress = async (req, res) => {
+async function respondWithProgress(req, res, batchId, studentId) {
+  res.set('Cache-Control', 'private, no-store');
   try {
-    const supervisorUserId = req.user.id;
-    const { studentId } = req.params;
-    const studentProfileId = Number(studentId);
-
-    if (!Number.isInteger(studentProfileId)) {
-      return res.status(400).json({ error: 'Invalid student id.' });
-    }
-
-    const studentRes = await pool.query(
-      `SELECT s.id AS student_id, s.user_id, s.student_number, s.first_name, s.middle_name,
-              s.last_name, s.grade_level, s.track_strand, s.photo_url, s.section,
-              COALESCE(NULLIF(s.email, ''), u.email) AS email,
-              srs.status AS requirements_status, srs.progress AS requirements_progress
-       FROM students s
-       JOIN users u ON u.id = s.user_id
-       LEFT JOIN student_requirement_submissions srs ON srs.user_id = u.id
-       WHERE s.id = $1`,
-      [studentProfileId]
-    );
-    const student = studentRes.rows[0];
-    if (!student) return res.status(404).json({ error: 'Student not found.' });
-
-    // Scope progress to finalized assignments for this supervisor.
-    const ownerRes = await pool.query(
-      `SELECT tb.id AS batch_id, tb.batch_label, 'teacher' AS source,
-              to_jsonb(tb)->>'partner_institution_id' IS NOT NULL AS partner_managed
-       FROM teacher_batches tb
-       JOIN teacher_batch_students tbs ON tbs.teacher_batch_id = tb.id
-       JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
-       WHERE tb.supervisor_id = $1 AND tbs.student_id = $2 AND tb.archived_at IS NULL AND tbs.deployment_ended_on IS NULL
-       ORDER BY (to_jsonb(tbs)->>'deployment_ended_on' IS NULL) DESC, tbs.assigned_at DESC
-       LIMIT 1`,
-      [supervisorUserId, studentProfileId]
-    );
-
-    const batch = ownerRes.rows[0];
-    if (!batch) return res.status(403).json({ error: 'This student is not assigned to you.' });
-    const teacherBatchId = batch.batch_id;
-
-    // ---- 1. REQUIREMENTS (each document type + the student's file state) ----
-    // Form requirements (Personal Information, Guardian & Emergency) are filled
-    // in on the Requirements page rather than uploaded, so they are left out of
-    // this upload list: there is no file for the supervisor to check.
-    const reqRes = batch.partner_managed ? { rows: [] } : await pool.query(
-      `SELECT dt.id, dt.code, dt.name, dt.section, dt.sort_order,
-              sd.id AS document_id, sd.status AS document_status, sd.original_name,
-              sd.uploaded_date, sd.verified_date, sd.remarks
-       FROM document_types dt
-       LEFT JOIN student_documents sd
-              ON sd.document_type_id = dt.id AND sd.student_id = $1
-       WHERE dt.is_active IS NOT FALSE
-         AND COALESCE(dt.input_type, 'file') <> 'form'
-       ORDER BY dt.sort_order, dt.id`,
-      [studentProfileId]
-    );
-    const requirements = reqRes.rows.map((row) => ({
-      id: row.id,
-      code: row.code,
-      name: row.name,
-      section: row.section,
-      uploaded: Boolean(row.document_id),
-      // "Completed" = uploaded AND verified by the coordinator.
-      completed: row.document_status === 'Verified',
-      rejected: row.document_status === 'Rejected',
-      status: row.document_id ? row.document_status : 'Not uploaded',
-      original_name: row.original_name,
-      remarks: row.remarks,
-    }));
-    const requirementsCompleted = requirements.filter((r) => r.completed).length;
-
-    // ---- 2. ATTENDANCE per immersion day ----
-    const immersionDays = await resolveImmersionDaysForStudent(studentProfileId, teacherBatchId);
-    const dateList = immersionDays.map((d) => d.date);
-
-    const attRes = dateList.length
-      ? await pool.query(
-          `SELECT date, status, check_in_time, check_out_time
-           FROM student_attendance
-           WHERE student_id = $1 AND date = ANY($2::date[])`,
-          [studentProfileId, dateList]
-        )
-      : { rows: [] };
-    const attByDate = new Map(attRes.rows.map((r) => [String(r.date).slice(0, 10), r]));
-
-    const attendance = immersionDays.map((day) => {
-      const row = attByDate.get(day.date);
-      const status = row?.status || 'absent';
-      return {
-        day_number: day.number,
-        date: day.date,
-        present: Boolean(row?.check_in_time) || status === 'present',
-        status,
-        check_in_time: row?.check_in_time || null,
-        check_out_time: row?.check_out_time || null,
-      };
-    });
-    const attendancePresent = attendance.filter((a) => a.present).length;
-
-    // ---- 3. DAILY DOCUMENTATION per immersion day ----
-    const docRes = teacherBatchId
-      ? await pool.query(
-          `SELECT date, day_number, status, teacher_score
-           FROM student_daily_documentation
-           WHERE student_id = $1 AND teacher_batch_id = $2`,
-          [studentProfileId, teacherBatchId]
-        )
-      : { rows: [] };
-    const docByDate = new Map(docRes.rows.map((r) => [String(r.date).slice(0, 10), r]));
-
-    const documentation = immersionDays.map((day) => {
-      const row = docByDate.get(day.date);
-      return {
-        day_number: row?.day_number ?? day.number,
-        date: day.date,
-        submitted: Boolean(row),
-        // Graded or reviewed counts as finished documentation work.
-        completed: row?.status === 'graded' || row?.status === 'reviewed',
-        status: row?.status || 'missing',
-        score: row?.teacher_score ?? null,
-      };
-    });
-    const documentationDone = documentation.filter((d) => d.completed).length;
-
-    res.json({
-      student: {
-        ...student,
-        full_name:
-          `${student.first_name} ${student.middle_name ? `${student.middle_name} ` : ''}${student.last_name}`.trim(),
-      },
-      batch: { ...batch, teacher_batch_id: teacherBatchId },
-      requirements: {
-        items: requirements,
-        total: requirements.length,
-        completed: requirementsCompleted,
-        uploaded: requirements.filter((r) => r.uploaded).length,
-        status: student.requirements_status || 'Pending',
-        progress: student.requirements_progress ?? 0,
-      },
-      attendance: {
-        days: attendance,
-        present: attendancePresent,
-        total: attendance.length,
-        rate: attendance.length ? Math.round((attendancePresent / attendance.length) * 100) : 0,
-      },
-      documentation: {
-        days: documentation,
-        completed: documentationDone,
-        total: documentation.length,
-        rate: documentation.length ? Math.round((documentationDone / documentation.length) * 100) : 0,
-      },
-    });
-  } catch (err) {
-    console.error('getStudentProgress error:', err);
+    res.json(await loadSupervisorProgress(req.user.id, { batchId, studentId }));
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    console.error('Supervisor student progress:', error);
     res.status(500).json({ error: 'Failed to load student progress.' });
   }
-};
+}
 
-const getSupervisorBatchStudents = async (req, res) => {
-  try {
-    const batches = await getSupervisorBatches(req.user.id);
-    const enriched = [];
-    for (const batch of batches) {
-      const students = await getTeacherBatchStudents(batch.request_id, req.user.id);
+const getStudentProgress = (req, res) => respondWithProgress(req, res, req.query.batch_id, req.params.studentId);
+const getBatchProgress = (req, res) => respondWithProgress(req, res, req.params.requestId);
+
+async function loadSupervisorBatchesWithStudents(supervisorUserId) {
+  const batches = await getSupervisorBatches(supervisorUserId);
+  const enriched = [];
+  for (const batch of batches) {
+    const students = await getTeacherBatchStudents(batch.request_id, supervisorUserId);
 
       const userIds = students.map((s) => s.user_id);
       const docsResult = await pool.query(
@@ -371,9 +205,12 @@ const getSupervisorBatchStudents = async (req, res) => {
       const docDaysByStudent = new Map(docDayRes.rows.map((row) => [row.student_id, Number(row.done)]));
 
       const summaries = new Map();
+      const schedules = await getStudentSchedulesByStudent(students.map((student) => student.student_id));
       for (const s of students) {
-        const days = await resolveImmersionDaysForStudent(s.student_id, batch.request_id);
-        const totalDays = days.length;
+        const schedule = schedules.get(s.student_id)?.find((row) => row.teacher_batch_id === batch.request_id);
+        const totalDays = schedule?.attendance_dates.split(',').filter(Boolean).length || 0;
+        const hoursRate = schedule?.makeup_dates.length && Number(schedule.required_target) > 0
+          ? Math.floor(100 * Math.min(1, schedule.period_earned_hours / Number(schedule.required_target))) : null;
         const present = attByStudent.get(s.student_id) || 0;
         const docsDone = docDaysByStudent.get(s.student_id) || 0;
         const pct = (done) => (totalDays ? Math.round((Math.min(done, totalDays) / totalDays) * 100) : 0);
@@ -382,7 +219,7 @@ const getSupervisorBatchStudents = async (req, res) => {
             ? Math.round((Math.min(docsByStudent.get(s.student_id)?.verified || 0, requirementsTotal) / requirementsTotal) * 100)
             : 0,
           requirements_total: requirementsTotal,
-          attendance_rate: pct(present),
+          attendance_rate: hoursRate ?? pct(present),
           attendance_total: totalDays,
           documentation_rate: pct(docsDone),
           documentation_total: totalDays,
@@ -406,117 +243,99 @@ const getSupervisorBatchStudents = async (req, res) => {
       });
 
       enriched.push({ ...batch, students: enrichedStudents });
+  }
+  return enriched;
+}
+
+const getSupervisorBatchStudents = async (req, res) => {
+  try {
+    if (req.query.include_students === 'false') {
+      const batches = await getSupervisorBatches(req.user.id);
+      return res.json({ batches: batches.map(({ request_id, batch_label, source }) => ({ request_id, batch_label, source })) });
     }
-    res.json({ batches: enriched });
+    const batches = await loadSupervisorBatchesWithStudents(req.user.id);
+    res.json({ batches });
   } catch (err) {
     console.error('getSupervisorBatchStudents error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 };
 
-const getBatchAttendance = async (req, res) => {
-  try {
-    const supervisorUserId = req.user.id;
-    const { requestId } = req.params;
-    const { rows: [batch] } = await pool.query(
-      `SELECT tb.batch_label, dr.confirmed_schedule->'dates' AS dates
-       FROM teacher_batches tb JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id
-       WHERE tb.id = $1 AND tb.supervisor_id = $2 AND tb.archived_at IS NULL AND dr.workflow_version = 2 AND dr.status = 'approved'`,
-      [requestId, supervisorUserId]);
-    if (!batch) return res.status(404).json({ error: 'Deployment not found.' });
-    const usersResult = await pool.query(
-      `SELECT s.user_id FROM teacher_batch_students tbs JOIN students s ON s.id = tbs.student_id
-       WHERE tbs.teacher_batch_id = $1 AND tbs.deployment_ended_on IS NULL`, [requestId]);
-    const userIds = usersResult.rows.map((row) => row.user_id);
-    if (!userIds.length) return res.json({ batch_label: batch.batch_label, students: [], days: [], dates: [], summary: { total_students: 0, days: 0 } });
-
-    const immersionDays = (batch.dates || []).map((date, index) => ({ date, number: index + 1 }));
-    const dates = immersionDays.map((day) => day.date);
-    const { from, to } = req.query;
-    const filters = [];
-    const params = [userIds, dates, requestId];
-    if (from) { params.push(from); filters.push(`AND sa.date >= $${params.length}`); }
-    if (to) { params.push(to); filters.push(`AND sa.date <= $${params.length}`); }
-    const recordsResult = await pool.query(`SELECT sa.id, sa.student_id, sa.date, sa.status, sa.check_in_time, sa.check_out_time, sa.appeal_time_in_id, sa.appeal_time_out_id
-      FROM student_attendance sa JOIN students s ON s.id = sa.student_id
-      WHERE s.user_id = ANY($1::int[]) AND sa.date = ANY($2::date[]) AND sa.teacher_batch_id = $3 ${filters.join(' ')} ORDER BY sa.date ASC`, params);
-    const records = new Map(recordsResult.rows.map((row) => [`${row.student_id}:${String(row.date).slice(0, 10)}`, row]));
-
-    // Pull the appeal reasons so the supervisor can read why a student was
-    // marked late / missing without opening another page.
-    const appealIds = [
-      ...new Set(
-        recordsResult.rows
-          .flatMap((row) => [row.appeal_time_in_id, row.appeal_time_out_id])
-          .filter(Boolean)
-      ),
-    ];
-    const appealsById = new Map();
-    if (appealIds.length) {
-      const appealRes = await pool.query(
-        `SELECT id, student_id, attendance_type, appeal_date, excuse, file_url, file_name,
-                status, teacher_comment, created_at, reviewed_at
-         FROM attendance_appeals WHERE id = ANY($1::int[])`,
-        [appealIds]
-      );
-      for (const appeal of appealRes.rows) appealsById.set(appeal.id, shapeAppeal(appeal));
-    }
-
-    // The `appeal_time_in_id` / `appeal_time_out_id` columns on student_attendance
-    // are only written when a teacher APPROVES the appeal (see reviewAppeal), and
-    // only then. Relying on them alone means a PENDING appeal — the one the
-    // supervisor most needs to see — renders no button at all, and a REJECTED
-    // appeal is never shown either. So also look appeals up directly by
-    // student + date + attendance_type. Attendance appeals only exist for
-    // teacher batches (attendance_appeals.teacher_batch_id references
-    // teacher_batches), so deployment batches are skipped.
-    const directAppeals = new Map();
-    if (dates.length > 0) {
-      const directRes = await pool.query(
-        `SELECT a.id, a.student_id, a.attendance_type, a.appeal_date, a.excuse,
-                a.file_url, a.file_name, a.status, a.teacher_comment,
-                a.created_at, a.reviewed_at
-         FROM attendance_appeals a
-         JOIN students s ON s.id = a.student_id
-         WHERE s.user_id = ANY($1::int[])
-           AND a.appeal_date = ANY($2::date[]) AND a.teacher_batch_id = $3
-         ORDER BY a.created_at DESC`,
-        [userIds, dates, requestId]
-      );
-      for (const appeal of directRes.rows) {
-        const key = `${appeal.student_id}:${formatDateOnly(appeal.appeal_date)}:${appeal.attendance_type}`;
-        // Newest first, so keep the first hit for a given day/type.
-        if (!directAppeals.has(key)) directAppeals.set(key, shapeAppeal(appeal));
-      }
-    }
-
-    // Prefer the appeal the attendance row explicitly links to; otherwise fall
-    // back to the direct lookup so unreviewed appeals still surface.
-    const appealFor = (studentId, dateKey, type, linkedId) => {
-      const linked = linkedId ? appealsById.get(linkedId) : null;
-      if (linked) return linked;
-      return directAppeals.get(`${studentId}:${dateKey}:${type}`) || null;
-    };
-
-    const studentsResult = await pool.query(`SELECT s.id AS student_id, s.first_name, s.last_name, s.student_number, s.grade_level, s.track_strand, s.photo_url, u.email
-      FROM students s JOIN users u ON u.id = s.user_id WHERE s.user_id = ANY($1::int[]) ORDER BY s.last_name, s.first_name`, [userIds]);
-    const students = studentsResult.rows.map((student) => ({
-      ...student,
-      days: Object.fromEntries(immersionDays.map((day) => {
-        const row = records.get(`${student.student_id}:${day.date}`);
-        const dateKey = String(row ? row.date : day.date).slice(0, 10);
-        // No record at all means attendance was never taken for that day, so it
-        // must NOT be reported as absent — but the student may still have filed
-        // an appeal for it, which is exactly the case that needs surfacing.
-        return [String(day.number), row ? { record_id: row.id, date: day.date, status: row.status, recorded: true, check_in_time: row.check_in_time, check_out_time: row.check_out_time, appeal_time_in_id: row.appeal_time_in_id, appeal_time_out_id: row.appeal_time_out_id, appeal_time_in: appealFor(row.student_id, dateKey, 'time_in', row.appeal_time_in_id), appeal_time_out: appealFor(row.student_id, dateKey, 'time_out', row.appeal_time_out_id) } : { date: day.date, status: null, recorded: false, check_in_time: null, check_out_time: null, appeal_time_in_id: null, appeal_time_out_id: null, appeal_time_in: appealFor(student.student_id, dateKey, 'time_in', null), appeal_time_out: appealFor(student.student_id, dateKey, 'time_out', null) }];
-      })),
-    }));
-    res.json({ batch_label: batch.batch_label, students, days: immersionDays.map((day) => day.number), dates, summary: { total_students: students.length, days: immersionDays.length } });
-  } catch (err) {
-    console.error('getBatchAttendance error:', err);
-    res.status(500).json({ error: 'Server error.' });
+async function exportStudentProgress(req, res) {
+  const format = req.query.format ?? 'xlsx';
+  if (!['xlsx', 'csv'].includes(format)) {
+    return res.status(400).json({ error: 'Choose Excel or CSV as the export format.' });
   }
-};
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const batchIds = req.query.batch_id === undefined
+      ? (await getSupervisorBatches(req.user.id)).map(({ request_id }) => request_id)
+      : [req.query.batch_id];
+    const batches = [];
+    for (const batchId of batchIds) batches.push(await loadSupervisorProgress(req.user.id, { batchId }));
+    return sendSupervisorProgressExport(res, batches, format);
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    console.error('Supervisor student progress export:', err);
+    return res.status(500).json({ error: 'Unable to export the student progress report.' });
+  }
+}
+
+async function getBatchAttendance(req, res) {
+  return respondWithBatchAttendance(req, res);
+}
+
+async function verifyBatchAttendance(req, res) {
+  try {
+    const batchId = positiveId(req.params.requestId);
+    const recordId = positiveId(req.params.recordId);
+    const { rows: [record] } = await pool.query(`
+      UPDATE student_attendance sa SET
+        supervisor_verified_by = COALESCE(sa.supervisor_verified_by, $1),
+        supervisor_verified_at = COALESCE(sa.supervisor_verified_at, now())
+      FROM deployment_requests dr JOIN teacher_batches tb ON tb.id = dr.teacher_batch_id
+      WHERE sa.id = $2 AND sa.teacher_batch_id = $3 AND tb.id = $3
+        AND tb.supervisor_id = $1 AND dr.supervisor_id = $1 AND tb.archived_at IS NULL
+        AND dr.workflow_version = 2 AND dr.status = 'approved'
+        AND sa.date <= (now() AT TIME ZONE 'Asia/Manila')::date
+        AND EXISTS (SELECT 1 FROM teacher_batch_students member
+          WHERE member.teacher_batch_id = tb.id AND member.student_id = sa.student_id
+            AND (member.deployment_started_on IS NULL OR sa.date >= member.deployment_started_on)
+            AND (member.deployment_ended_on IS NULL OR sa.date < member.deployment_ended_on))
+        AND ((dr.confirmed_schedule->'dates') ? sa.date::text OR sa.date = ANY(scheduled_makeup_dates(tb.id, sa.student_id)))
+        AND sa.status NOT IN ('absent', 'excused')
+        AND (sa.status = 'present' OR sa.check_out_time > sa.check_in_time
+          OR EXISTS (SELECT 1 FROM attendance_appeals a WHERE a.id IN (sa.appeal_time_in_id, sa.appeal_time_out_id)
+            AND a.status = 'approved'))
+      RETURNING sa.supervisor_verified_at AS verified_at`, [req.user.id, recordId, batchId]);
+    if (!record) return res.status(404).json({ error: 'No completed attendance record is available to verify in this deployment.' });
+    return res.json(record);
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    console.error('verifyBatchAttendance:', error);
+    return res.status(500).json({ error: 'Could not verify attendance.' });
+  }
+}
+
+async function exportBatchAttendance(req, res) {
+  const format = req.query.format ?? 'xlsx';
+  if (!['xlsx', 'csv'].includes(format)) {
+    return res.status(400).json({ error: 'Choose Excel or CSV as the export format.' });
+  }
+  return respondWithBatchAttendance(req, res, format);
+}
+
+async function respondWithBatchAttendance(req, res, format) {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const attendance = await loadSupervisorAttendance(req.user.id, req.params.requestId, req.query);
+    return format ? sendSupervisorAttendanceExport(res, attendance, format) : res.json(attendance);
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    console.error('Supervisor batch attendance:', err);
+    return res.status(500).json({ error: 'Unable to load the attendance report.' });
+  }
+}
 
 const createReportConcern = async (req, res) => {
   try {
@@ -578,7 +397,7 @@ const createReportConcern = async (req, res) => {
       type: 'report',
       category: 'reports',
       priority: report.priority,
-      actionUrl: '/dashboard/teacher/reports-concerns',
+      actionUrl: `/dashboard/teacher/reports-concerns?institution=${report.partner_institution_id}`,
       relatedUserId: supervisorUserId,
       entityType: 'supervisor_report',
       entityId: report.id,
@@ -649,6 +468,7 @@ const deleteReportConcern = async (req, res) => {
 };
 
 const getTeacherReportsConcerns = async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     await ensureSupervisorReportsTable();
 
@@ -669,7 +489,7 @@ const getTeacherReportsConcerns = async (req, res) => {
               COALESCE(tb.batch_label, dr.snapshot->'request'->>'batch_label', 'Deployment') AS batch_label,
               tb.id AS teacher_batch_id,
               sup.first_name AS supervisor_first_name, sup.last_name AS supervisor_last_name,
-              sup.employee_id AS supervisor_employee_id, sup.company_name AS supervisor_company
+              sup.company_name AS supervisor_company
        FROM supervisor_reports r
        JOIN students s ON s.id = r.student_id
        ${reportInstitutionJoins}
@@ -688,6 +508,7 @@ const getTeacherReportsConcerns = async (req, res) => {
 
 const confirmReportConcern = async (req, res) => {
   try {
+    const reportId = positiveId(req.params.reportId);
     await ensureSupervisorReportsTable();
 
     const teacherUserId = req.user.id;
@@ -700,35 +521,21 @@ const confirmReportConcern = async (req, res) => {
     }
     const teacherId = teacherRow.rows[0].id;
 
-    const reportId = Number(req.params.reportId);
-    if (!reportId) {
-      return res.status(400).json({ error: 'Report ID is required.' });
-    }
-
-    const ownership = await pool.query(
-      `SELECT id, supervisor_id, teacher_id, category, priority, status
-       FROM supervisor_reports
-       WHERE id = $1 AND teacher_id = $2`,
-      [reportId, teacherId]
-    );
-    if (!ownership.rows.length) {
-      return res.status(404).json({ error: 'Report or concern not found.' });
-    }
-
-    const report = ownership.rows[0];
-    if (report.status === 'resolved') {
-      return res.json({ message: 'Report already confirmed.', report });
-    }
-
-    const result = await pool.query(
+    const { rows: [report] } = await pool.query(
       `UPDATE supervisor_reports
        SET status = 'resolved', updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1
+       WHERE id = $1 AND teacher_id = $2 AND status = 'open'
        RETURNING *`,
-      [reportId]
+      [reportId, teacherId]
     );
+    if (!report) {
+      const { rows: [existing] } = await pool.query('SELECT * FROM supervisor_reports WHERE id = $1 AND teacher_id = $2', [reportId, teacherId]);
+      if (!existing) return res.status(404).json({ error: 'Report or concern not found.' });
+      if (['resolved', 'confirmed'].includes(existing.status)) return res.json({ message: 'Report already confirmed.', report: existing });
+      return res.status(409).json({ error: 'This report is no longer open.' });
+    }
 
-    res.json({ message: 'Report confirmed.', report: result.rows[0] });
+    res.json({ message: 'Report confirmed.', report });
 
     // Notify the supervisor that the teacher confirmed the report/concern.
     if (report.supervisor_id) {
@@ -747,6 +554,7 @@ const confirmReportConcern = async (req, res) => {
       }).catch((err) => console.error('Supervisor confirm notification failed:', err.message));
     }
   } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
     console.error('confirmReportConcern error:', err);
     res.status(500).json({ error: 'Failed to confirm report.' });
   }
@@ -757,14 +565,16 @@ module.exports = {
   getSupervisorPartnerInstitutions,
   getSupervisorPartnerInstitutionStudents,
   getStudentProgress,
+  getBatchProgress,
   getBatchAttendance,
+  verifyBatchAttendance,
+  exportBatchAttendance,
+  exportStudentProgress,
   createReportConcern,
   getReportsConcerns,
   deleteReportConcern,
   getTeacherReportsConcerns,
   confirmReportConcern,
-  adjustStudentHours,
-  listStudentHoursAdjustments,
   updateBatchAttendanceWindows,
 };
 
@@ -796,11 +606,12 @@ async function updateBatchAttendanceWindows(req, res) {
       await client.query('BEGIN');
 
       const { rows: [deployment] } = await client.query(
-        `SELECT dr.id AS deployment_id, dr.confirmed_schedule, dr.coordinator_id, dr.supervisor_id
+        `SELECT dr.id AS deployment_id, dr.coordinator_id, dr.supervisor_id
            FROM teacher_batches tb
            JOIN deployment_requests dr
              ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
-          WHERE tb.id = $1 AND tb.supervisor_id = $2 AND tb.archived_at IS NULL`,
+          WHERE tb.id = $1 AND tb.supervisor_id = $2 AND dr.supervisor_id = $2 AND tb.archived_at IS NULL
+          FOR UPDATE OF dr`,
         [requestId, supervisorUserId]
       );
       if (!deployment) {
@@ -821,10 +632,9 @@ async function updateBatchAttendanceWindows(req, res) {
         [requestId, time_in_open, time_in_close, time_out_open, time_out_close]
       );
 
-      const confirmed = { ...(deployment.confirmed_schedule || {}), windows };
       await client.query(
-        `UPDATE deployment_requests SET confirmed_schedule = $2::jsonb WHERE id = $1`,
-        [deployment.deployment_id, JSON.stringify(confirmed)]
+        `UPDATE deployment_requests SET confirmed_schedule = jsonb_set(COALESCE(confirmed_schedule, '{}'::jsonb), '{windows}', $2::jsonb)
+         WHERE id = $1`, [deployment.deployment_id, JSON.stringify(windows)]
       );
 
       await client.query('COMMIT');
@@ -857,134 +667,6 @@ async function updateBatchAttendanceWindows(req, res) {
     }
   } catch (err) {
     console.error('updateBatchAttendanceWindows error:', err);
-    return res.status(500).json({ error: 'Server error.' });
-  }
-}
-
-async function adjustStudentHours(req, res) {
-  const studentId = Number(req.body.student_id);
-  const deploymentId = Number(req.body.deployment_request_id);
-  const newHours = Number(req.body.new_hours);
-  const reason = (req.body.reason || '').trim();
-  if (!studentId || !deploymentId || Number.isNaN(newHours) || newHours < 0 || !reason) {
-    return res.status(400).json({ error: 'Student ID, deployment request ID, new hours, and reason are required.' });
-  }
-
-  try {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      const { rows: [deployment] } = await client.query(`
-        SELECT dr.id, dr.teacher_batch_id, dr.confirmed_schedule, dr.partner_institution_id,
-               dr.coordinator_id, dr.supervisor_id, pi.name AS partner_name
-        FROM deployment_requests dr
-        JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
-        WHERE dr.id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved' FOR SHARE`, [deploymentId]);
-      if (!deployment) {
-        await client.query('ROLLBACK');
-        return res.status(404).json({ error: 'Deployment not found or not approved.' });
-      }
-
-      // Check if this supervisor is assigned to this partner institution
-      const { rows: [supervisorAssignment] } = await client.query(`
-        SELECT 1 FROM partner_institution_supervisor_history
-        WHERE institution_id = $1 AND supervisor_user_id = $2 AND ended_at IS NULL`, [deployment.partner_institution_id, req.user.id]);
-      if (!supervisorAssignment) {
-        await client.query('ROLLBACK');
-        return res.status(403).json({ error: 'You are not authorized to adjust hours for this partner institution.' });
-      }
-
-      const { rows: [roster] } = await client.query(`
-        SELECT tbs.deployment_started_on, tbs.deployment_ended_on, s.user_id
-        FROM teacher_batch_students tbs
-        JOIN students s ON s.id = tbs.student_id
-        WHERE tbs.teacher_batch_id = $1 AND tbs.student_id = $2 AND tbs.deployment_ended_on IS NULL FOR SHARE`,
-        [deployment.teacher_batch_id, studentId]);
-      if (!roster) {
-        await client.query('ROLLBACK');
-        return res.status(409).json({ error: 'Student is not on the active roster of this deployment.' });
-      }
-
-      const { rows: [schedule] } = await client.query(`
-        SELECT daily_hours FROM work_immersion_schedules WHERE teacher_batch_id = $1`,
-        [deployment.teacher_batch_id]);
-      const dailyHours = schedule?.daily_hours || 8;
-      const previousHours = dailyHours;
-
-      await client.query(`
-        INSERT INTO student_hours_adjustments (
-          student_id, deployment_request_id, partner_institution_id,
-          previous_hours, new_hours, adjustment_reason, adjusted_by
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7)`, [studentId, deploymentId, deployment.partner_institution_id,
-          previousHours, newHours, reason, req.user.id]);
-
-      if (newHours !== dailyHours) {
-        await client.query(`
-          UPDATE work_immersion_schedules SET daily_hours = $2, updated_at = now()
-          WHERE teacher_batch_id = $1`, [deployment.teacher_batch_id, newHours]);
-      }
-
-      await client.query('COMMIT');
-
-      // Send notifications
-      const { createNotification } = require('../../services/notification.service');
-      const recipients = new Set([deployment.coordinator_id, deployment.supervisor_id, roster.user_id]);
-      await Promise.all([...recipients].filter(Boolean).map((userId) =>
-        createNotification({
-          userId, title: `Work Immersion Hours Updated`,
-          message: `Work immersion hours updated for student ${studentId}: ${previousHours} → ${newHours} hours/day.`,
-          category: 'deployment', actionUrl: `/dashboard/supervisor/partner-deployments/${deploymentId}`,
-          entityType: 'deployment_request', entityId: deploymentId, eventKey: `partner-deployment:${deploymentId}:hours-adjusted`,
-        }).catch((err) => console.error('Hours adjustment notification:', err.message))
-      ));
-
-      return res.json({ previous_hours: previousHours, new_hours: newHours });
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-  } catch (err) {
-    console.error('adjustStudentHours error:', err);
-    return res.status(500).json({ error: 'Server error.' });
-  }
-}
-
-async function listStudentHoursAdjustments(req, res) {
-  const studentId = req.query.student_id ? Number(req.query.student_id) : null;
-  const deploymentId = req.query.deployment_request_id ? Number(req.query.deployment_request_id) : null;
-  const institutionId = req.query.partner_institution_id ? Number(req.query.partner_institution_id) : null;
-
-  try {
-    // If institutionId is not provided, get all institutions this supervisor is assigned to
-    let institutionIds = institutionId ? [institutionId] : null;
-    if (!institutionIds) {
-      const { rows } = await pool.query(`
-        SELECT institution_id FROM partner_institution_supervisor_history
-        WHERE supervisor_user_id = $1 AND ended_at IS NULL`, [req.user.id]);
-      institutionIds = rows.map((r) => r.institution_id);
-      if (!institutionIds.length) {
-        return res.json({ adjustments: [] });
-      }
-    }
-
-    const { rows } = await pool.query(`
-      SELECT sha.*, s.first_name, s.last_name, s.student_number,
-             pi.name AS partner_name, u.email AS adjusted_by_email
-      FROM student_hours_adjustments sha
-      JOIN students s ON s.id = sha.student_id
-      JOIN partner_institutions pi ON pi.id = sha.partner_institution_id
-      LEFT JOIN users u ON u.id = sha.adjusted_by
-      WHERE sha.partner_institution_id = ANY($1::int[])
-        AND ($2::int IS NULL OR sha.student_id = $2)
-        AND ($3::int IS NULL OR sha.deployment_request_id = $3)
-      ORDER BY sha.created_at DESC`, [institutionIds, studentId, deploymentId]);
-    return res.json({ adjustments: rows });
-  } catch (err) {
-    console.error('listStudentHoursAdjustments error:', err);
     return res.status(500).json({ error: 'Server error.' });
   }
 }

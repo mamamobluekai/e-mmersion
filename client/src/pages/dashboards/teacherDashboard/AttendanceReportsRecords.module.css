@@ -108,25 +108,6 @@
   cursor: wait;
 }
 
-.bodyRefreshButton {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-  padding: 8px 12px;
-  border: 1px solid #eadde0;
-  border-radius: 8px;
-  background: #fff;
-  color: #8b1e2d;
-  font: inherit;
-  cursor: pointer;
-}
-
-.bodyRefreshButton:disabled {
-  opacity: 0.65;
-  cursor: wait;
-}
-
 .spin {
   animation: spin 0.7s linear infinite;
 }
@@ -458,6 +439,47 @@
   align-items: center;
   gap: 14px;
   flex-wrap: wrap;
+}
+
+.dateToolbar {
+  align-items: flex-end;
+  margin-bottom: 12px;
+}
+
+.dateFilter {
+  display: grid;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.dateFilter select {
+  min-height: 38px;
+  max-width: 100%;
+  padding: 6px 9px;
+  border: 1px solid #c99da8;
+  border-radius: 8px;
+  font: inherit;
+}
+
+.singleDate {
+  overflow: visible;
+}
+
+.singleDate .table {
+  min-width: 0;
+  table-layout: fixed;
+}
+
+.singleDate .table :is(th, td, .status) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .singleDate .table :is(th, td) {
+    padding: 8px 4px;
+  }
 }
 
 .legend {

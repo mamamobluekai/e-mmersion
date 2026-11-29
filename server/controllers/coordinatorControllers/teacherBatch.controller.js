@@ -1,5 +1,16 @@
 const pool = require('../../db/');
 const { nowInManilaDateOnly } = require('../../utils/manilaDate');
+const { positiveId } = require('../../services/partnerDeploymentPolicy');
+
+const teacherInstitutionDeployments = `
+  FROM deployment_requests dr
+  JOIN teacher_batches tb ON tb.id = dr.teacher_batch_id AND tb.archived_at IS NULL
+  JOIN teachers t ON t.user_id = $2
+  WHERE dr.partner_institution_id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'
+    AND (tb.teacher_id = t.id OR EXISTS (
+      SELECT 1 FROM partner_deployment_teachers link
+      WHERE link.deployment_request_id = dr.id AND link.teacher_id = t.id
+    ))`;
 
 const getMyTeacherBatches = async (req, res) => {
   try {
@@ -94,25 +105,20 @@ const getTeacherInstitutionOverview = async (req, res) => {
     const { rows } = await pool.query(`
       WITH deployments AS (
         SELECT tb.id, dr.confirmed_schedule
-        FROM deployment_requests dr
-        JOIN teacher_batches tb ON tb.id = dr.teacher_batch_id AND tb.archived_at IS NULL
-        JOIN teachers t ON t.user_id = $2
-        WHERE dr.partner_institution_id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'
-          AND (tb.teacher_id = t.id OR EXISTS (
-            SELECT 1 FROM partner_deployment_teachers link
-            WHERE link.deployment_request_id = dr.id AND link.teacher_id = t.id
-          ))
+        ${teacherInstitutionDeployments}
       ), roster AS (
         SELECT d.id AS placement_id, member.student_id, member.deployment_started_on,
           d.confirmed_schedule->'dates' AS agreed_dates
         FROM deployments d
         JOIN teacher_batch_students member ON member.teacher_batch_id = d.id
+        JOIN students s ON s.id = member.student_id AND s.archived_at IS NULL
         WHERE member.deployment_ended_on IS NULL
       ), attendance AS (
         SELECT COUNT(DISTINCT roster.student_id)::int AS present_count
         FROM roster
         JOIN student_attendance sa ON sa.student_id = roster.student_id AND sa.teacher_batch_id = roster.placement_id
-        WHERE sa.date = ($3::text)::date AND roster.agreed_dates ? $3::text
+        WHERE sa.date = ($3::text)::date AND (roster.agreed_dates ? $3::text
+          OR sa.date = ANY(scheduled_makeup_dates(roster.placement_id, roster.student_id)))
           AND (roster.deployment_started_on IS NULL OR sa.date >= roster.deployment_started_on)
           AND (sa.status = 'present' OR (sa.status <> 'absent' AND sa.check_in_time IS NOT NULL))
       ), documentation AS (
@@ -121,7 +127,8 @@ const getTeacherInstitutionOverview = async (req, res) => {
           COUNT(doc.id) FILTER (WHERE doc.status IN ('pending', 'submitted'))::int AS pending_count
         FROM roster
         LEFT JOIN student_daily_documentation doc ON doc.student_id = roster.student_id
-          AND doc.teacher_batch_id = roster.placement_id AND roster.agreed_dates ? doc.date::text
+          AND doc.teacher_batch_id = roster.placement_id AND (roster.agreed_dates ? doc.date::text
+            OR doc.date = ANY(scheduled_makeup_dates(roster.placement_id, roster.student_id)))
           AND (roster.deployment_started_on IS NULL OR doc.date >= roster.deployment_started_on)
         GROUP BY roster.student_id
       )
@@ -137,12 +144,85 @@ const getTeacherInstitutionOverview = async (req, res) => {
   }
 };
 
-const getPartnerInstitutionStudents = async (req, res) => {
+const getTeacherPartnerInstitution = async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
-    const institutionId = Number(req.params.institutionId);
-    if (!Number.isInteger(institutionId) || institutionId < 1 || institutionId > 2147483647) {
-      return res.status(400).json({ error: 'Invalid partner institution.' });
-    }
+    const institutionId = positiveId(req.params.institutionId);
+    const { rows: [result] } = await pool.query(`
+      WITH assigned AS (
+        SELECT tb.id AS batch_id, tb.batch_label, dr.id AS request_id, dr.supervisor_id,
+          dr.confirmed_schedule->'dates' AS regular_workdays,
+          dr.confirmed_schedule->>'start' AS start_date,
+          dr.confirmed_schedule->>'end' AS end_date,
+          NULLIF(btrim(dr.confirmed_schedule->>'worksite'), '') AS worksite
+        ${teacherInstitutionDeployments}
+      ), roster AS (
+        SELECT member.teacher_batch_id AS batch_id, s.id AS student_id,
+          s.first_name, s.middle_name, s.last_name, s.suffix
+        FROM assigned
+        JOIN teacher_batch_students member ON member.teacher_batch_id = assigned.batch_id
+        JOIN students s ON s.id = member.student_id AND s.archived_at IS NULL
+        WHERE member.deployment_ended_on IS NULL
+      ), deployments AS (
+        SELECT assigned.*, (SELECT count(*)::int FROM roster WHERE roster.batch_id = assigned.batch_id) AS student_count,
+          CASE WHEN config.teacher_batch_id IS NOT NULL THEN jsonb_build_object(
+            'time_in_open', to_char(config.time_in_open, 'HH24:MI'), 'time_in_close', to_char(config.time_in_close, 'HH24:MI'),
+            'time_out_open', to_char(config.time_out_open, 'HH24:MI'), 'time_out_close', to_char(config.time_out_close, 'HH24:MI')
+          ) ELSE request.confirmed_schedule->'windows' END AS attendance_windows,
+          ARRAY(SELECT DISTINCT days.day::text FROM student_makeup_workdays makeup
+            JOIN teacher_batch_students member ON member.teacher_batch_id = makeup.teacher_batch_id AND member.student_id = makeup.student_id
+            JOIN students s ON s.id = makeup.student_id AND s.archived_at IS NULL
+            CROSS JOIN LATERAL unnest(makeup.workdays) AS days(day)
+            WHERE makeup.teacher_batch_id = assigned.batch_id
+              AND (member.deployment_started_on IS NULL OR days.day >= member.deployment_started_on)
+              AND (member.deployment_ended_on IS NULL OR days.day < member.deployment_ended_on)
+            ORDER BY 1) AS makeup_workdays,
+          COALESCE((SELECT json_agg(json_build_object('id', e.id, 'approved_at', e.created_at,
+            'previous_start', e.before_state->>'start', 'previous_end', e.before_state->>'end',
+            'start', e.after_state->'schedule'->>'start', 'end', e.after_state->'schedule'->>'end',
+            'previous_workdays', e.before_state->'dates', 'workdays', e.after_state->'schedule'->'dates') ORDER BY e.id)
+            FROM partner_deployment_events e WHERE e.deployment_request_id = assigned.request_id
+              AND e.action = 'amendment_accepted'), '[]'::json) AS amendments
+        FROM assigned
+        JOIN deployment_requests request ON request.id = assigned.request_id
+        LEFT JOIN attendance_config config ON config.teacher_batch_id = assigned.batch_id
+      ), contacts AS (
+        SELECT account.id, NULLIF(btrim(concat_ws(' ', sv.first_name, sv.last_name)), '') AS name,
+          NULLIF(btrim(sv.designation), '') AS designation, NULLIF(btrim(sv.department), '') AS department,
+          NULLIF(btrim(account.email), '') AS email, NULLIF(btrim(account.phone), '') AS phone
+        FROM users account
+        JOIN supervisors sv ON sv.user_id = account.id
+        WHERE EXISTS (SELECT 1 FROM assigned WHERE supervisor_id = account.id)
+      )
+      SELECT json_build_object('id', pi.id, 'name', pi.name, 'industry', pi.industry,
+        'description', pi.description, 'address', pi.address, 'is_active', pi.is_active) AS institution,
+        (SELECT json_agg(deployments ORDER BY start_date DESC NULLS LAST, batch_id DESC) FROM deployments) AS deployments,
+        COALESCE((SELECT json_agg(roster ORDER BY lower(last_name), lower(first_name), student_id, batch_id)
+          FROM roster), '[]'::json) AS students,
+        COALESCE((SELECT json_agg(contacts ORDER BY name, id) FROM contacts), '[]'::json) AS supervisors,
+        COALESCE((SELECT json_agg(json_build_object('id', h.id, 'name',
+          concat_ws(' ', h.supervisor_first_name, h.supervisor_last_name), 'started_at', h.assigned_at,
+          'ended_at', h.ended_at, 'end_reason', h.end_reason) ORDER BY h.assigned_at DESC, h.id DESC)
+          FROM partner_institution_supervisor_history h WHERE h.institution_id = pi.id), '[]'::json) AS supervisor_history
+      FROM partner_institutions pi
+      WHERE pi.id = $1 AND EXISTS (SELECT 1 FROM assigned)`, [institutionId, req.user.id]);
+    if (!result) return res.status(403).json({ error: 'This partner institution is not assigned to you.' });
+    return res.json({ ...result, today: nowInManilaDateOnly() });
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    console.error('getTeacherPartnerInstitution error:', error);
+    return res.status(500).json({ error: 'Could not load the partner institution.' });
+  }
+};
+
+const getPartnerInstitutionStudents = async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const institutionId = positiveId(req.params.institutionId);
+    const detail = req.params.studentId !== undefined;
+    const batchId = detail ? positiveId(req.params.batchId) : null;
+    const studentId = detail ? positiveId(req.params.studentId) : null;
+    const rosterOnly = !detail && req.query.view === 'roster';
 
     let teacherId = null;
     let coordinatorId = null;
@@ -168,7 +248,13 @@ const getPartnerInstitutionStudents = async (req, res) => {
       }
     }
 
-    const deployments = `
+    const isAdmin = req.user.role === 'admin';
+    const { rows: [result] } = await pool.query(
+      `WITH deployments AS (
+        SELECT tb.id, tb.batch_label, tb.coordinator_id, dr.coordinator_batch_id,
+          dr.partner_institution_id, dr.supervisor_id,
+          dr.confirmed_schedule->>'start' AS deployment_start,
+          dr.confirmed_schedule->>'end' AS deployment_end
         FROM teacher_batches tb
         JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id
           AND dr.workflow_version = 2 AND dr.status = 'approved'
@@ -176,40 +262,29 @@ const getPartnerInstitutionStudents = async (req, res) => {
           AND ($4::boolean OR tb.coordinator_id = $3 OR tb.teacher_id = $2 OR EXISTS (
             SELECT 1 FROM partner_deployment_teachers link
             WHERE link.deployment_request_id = dr.id AND link.teacher_id = $2
-          ))`;
-    const isAdmin = req.user.role === 'admin';
-    const params = [institutionId, teacherId, coordinatorId, isAdmin];
-    if (!isAdmin) {
-      const ownership = await pool.query(`SELECT 1 ${deployments} LIMIT 1`, params);
-      if (ownership.rows.length === 0) {
-        return res.status(403).json({ error: 'Access denied.' });
-      }
-    }
-
-    const result = await pool.query(
-      `WITH deployments AS (
-          SELECT tb.id, tb.batch_label, tb.coordinator_id, dr.coordinator_batch_id,
-            dr.partner_institution_id, dr.supervisor_id
-          ${deployments}
-        )
+          ))
+      ), roster AS (
         SELECT
-          s.user_id AS user_id,
           s.id AS student_id,
           s.student_number,
           s.first_name,
           s.middle_name,
           s.last_name,
           s.suffix,
+          s.section,
+          s.grade_level,
+          s.track_strand,
+          s.track_strand AS strand,
+          s.photo_url,
+          u.email,
+          tbs.assigned_at,
+          ${rosterOnly ? '' : `s.user_id,
           s.gender,
           s.birthdate,
           s.age,
           s.contact_number,
           s.home_address,
-          s.section,
           s.school,
-          s.grade_level,
-          s.track_strand,
-          s.track_strand AS strand,
           COALESCE(NULLIF(btrim(s.preferred_industry), ''), preference.industry) AS preferred_industry,
           s.preferred_company,
           preference.name AS preferred_partner_name,
@@ -223,15 +298,16 @@ const getPartnerInstitutionStudents = async (req, res) => {
           s.emergency_contact,
           s.emergency_contact_number,
           s.academic_notes,
-          s.photo_url,
-          u.email,
           u.phone,
           u.status,
-          u.status AS account_status,
-          tbs.assigned_at,
+          u.status AS account_status,`}
           json_build_object(
+            'batch_id', deployment.id,
             'batch_number', batch.batch_number,
             'batch_label', deployment.batch_label,
+            'deployment_start', deployment.deployment_start,
+            'deployment_end', deployment.deployment_end,
+            'student_start', tbs.deployment_started_on,
             'partner_institution_id', partner.id,
             'partner_institution_name', partner.name,
             'coordinator_name', NULLIF(btrim(concat_ws(' ', c.first_name, c.last_name)), ''),
@@ -245,14 +321,26 @@ const getPartnerInstitutionStudents = async (req, res) => {
         LEFT JOIN coordinators c ON c.id = deployment.coordinator_id
         LEFT JOIN supervisors sv ON sv.user_id = deployment.supervisor_id
         LEFT JOIN coordinator_deployment_batches batch ON batch.id = deployment.coordinator_batch_id
-        LEFT JOIN partner_institutions preference ON preference.id = s.preferred_partner_institution_id
-        WHERE tbs.deployment_ended_on IS NULL
-        ORDER BY tbs.assigned_at DESC`,
-      params
+        ${rosterOnly ? '' : 'LEFT JOIN partner_institutions preference ON preference.id = s.preferred_partner_institution_id'}
+        WHERE tbs.deployment_ended_on IS NULL AND s.archived_at IS NULL
+          AND ($5::int IS NULL OR deployment.id = $5) AND ($6::int IS NULL OR s.id = $6)
+      )
+      SELECT EXISTS (SELECT FROM deployments) AS authorized,
+        COALESCE((SELECT json_agg(roster ORDER BY lower(last_name), lower(first_name), student_id, assigned_at DESC)
+          FROM roster), '[]'::json) AS students,
+        COALESCE((SELECT json_agg(json_build_object('id', id, 'label', batch_label) ORDER BY batch_label, id)
+          FROM deployments), '[]'::json) AS batches`,
+      [institutionId, teacherId, coordinatorId, isAdmin, batchId, studentId]
     );
 
-    res.json({ students: result.rows });
+    if (!isAdmin && !result.authorized) return res.status(403).json({ error: 'This partner institution is not assigned to you.' });
+    if (detail) {
+      if (!result.students.length) return res.status(404).json({ error: 'This student is no longer in the selected deployment.' });
+      return res.json({ student: result.students[0] });
+    }
+    res.json({ students: result.students, ...(rosterOnly ? { batches: result.batches } : {}) });
   } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
     console.error('getPartnerInstitutionStudents error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
@@ -353,4 +441,7 @@ const getTeacherBatchStudents = async (req, res) => {
   }
 };
 
-module.exports = { getMyTeacherBatches, getTeacherBatchStudents, getMyTeacherPartnerInstitutions, getTeacherInstitutionOverview, getPartnerInstitutionStudents };
+module.exports = {
+  getMyTeacherBatches, getTeacherBatchStudents, getMyTeacherPartnerInstitutions, getTeacherInstitutionOverview,
+  getTeacherPartnerInstitution, getPartnerInstitutionStudents,
+};

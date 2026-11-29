@@ -2,6 +2,8 @@
 const pool = require('../../db/');
 const { assertBatchAccess } = require('../../utils/batchAccess');
 const { buildImmersionDateList: buildImmersionDayList, loadExcludedDates } = require('../../utils/immersionDays');
+const { nowInManilaDateOnly } = require('../../utils/manilaDate');
+const { planPlacementWorkdays } = require('../../services/studentPlacementHours');
 
 async function getBatchScheduleForDate(teacherBatchId, targetDate) {
   const { rows: [schedule] } = await pool.query(
@@ -9,7 +11,13 @@ async function getBatchScheduleForDate(teacherBatchId, targetDate) {
      JOIN teacher_batches tb ON tb.id = dr.teacher_batch_id AND tb.archived_at IS NULL
      JOIN work_immersion_schedules wis ON wis.teacher_batch_id = tb.id AND wis.supervisor_id = dr.supervisor_id
      WHERE dr.teacher_batch_id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'
-       AND (dr.confirmed_schedule->'dates') ? $2::text`, [teacherBatchId, targetDate]);
+       AND ((dr.confirmed_schedule->'dates') ? $2::text OR EXISTS (
+         SELECT 1 FROM teacher_batch_students member JOIN students s ON s.id = member.student_id
+         WHERE member.teacher_batch_id = tb.id AND s.archived_at IS NULL
+           AND (member.deployment_started_on IS NULL OR $2::date >= member.deployment_started_on)
+           AND (member.deployment_ended_on IS NULL OR $2::date < member.deployment_ended_on)
+           AND $2::date = ANY(scheduled_makeup_dates(tb.id, member.student_id))
+       ))`, [teacherBatchId, targetDate]);
   return schedule || null;
 }
 
@@ -96,18 +104,28 @@ const getBatchSchedules = async (req, res) => {
   }
 };
 
-async function getStudentSchedules(studentId, { includeHistoricalDays = false } = {}) {
-  const result = await pool.query(
-    `SELECT DISTINCT ON (tb.id) wis.id, tb.id AS teacher_batch_id, wis.supervisor_id, wis.duration_type,
+async function getStudentSchedules(studentId, options) {
+  return (await getStudentSchedulesByStudent([studentId], options)).get(Number(studentId)) || [];
+}
+
+async function getStudentSchedulesByStudent(studentIds, { includeHistoricalDays = false, db = pool, makeupBatchId = null } = {}) {
+  if (!studentIds.length) return new Map();
+  const result = await db.query(
+    `SELECT DISTINCT ON (tbs.student_id, tb.id) tbs.student_id, wis.id, tb.id AS teacher_batch_id, wis.supervisor_id, wis.duration_type,
             wis.duration_value, wis.start_date, wis.end_date, wis.created_by, wis.created_at, wis.updated_at,
-            tb.batch_label, tbs.assigned_at,
+            tb.batch_label, tbs.assigned_at, dr.id AS deployment_request_id, pi.name AS partner_name,
+            dr.partner_institution_id, dr.immersion_period_id,
             to_jsonb(tbs)->>'deployment_started_on' AS deployment_started_on,
             to_jsonb(tbs)->>'deployment_ended_on' AS deployment_ended_on,
             dr.confirmed_schedule->'dates' AS agreed_dates,
+            scheduled_makeup_dates(tb.id, tbs.student_id)::text[] AS makeup_dates,
+            (dr.confirmed_schedule->>'additional_workdays')::int AS additional_workdays,
             (dr.id IS NULL OR dr.status <> 'approved' OR tb.archived_at IS NOT NULL OR tbs.deployment_ended_on IS NOT NULL) AS historical,
-            ARRAY(SELECT sa.date FROM student_attendance sa WHERE sa.student_id = $1 AND sa.teacher_batch_id = tb.id
-              UNION SELECT sdd.date FROM student_daily_documentation sdd
-              WHERE sdd.student_id = $1 AND sdd.teacher_batch_id = tb.id) AS historical_days,
+            movement.transferred IS TRUE AS transferred,
+            COALESCE(target.new_hours, movement.required_hours) AS required_target,
+            ARRAY(SELECT sa.date::text FROM student_attendance sa WHERE sa.student_id = tbs.student_id AND sa.teacher_batch_id = tb.id
+              UNION SELECT sdd.date::text FROM student_daily_documentation sdd
+              WHERE sdd.student_id = tbs.student_id AND sdd.teacher_batch_id = tb.id) AS historical_days,
             to_jsonb(dr)->'confirmed_schedule'->>'daily_hours' AS daily_hours,
             COALESCE((to_jsonb(dr)->'confirmed_schedule'->>'required_hours')::int, ip.required_hours) AS period_hours,
             u.email AS supervisor_email,
@@ -117,29 +135,85 @@ async function getStudentSchedules(studentId, { includeHistoricalDays = false } 
      LEFT JOIN work_immersion_schedules wis ON wis.teacher_batch_id = tb.id
      LEFT JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND to_jsonb(dr)->>'workflow_version' = '2'
      LEFT JOIN immersion_periods ip ON ip.id = tb.immersion_period_id
+     LEFT JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
+     LEFT JOIN LATERAL (
+       SELECT sha.new_hours FROM student_hours_adjustments sha
+       WHERE sha.student_id = tbs.student_id AND sha.immersion_period_id = dr.immersion_period_id
+       ORDER BY sha.id DESC LIMIT 1
+     ) target ON true
+     LEFT JOIN LATERAL (
+       SELECT bool_or(r.from_deployment_request_id = dr.id) AS transferred,
+         (array_agg(COALESCE(r.required_hours_at_transfer, (origin.confirmed_schedule->>'required_hours')::numeric,
+           ip.required_hours) ORDER BY r.reviewed_at NULLS LAST, r.id))[1] AS required_hours
+       FROM student_reassignment_requests r JOIN deployment_requests origin ON origin.id = r.from_deployment_request_id
+       WHERE r.student_id = tbs.student_id AND r.status = 'approved' AND origin.immersion_period_id = dr.immersion_period_id
+     ) movement ON true
      LEFT JOIN users u ON u.id = wis.supervisor_id
      LEFT JOIN supervisors sv ON sv.user_id = wis.supervisor_id
-     WHERE tbs.student_id = $1 AND ($2::boolean OR (dr.status = 'approved' AND tb.archived_at IS NULL
-       AND tbs.deployment_ended_on IS NULL))
-     ORDER BY tb.id, (wis.supervisor_id IS NOT DISTINCT FROM tb.supervisor_id) DESC,
+     WHERE tbs.student_id = ANY($1::int[])
+     ORDER BY tbs.student_id, tb.id, (wis.supervisor_id IS NOT DISTINCT FROM tb.supervisor_id) DESC,
               (wis.supervisor_id IS NULL) DESC, wis.id DESC`,
-    [studentId, includeHistoricalDays]
+    [studentIds]
   );
 
-  const schedules = [];
+  const today = nowInManilaDateOnly();
+  const makeupPeriods = new Map();
   for (const row of result.rows) {
-    const dates = row.historical ? row.historical_days.map(String).sort() : row.agreed_dates || [];
+    if (row.makeup_dates.length || row.teacher_batch_id === makeupBatchId) {
+      if (!makeupPeriods.has(row.student_id)) makeupPeriods.set(row.student_id, new Map());
+      makeupPeriods.get(row.student_id).set(row.immersion_period_id, row.period_hours);
+    }
+  }
+  const byStudent = new Map();
+  for (const row of result.rows) {
+    const makeupTarget = makeupPeriods.get(row.student_id)?.get(row.immersion_period_id);
+    const requiredTarget = row.required_target ?? makeupTarget;
+    const preserveEvidence = row.historical && !(row.transferred && row.deployment_ended_on > today);
+    const agreed = row.agreed_dates || [];
+    const regular = row.additional_workdays && row.required_target == null ? agreed.slice(0, -row.additional_workdays) : agreed;
+    const workdays = [...new Set([...regular, ...row.makeup_dates])].sort();
+    const dates = preserveEvidence ? row.historical_days.map(String).sort() : workdays;
     const assignedDates = dates.filter((date) =>
       (!row.deployment_started_on || date >= row.deployment_started_on) &&
       (!row.deployment_ended_on || date < row.deployment_ended_on));
-    if (!assignedDates.length) continue;
-    const { historical, historical_days, agreed_dates, ...schedule } = row;
-    schedules.push({
-      ...schedule, attendance_dates: assignedDates.join(','),
-      first_day_number: assignedDates.length ? dates.indexOf(assignedDates[0]) + 1 : 1,
+    if (!assignedDates.length && requiredTarget == null) continue;
+    const { student_id: studentId, ...schedule } = row;
+    if (!byStudent.has(studentId)) byStudent.set(studentId, []);
+    byStudent.get(studentId).push({
+      ...schedule, required_target: requiredTarget, attendance_dates: assignedDates,
+      day_numbers: Object.fromEntries(assignedDates.map((date) => [date, Math.max(1, workdays.indexOf(date) + 1)])),
     });
   }
-  return schedules;
+  const personalized = [...byStudent].filter(([, schedules]) =>
+    schedules.some((schedule) => schedule.required_target != null)).map(([studentId]) => studentId);
+  const recordsByStudent = new Map();
+  const appealsByStudent = new Map();
+  if (personalized.length) {
+    const attendance = await db.query(`SELECT student_id, teacher_batch_id, date, status, check_in_time, check_out_time
+      FROM student_attendance WHERE student_id = ANY($1::int[])`, [personalized]);
+    const appeals = await db.query(`SELECT student_id, teacher_batch_id, appeal_date AS date, status
+      FROM attendance_appeals WHERE student_id = ANY($1::int[]) AND status = 'approved'`, [personalized]);
+    for (const [rows, grouped] of [[attendance.rows, recordsByStudent], [appeals.rows, appealsByStudent]]) {
+      for (const row of rows) {
+        if (!grouped.has(row.student_id)) grouped.set(row.student_id, []);
+        grouped.get(row.student_id).push(row);
+      }
+    }
+  }
+  const recordedOnly = process.env.STUDENT_JOURNEY_RECORDED_HOURS_ONLY === 'true';
+  const personalizedIds = new Set(personalized);
+  for (const [studentId, schedules] of byStudent) {
+    const planned = personalizedIds.has(studentId)
+      ? planPlacementWorkdays(schedules, recordsByStudent.get(studentId) || [], appealsByStudent.get(studentId) || [], today, recordedOnly)
+      : schedules;
+    byStudent.set(studentId, planned
+      .filter((row) => includeHistoricalDays || !row.historical || row.transferred && row.deployment_ended_on > today)
+      .map(({ historical_days, agreed_dates, attendance_dates, ...schedule }) => ({
+        ...schedule, attendance_dates: attendance_dates.join(','),
+        first_day_number: schedule.day_numbers[attendance_dates[0]] || 1,
+      })));
+  }
+  return byStudent;
 }
 
 // GET /api/attendance/student/schedule
@@ -150,7 +224,8 @@ const getMySchedule = async (req, res) => {
     if (!studentRow.rows.length) return res.status(404).json({ error: 'Student profile not found.' });
     const studentId = studentRow.rows[0].id;
 
-    const schedules = await getStudentSchedules(studentId);
+    const schedules = (await getStudentSchedules(studentId, { includeHistoricalDays: true }))
+      .filter((row) => !row.historical || row.transferred);
     res.json({ schedules });
   } catch (err) {
     console.error('getMySchedule error:', err);
@@ -163,4 +238,5 @@ module.exports = {
   getBatchSchedules,
   getMySchedule,
   getStudentSchedules,
+  getStudentSchedulesByStudent,
 };

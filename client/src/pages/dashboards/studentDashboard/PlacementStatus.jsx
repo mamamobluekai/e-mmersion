@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getMySubmissionStatus, getMyPlacementInfo } from '../../../api/studentApi';
+import PlacementTransfers from '../PlacementTransfers';
 import styles from './PlacementStatus.module.css';
 
 function fullName(person) {
@@ -111,13 +112,13 @@ function PlacementStatus() {
           <h2>Deployment Status</h2>
           <p>
             {placement
-              ? `You are assigned to ${placement.company_name}.`
+              ? `${placement.company_name} placement`
               : 'Track your deployment and placement status here.'}
           </p>
         </div>
         {placement && (
           <div className={styles.batchPill}>
-            <span>{placement.approval_date ? 'Accepted' : placement.status}</span>
+            <span>{placement.status}</span>
           </div>
         )}
       </div>
@@ -128,7 +129,7 @@ function PlacementStatus() {
         <>
           {placements.length > 1 && <label>Select a deployment
             <select value={placement.deployment_id} onChange={(event) => setSelectedId(event.target.value)}>
-              {placements.map(({ deployment_id, batch_label }) => <option key={deployment_id} value={deployment_id}>{batch_label}</option>)}
+              {placements.map(({ deployment_id, company_name, status }) => <option key={deployment_id} value={deployment_id}>{company_name} · {status}</option>)}
             </select>
           </label>}
           <div className={styles.section}>
@@ -148,10 +149,17 @@ function PlacementStatus() {
                 {formatLongDate(placement.start_date)} – {formatLongDate(placement.end_date)}
               </span>
             </div>
+            {placement.required_hours && <div className={styles.infoRow}>
+              <span className={styles.infoLabel}>Immersion period requirement</span>
+              <span className={styles.infoValue}>{placement.required_hours} hours</span>
+            </div>}
+            {placement.unscheduled_hours > 0 && <p>{placement.unscheduled_hours} remaining hours still need agreed workdays.</p>}
             <details className={styles.infoRow}>
               <summary>Official attendance schedule · {placement.attendance_dates.length} workdays</summary>
               {placement.attendance_windows && <p>Time in {placement.attendance_windows.time_in_open}–{placement.attendance_windows.time_in_close} · Time out {placement.attendance_windows.time_out_open}–{placement.attendance_windows.time_out_close}</p>}
-              <ul>{placement.attendance_dates.map((date) => <li key={date}>{formatLongDate(date)}</li>)}</ul>
+              <ul>{placement.attendance_dates.map((date) => <li key={date}>
+                {formatLongDate(date)}{placement.makeup_dates?.includes(date) && ' · Make-up workday'}
+              </li>)}</ul>
             </details>
             {placement.instructions && <div className={styles.infoRow}>
               <span className={styles.infoLabel}>Deployment instructions</span>
@@ -195,6 +203,8 @@ function PlacementStatus() {
 
         </>
       )}
+
+      <PlacementTransfers role="student" placement={placement} />
 
       <div className={styles.section}>
         <div className={styles.sectionTitle}>

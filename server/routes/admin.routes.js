@@ -77,10 +77,13 @@ const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage() });
 
 const adminOnly = [authenticate, authorize('admin')];
+const profileChanges = require('../controllers/profileChange.controller');
 
 router.post('/login', authLimiter, credentialLimiter, loginLimiter, loginValidation, handleValidation, login);
 
 router.use(...adminOnly);
+router.get('/profile-change-requests', profileChanges.adminList);
+router.patch('/profile-change-requests/:id', writeLimiter, profileChanges.review);
 
 router.post('/logout', logout);
 router.get('/profile', profile);

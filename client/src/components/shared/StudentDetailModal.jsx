@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useId, useRef } from 'react';
+import { X } from 'lucide-react';
 import {
   getStudentName,
   getStudentInitials,
@@ -40,19 +41,21 @@ function DetailSection({ title, children }) {
   );
 }
 
-function StudentDetailModal({ student, batch, placement, onClose, children, variant = 'centered' }) {
+function StudentDetailModal({ student, batch, placement, onClose, children, pendingContent, variant = 'centered' }) {
+  const dialogRef = useRef(null);
+  const titleId = useId();
+  const hasStudent = Boolean(student);
   useEffect(() => {
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', handleKeyDown);
+    const dialog = dialogRef.current;
+    if (!dialog) return undefined;
+    if (!dialog.open) dialog.showModal();
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
-      document.removeEventListener('keydown', handleKeyDown);
+      if (dialog.open) dialog.close();
       document.body.style.overflow = prevOverflow;
     };
-  }, [onClose]);
+  }, [hasStudent]);
 
   if (!student) return null;
 
@@ -64,42 +67,47 @@ function StudentDetailModal({ student, batch, placement, onClose, children, vari
   const preferredPartner = placement && student.preferred_partner_name;
 
   const isDrawer = variant === 'drawer';
-  const shellClass = isDrawer ? `${styles.overlay} ${styles.overlayDrawer}` : styles.overlay;
   const panelClass = isDrawer ? `${styles.modal} ${styles.modalDrawer}` : styles.modal;
+  function close() {
+    dialogRef.current.close();
+    onClose();
+  }
 
   return (
-    <div
-      className={shellClass}
-      role="presentation"
+    <dialog
+      className={panelClass}
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      onCancel={(event) => { event.preventDefault(); close(); }}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) close();
       }}
     >
-      <section className={panelClass} role="dialog" aria-modal="true" aria-labelledby="student-modal-title">
-        <div className={styles.header}>
-          <div className={styles.identityBlock}>
-            {student.photo_url ? (
-              <img className={styles.avatar} src={student.photo_url} alt="" />
-            ) : (
-              <div className={styles.avatarFallback}>{getStudentInitials(student)}</div>
-            )}
-            <div>
-              <span className={styles.eyebrow}>STUDENT INFORMATION</span>
-              <h2 id="student-modal-title">{name}</h2>
-              <p>
-                {student.student_number || `Student ${student.student_id || ''}`}
-                {student.grade_level ? ` · Grade ${String(student.grade_level).replace(/^Grade\s+/i, '')}` : ''}
-              </p>
-            </div>
+      <div className={styles.header}>
+        <div className={styles.identityBlock}>
+          {student.photo_url ? (
+            <img className={styles.avatar} src={student.photo_url} alt="" />
+          ) : (
+            <div className={styles.avatarFallback}>{getStudentInitials(student)}</div>
+          )}
+          <div>
+            <span className={styles.eyebrow}>STUDENT INFORMATION</span>
+            <h2 id={titleId}>{name}</h2>
+            <p>
+              {student.student_number || 'No student number'}
+              {student.grade_level ? ` · Grade ${String(student.grade_level).replace(/^Grade\s+/i, '')}` : ''}
+            </p>
           </div>
-          <button type="button" className={styles.closeButton} onClick={onClose} aria-label="Close student information">
-            x
-          </button>
         </div>
+        <button type="button" className={styles.closeButton} onClick={close} aria-label="Close student information">
+          <X size={19} aria-hidden="true" />
+        </button>
+      </div>
 
-        <div className={styles.body}>
+      <div className={styles.body}>
+        {pendingContent ?? <>
           <DetailSection title="Academic">
-            <DetailItem label="Student Number" value={student.student_number || student.student_id} />
+            <DetailItem label="Student Number" value={student.student_number} />
             <DetailItem label="Account Status" value={student.account_status || student.status} />
             <DetailItem label="Grade Level" value={student.grade_level} />
             <DetailItem label="Section" value={student.section} />
@@ -124,6 +132,11 @@ function StudentDetailModal({ student, batch, placement, onClose, children, vari
               <>
                 <DetailItem label="Assigned Partner Institution" value={placement.partner_institution_name} />
                 <DetailItem label="Workplace Supervisor" value={placement.supervisor_name} />
+                {placement.deployment_start && <DetailItem label="Deployment Start" value={formatDate(placement.deployment_start)} />}
+                {placement.student_start && placement.student_start !== placement.deployment_start && (
+                  <DetailItem label="Student Placement Start" value={formatDate(placement.student_start)} />
+                )}
+                {placement.deployment_end && <DetailItem label="Deployment End" value={formatDate(placement.deployment_end)} />}
               </>
             )}
             <DetailItem label="Preferred Industry" value={student.preferred_industry} />
@@ -149,9 +162,9 @@ function StudentDetailModal({ student, batch, placement, onClose, children, vari
           </DetailSection>
 
           {children}
+        </>}
         </div>
-      </section>
-    </div>
+    </dialog>
   );
 }
 

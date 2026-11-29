@@ -173,6 +173,12 @@ export default function DailyMissionRoadmap({ journey }) {
             <strong>{hourLabel.format(hours.credited)} of {hourLabel.format(hours.required)}</strong> required hours credited
           </label>
           <progress id="credited-immersion-hours" value={credited} max={hours.required || 1} />
+          <p>{hourLabel.format(hours.remaining ?? Math.max(0, hours.required - hours.credited))} hours remaining</p>
+          {hours.byDeployment?.length > 1 && <ul>
+            {hours.byDeployment.map((placement) => <li key={placement.deployment_request_id}>
+              {placement.partner_name} · {hourLabel.format(placement.credited)} hours credited
+            </li>)}
+          </ul>}
         </div>
       </header>
 
@@ -219,7 +225,7 @@ export default function DailyMissionRoadmap({ journey }) {
                 >
                   <span className={styles.node} aria-hidden="true"><Icon size={21} /></span>
                   <span className={styles.checkpointText}>
-                    <strong>Day {day.number}</strong>
+                    <strong>Day {day.number}{day.isMakeup && ' · Make-up'}</strong>
                     <time dateTime={day.date}>{shortDate.format(new Date(day.date))}</time>
                     <span className={styles.checkpointStatus}>{label}</span>
                   </span>

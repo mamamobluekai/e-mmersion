@@ -15,6 +15,7 @@ import {
   getSupervisorReportsConcerns,
 } from '../../../api/supervisorApi';
 import { getStudentName } from '../../../components/shared/studentFields';
+import ConfirmModal from '../../../components/admin/ConfirmModal';
 import styles from './SupervisorReportsConcerns.module.css';
 
 function formatDate(value) {
@@ -59,6 +60,7 @@ function SupervisorReportsConcerns() {
   const [studentRoster, setStudentRoster] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const [formError, setFormError] = useState('');
   const [form, setForm] = useState({
     institutionId: '',
@@ -85,6 +87,13 @@ function SupervisorReportsConcerns() {
     window.addEventListener('focus', loadReports);
     return () => window.removeEventListener('focus', loadReports);
   }, [loadReports]);
+
+  // Auto-dismiss the success/error banner so it doesn't linger indefinitely.
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   const institutions = institutionResult.institutions;
   const assignedInstitution = institutions.length === 1 ? institutions[0] : null;
@@ -302,7 +311,7 @@ function SupervisorReportsConcerns() {
                         <button
                           type="button"
                           className={styles.deleteBtn}
-                          onClick={() => handleDelete(report.id)}
+                          onClick={() => setDeleteTarget(report)}
                           disabled={deletingId === report.id}
                         >
                           <Trash2 size={14} />
@@ -454,6 +463,20 @@ function SupervisorReportsConcerns() {
           </aside>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(deleteTarget)}
+        isDestructive
+        title="Delete this report?"
+        message={deleteTarget
+          ? `This permanently removes the ${getConcernType(deleteTarget).toLowerCase()} you filed for ${deleteTarget.first_name} ${deleteTarget.last_name}. This cannot be undone.`
+          : ''}
+        confirmLabel="Delete"
+        cancelLabel="Keep"
+        loadingLabel="Deleting…"
+        onConfirm={() => handleDelete(deleteTarget.id)}
+        onClose={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

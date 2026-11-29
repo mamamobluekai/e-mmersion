@@ -3,7 +3,7 @@ import { Download } from 'lucide-react';
 import ConfirmModal from './admin/ConfirmModal';
 import styles from './CoordinatorExportButton.module.css';
 
-export default function CoordinatorExportButton({ onExport, disabled }) {
+export default function CoordinatorExportButton({ onExport, disabled, message = 'Choose a file format to download the current results.' }) {
   const dialog = useRef(null);
   const exportButton = useRef(null);
   const [format, setFormat] = useState('xlsx');
@@ -51,7 +51,7 @@ export default function CoordinatorExportButton({ onExport, disabled }) {
           isOpen
           inNativeDialog
           title="Export report?"
-          message="Choose a file format to download the current results."
+          message={message}
           confirmLabel="Yes, Export"
           cancelLabel="No"
           loadingLabel="Exporting…"

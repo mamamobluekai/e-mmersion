@@ -138,7 +138,10 @@ function DashboardSidebar({
                   data-trail={link.trail}
                 >
 
-                  {link.group && <div className={styles.navGroup}>{link.group}</div>}
+                  {link.group && <>
+                    <div className={styles.navGroup}>{link.group}</div>
+                    {link.groupContent}
+                  </>}
                   {link.onLockedClick ? (
                     <button
                       type="button"

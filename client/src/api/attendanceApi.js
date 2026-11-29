@@ -53,6 +53,18 @@ export async function deleteMyAppeal(appealId, token) {
 }
 
 // ---------- Teacher ----------
+export async function getMakeupWorkdays(token, batchId, signal, institutionId) {
+  const res = await axios.get(`${API_BASE}/attendance/makeup-workdays`, {
+    headers: authHeaders(token), params: { batch_id: batchId || undefined, institution_id: institutionId }, signal,
+  });
+  return res.data;
+}
+
+export async function scheduleMakeupWorkdays(token, body) {
+  const res = await axios.post(`${API_BASE}/attendance/makeup-workdays`, body, { headers: authHeaders(token) });
+  return res.data;
+}
+
 export async function getTeacherBatchStatus(batchId, token) {
   const res = await axios.get(`${API_BASE}/attendance/teacher/batch/${batchId}/status`, { headers: authHeaders(token) });
   return res.data;

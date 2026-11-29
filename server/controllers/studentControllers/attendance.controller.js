@@ -3,7 +3,7 @@
 const pool = require('../../db');
 const { getIO, emitTrackingChange } = require('../../sockets');
 const { resolveAttendanceState } = require('../teacherControllers/attendanceSettings.controller');
-const { getBatchScheduleForDate } = require('../teacherControllers/immersionSchedule.controller');
+const { getBatchScheduleForDate, getStudentSchedules } = require('../teacherControllers/immersionSchedule.controller');
 const {
   createNotification,
   getBatchTeacherUserId,
@@ -25,7 +25,7 @@ async function getActiveBatch(userId) {
   const r = await pool.query(
     `SELECT tbs.teacher_batch_id, tb.teacher_id, to_jsonb(tbs)->>'deployment_started_on' AS deployment_started_on,
             true AS partner_managed,
-            ((dr.confirmed_schedule->'dates') ? ($2::date)::text
+            (((dr.confirmed_schedule->'dates') ? ($2::date)::text OR $2::date = ANY(scheduled_makeup_dates(tb.id, s.id)))
                 AND (to_jsonb(tbs)->>'deployment_started_on' IS NULL OR
                   $2::date >= (to_jsonb(tbs)->>'deployment_started_on')::date)
             ) AS has_active_schedule
@@ -122,8 +122,14 @@ async function assertTypeOpen(teacherBatchId, type) {
   return state;
 }
 
-async function assertDateInSchedule(teacherBatchId, dateStr) {
-  const schedule = await getBatchScheduleForDate(teacherBatchId, dateStr);
+async function hasStudentWorkday(studentId, teacherBatchId, date) {
+  const schedules = await getStudentSchedules(studentId);
+  return schedules.some((schedule) => schedule.teacher_batch_id === teacherBatchId &&
+    schedule.attendance_dates.split(',').includes(date));
+}
+
+async function assertDateInSchedule(studentId, teacherBatchId, dateStr) {
+  const schedule = await hasStudentWorkday(studentId, teacherBatchId, dateStr);
   if (!schedule) {
     const err = new Error('Today is not within the work immersion schedule. Attendance is not allowed on this date.');
     err.status = 403;
@@ -155,7 +161,7 @@ exports.checkIn = async (req, res) => {
     }
     const state = await resolveAttendanceState(batch.teacher_batch_id);
     if (batch.partner_managed || !state.manual_open) {
-      await assertDateInSchedule(batch.teacher_batch_id, attendanceDate);
+      await assertDateInSchedule(student.id, batch.teacher_batch_id, attendanceDate);
     }
     await assertTypeOpen(batch.teacher_batch_id, 'time_in');
 
@@ -256,7 +262,7 @@ exports.checkOut = async (req, res) => {
     }
     const state = await resolveAttendanceState(batch.teacher_batch_id);
     if (batch.partner_managed || !state.manual_open) {
-      await assertDateInSchedule(batch.teacher_batch_id, attendanceDate);
+      await assertDateInSchedule(student.id, batch.teacher_batch_id, attendanceDate);
     }
     await assertTypeOpen(batch.teacher_batch_id, 'time_out');
 
@@ -357,8 +363,8 @@ exports.getStudentAttendanceAccess = async (req, res) => {
     // returned `date` to be off by one day, which in turn caused submitted
     // appeals to be saved with the wrong date. Manila is the system-wide TZ.
     const today = todayInTimezone('Asia/Manila');
-    const schedule = batch.deployment_started_on && today < batch.deployment_started_on
-      ? null : await getBatchScheduleForDate(batch.teacher_batch_id, today);
+    const schedule = await hasStudentWorkday(student.id, batch.teacher_batch_id, today)
+      ? await getBatchScheduleForDate(batch.teacher_batch_id, today) : null;
 
     const rec = await pool.query(
       `SELECT id, student_id, status, check_in_time, check_out_time, appeal_time_in_id, appeal_time_out_id

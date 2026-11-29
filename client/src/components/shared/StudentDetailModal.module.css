@@ -2,18 +2,7 @@
    SHARED STUDENT DETAIL MODAL — aligned to About page design
    ========================================================= */
 
-.overlay {
-  position: fixed;
-  inset: 0;
-
-  z-index: 1000;
-
-  display: flex;
-  align-items: center;
-  justify-content: center;
-
-  padding: 24px;
-
+.modal::backdrop {
   background: rgba(23, 32, 51, 0.55);
 
   backdrop-filter: blur(3px);
@@ -22,14 +11,18 @@
   animation: fade 160ms ease;
 }
 
-.modal {
+.modal[open] {
   display: flex;
+}
+
+.modal {
   flex-direction: column;
 
-  width: 100%;
+  width: calc(100% - 48px);
   max-width: 760px;
 
-  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+  padding: 0;
 
   border: 1px solid #eadde0;
   border-radius: 18px;
@@ -275,16 +268,12 @@
    Slides in from the right at half the screen width.
    ========================================================= */
 
-.overlayDrawer {
-  justify-content: flex-end;
-  align-items: stretch;
-  padding: 0;
-}
-
 .modalDrawer {
+  inset: 0 0 0 auto;
+  margin: 0;
   width: 50%;
   max-width: none;
-  height: 100%;
+  height: 100dvh;
   max-height: none;
 
   border-radius: 0;
@@ -348,14 +337,12 @@
    ========================================================= */
 
 @media (max-width: 700px) {
-  .overlay {
-    padding: 0;
-    align-items: flex-end;
-  }
-
-  .modal {
+  .modal:not(.modalDrawer) {
+    inset: auto 0 0;
+    margin: 0;
+    width: 100%;
     max-width: none;
-    max-height: 92vh;
+    max-height: 92dvh;
 
     border-radius: 18px 18px 0 0;
   }
@@ -368,7 +355,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .overlay,
+  .modal::backdrop,
   .modal,
   .modalDrawer {
     animation: none;
@@ -379,7 +366,7 @@
    DARK MODE
    ========================================================= */
 
-html[data-theme='dark'] .overlay {
+html[data-theme='dark'] .modal::backdrop {
   background: var(--wim-overlay, rgba(0, 0, 0, 0.55));
 }
 

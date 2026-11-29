@@ -66,7 +66,7 @@ const getMyProfile = async (req, res) => {
     );
     const profile = profileResult.rows[0] || {};
 
-    res.json({ user: { ...user, ...profile } });
+    res.json({ user: { ...user, ...profile, email: user.email, phone: profile.contact_number?.trim() || user.phone } });
   } catch (err) {
     console.error('Get profile error:', err);
     res.status(500).json({ error: 'Server error.' });

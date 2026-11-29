@@ -14,6 +14,7 @@ import {
   bulkRestoreStudents,
   bulkPermanentDeleteStudents,
   uploadStudentsExcel,
+  exportPendingStudents,
 } from '../../../api/coordinatorApi';
 import {
   Check,
@@ -29,6 +30,8 @@ import {
   Flag,
 } from 'lucide-react';
 import ConfirmModal from '../../../components/admin/ConfirmModal';
+import CoordinatorExportButton from '../../../components/CoordinatorExportButton';
+import exportStyles from '../../../components/CoordinatorExportButton.module.css';
 import styles from '../coordinatorDashboard/StudentApprovals.module.css';
 
 const reportReasons = {
@@ -38,6 +41,14 @@ const reportReasons = {
   access_problem: 'Account access problem',
   other: 'Other concern',
 };
+
+function formatRegisteredDate(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+}
 
 const getStatusLabel = (activityStatus, activityLabel) => {
   if (activityStatus === 'pending') return 'Pending Activation';
@@ -503,6 +514,13 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
             of this list and appear under Batches instead.
           </p>
         </div>
+        <div className={exportStyles.actions}>
+          <CoordinatorExportButton
+            onExport={(format) => exportPendingStudents({ strand: strandFilter, activity: activityFilter }, format)}
+            disabled={loading}
+            message="Export the students awaiting activation as an Excel or CSV file."
+          />
+        </div>
       </div>
 
       {/* TOASTS (floating – does not shift the layout) */}
@@ -833,13 +851,7 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
 
                         <td>
                         <span className={styles.registeredDate}>
-                    {student.created_at
-                      ? new Date(student.created_at).toLocaleDateString('en-US', {
-                          year: 'numeric',
-                          month: 'short',
-                          day: 'numeric',
-                        })
-                      : '—'}
+                    {formatRegisteredDate(student.created_at)}
                     </span>
                        </td>
 
