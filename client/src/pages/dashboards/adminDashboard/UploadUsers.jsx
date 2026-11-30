@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import { Plus, Upload, ArrowRight, Mail } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { Plus, ArrowRight, Mail } from 'lucide-react';
 import { getStaffUploadAccounts, resendStaffCredentials } from '../../../api/adminApi';
 import ConfirmModal from '../../../components/admin/ConfirmModal';
 import Pagination from '../../../components/admin/Pagination';
@@ -8,9 +8,7 @@ import { useToast } from '../../../components/admin/toastContext';
 import styles from './UploadUsers.module.css';
 
 export default function UploadUsers() {
-  const navigate = useNavigate();
   const { key, state } = useLocation();
-  const [hovered, setHovered] = useState(null);
 
   return (
     <div className={styles.page}>
@@ -18,59 +16,16 @@ export default function UploadUsers() {
         <div>
           <h1>Upload Users</h1>
           <p>
-            Add teachers and coordinators manually or import them from Excel.
-            Each new user receives a temporary password by email and completes setup at first sign-in.
+            Add teachers and coordinators one at a time. Each new user receives a temporary password by email.
           </p>
         </div>
       </div>
 
-      <div className={styles.actionGrid}>
-        <button
-          type="button"
-          className={`${styles.actionCard} ${hovered === 'manual' ? styles.actionCardHovered : ''}`}
-          onMouseEnter={() => setHovered('manual')}
-          onMouseLeave={() => setHovered(null)}
-          onClick={() => navigate('/dashboard/admin/manual-users')}
-          aria-label="Add user manually"
-        >
-          <div className={styles.actionIcon}>
-            <Plus size={20} aria-hidden="true" />
-          </div>
-          <div>
-            <h3>Add User Manually</h3>
-            <p>
-              Create a teacher or coordinator account one at a time
-              by entering their details.
-            </p>
-          </div>
-          <span className={styles.actionArrow}>
-            <ArrowRight size={16} aria-hidden="true" />
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className={`${styles.actionCard} ${hovered === 'bulk' ? styles.actionCardHovered : ''}`}
-          onMouseEnter={() => setHovered('bulk')}
-          onMouseLeave={() => setHovered(null)}
-          onClick={() => navigate('/dashboard/admin/upload-bulk')}
-          aria-label="Upload users from Excel"
-        >
-          <div className={styles.actionIcon}>
-            <Upload size={20} aria-hidden="true" />
-          </div>
-          <div>
-            <h3>Upload Users from Excel</h3>
-            <p>
-              Import teachers and coordinators in bulk from an
-              Excel workbook.
-            </p>
-          </div>
-          <span className={styles.actionArrow}>
-            <ArrowRight size={16} aria-hidden="true" />
-          </span>
-        </button>
-      </div>
+      <Link className={styles.actionCard} to="/dashboard/admin/manual-users">
+        <span className={styles.actionIcon}><Plus size={20} aria-hidden="true" /></span>
+        <strong className={styles.actionLabel}>Add User Manually</strong>
+        <ArrowRight className={styles.actionArrow} size={16} aria-hidden="true" />
+      </Link>
       <StaffAccounts key={key} initialSearch={state?.resendEmail} initialError={state?.emailError} />
     </div>
   );

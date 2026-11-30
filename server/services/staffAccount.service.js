@@ -14,7 +14,7 @@ const FIELDS = [
 const REQUIRED_FIELDS = new Set(['firstName', 'lastName', 'email']);
 const PROFILE_TABLE = { teacher: 'teachers', coordinator: 'coordinators' };
 
-function validateStaffAccount(input, role, { bulk = false } = {}) {
+function validateStaffAccount(input, role) {
   const account = {};
   for (const [key, label, maxLength] of FIELDS) {
     const value = input[key];
@@ -24,7 +24,7 @@ function validateStaffAccount(input, role, { bulk = false } = {}) {
     }
     const trimmed = value?.trim() ?? '';
     account[key] = key === 'email' ? normalizeEmail(trimmed) : trimmed;
-    if (!account[key] && (REQUIRED_FIELDS.has(key) || (bulk && key !== 'phone'))) {
+    if (!account[key] && REQUIRED_FIELDS.has(key)) {
       return { error: `${field} is required.` };
     }
     if (Array.from(account[key]).length > maxLength) {

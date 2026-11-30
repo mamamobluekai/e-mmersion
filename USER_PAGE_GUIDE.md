@@ -151,9 +151,8 @@ Base route `/dashboard/admin`. Opening the base route takes the administrator to
 | Dashboard | `dashboard` | Shows system-wide user counts and immersion analytics, including participation, attendance, and completion by period. |
 | User Management | `users` | Lets administrators find accounts, manage sign-in access, remove or restore accounts, and export the directory. See [Admin User Management features](#admin-user-management-features). |
 | Coordinator Approvals | `coordinators` | Lists pending coordinators and provides actions to approve or reject their accounts. |
-| Upload Users | `upload-users` | Creates teacher and coordinator accounts manually or from Excel and resends their sign-in emails. |
+| Upload Users | `upload-users` | Creates teacher and coordinator accounts one at a time and resends their sign-in emails. |
 | Manually Add User | `manual-users` | Lets administrators create one teacher or coordinator account with the appropriate employee or coordinator details. |
-| Bulk Upload Users | `upload-bulk` | Provides Excel templates and imports teacher or coordinator accounts in batches, with upload results. |
 | Coordinator Management | `coordinator-management` | Lets administrators manage coordinator assignments, including strand and student limits. |
 | Archived Periods | `archives` | Lets administrators browse records captured when an immersion period was archived, including preserved participants and deployments. |
 | Partner Deployments | `deployments` | Gives administrators a monitoring view of requests, schedules, decisions, and placements across partner institutions. |
@@ -211,7 +210,7 @@ The page displays a message after an action. An account can change status even i
 
 ### Add accounts
 
-Open **Upload Users** from the admin sidebar. Add a teacher or coordinator manually or import an Excel workbook. In the sign-in email, select **Open sign-in with my details filled in** to fill the email and temporary password once. Users complete the sign-in code, accept the Terms and Agreement, and choose their own password. They can also enter the details from the email manually. In **Staff accounts**, use the role and status filters or search by name, email, or ID. If the email failed or the temporary password expired, select **Resend sign-in email** beside the user's name. Use **User Management** to deactivate accounts.
+Open **Upload Users** from the admin sidebar and select **Add User Manually** to create a teacher or coordinator account. In the sign-in email, select **Open sign-in with my details filled in** to fill the email and temporary password once. Users complete the sign-in code, accept the Terms and Agreement, and choose their own password. They can also enter the details from the email manually. In **Staff accounts**, use the role and status filters or search by name, email, or ID. If the email failed or the temporary password expired, select **Resend sign-in email** beside the user's name. Use **User Management** to deactivate accounts.
 
 ## How the roles work together
 

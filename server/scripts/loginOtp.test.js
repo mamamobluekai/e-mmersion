@@ -50,10 +50,9 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
       const headers = { 'User-Agent': agent, Cookie: [...cookies.values()].join('; ') };
       if (token) headers.Authorization = `Bearer ${token}`;
       if (csrf) headers['X-CSRF-Token'] = csrf;
-      const multipart = body instanceof FormData;
-      if (body && !multipart) headers['Content-Type'] = 'application/json';
+      if (body) headers['Content-Type'] = 'application/json';
       const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
-        method, headers, body: multipart ? body : body && JSON.stringify(body),
+        method, headers, body: body && JSON.stringify(body),
       });
       for (const value of response.headers.getSetCookie()) {
         const pair = value.split(';')[0];
@@ -382,50 +381,35 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
     const newStaff = [];
     for (const role of ['teacher', 'coordinator']) {
       const manualEmail = `manual-${role}-${suffix}@example.com`;
+      if (role === 'coordinator') rejectedDelivery.add(manualEmail);
       const manual = await staffRequest('/users', 'POST', { role, email: manualEmail, employeeId: `M-${role}-${suffix}`,
         firstName: 'Manual', lastName: 'Staff', department: 'Senior High School', position: role });
+      rejectedDelivery.delete(manualEmail);
       assert.equal(manual.status, 201, manual.data.error);
       ids.push(manual.data.user.id);
-      assert.equal(manual.data.emailSent, true);
+      assert.equal(manual.data.emailSent, role === 'teacher');
       assert.equal(manual.data.user.status, 'pending_activation');
       assert.equal(manual.data.user.password, undefined);
       assert.equal(manual.data.temporaryPassword, undefined);
+      if (role === 'coordinator') {
+        assert.ok(manual.data.emailError);
+        assert.equal((await resendStaff(manualEmail)).data.emailSent, true);
+      }
       assert.match(staffMail(manual.data.user), /\/login\/teacherandCoordinator/);
       newStaff.push(manual.data.user);
-
-      const bulkEmail = `bulk-${role}-${suffix}@example.com`;
-      if (role === 'coordinator') rejectedDelivery.add(bulkEmail);
-      const sheet = xlsx.utils.json_to_sheet([{
-        [role === 'teacher' ? 'Employee ID' : 'Coordinator ID']: `B-${role}-${suffix}`, 'First Name': 'Bulk',
-        'Last Name': 'Staff', Email: bulkEmail, Department: 'Senior High School', Position: role,
-      }]);
-      const workbook = xlsx.utils.book_new();
-      xlsx.utils.book_append_sheet(workbook, sheet, 'Staff');
-      const form = new FormData();
-      form.append('file', new Blob([xlsx.write(workbook, { type: 'buffer', bookType: 'xlsx' })],
-        { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'staff.xlsx');
-      const upload = await staffRequest(`/upload/${role}s`, 'POST', form);
-      assert.equal(upload.status, 200, upload.data.error);
-      assert.equal(upload.data.results.success, 1);
-      assert.equal(upload.data.results.credentialsSent, role === 'teacher' ? 1 : 0);
-      assert.equal(upload.data.results.emailFailures, role === 'coordinator' ? 1 : 0);
-      const { rows: [uploaded] } = await pool.query('SELECT id, email, role, status FROM users WHERE email = $1', [bulkEmail]);
-      ids.push(uploaded.id);
-      assert.equal(uploaded.status, 'pending_activation');
-      rejectedDelivery.delete(bulkEmail);
-      if (role === 'coordinator') {
-        assert.equal(upload.data.results.emailErrors[0].email, bulkEmail);
-        assert.equal((await resendStaff(bulkEmail)).data.emailSent, true);
-      }
-      newStaff.push(uploaded);
+      assert.equal((await staffRequest(`/upload/${role}s`, 'POST', {})).status, 404);
+      assert.equal((await staffRequest(`/upload/template/${role}s`, 'GET')).status, 404);
     }
     const pendingStaff = await staffRequest(`/upload/staff?statusGroup=pending&search=${suffix}`, 'GET');
     assert.equal(pendingStaff.status, 200, pendingStaff.data.error);
     assert.equal(pendingStaff.data.pagination.total, newStaff.length);
     assert.deepEqual(pendingStaff.data.users.map(({ id }) => id).sort(), newStaff.map(({ id }) => id).sort());
     assert.ok(pendingStaff.data.users.every((user) => user.needs_password_setup && !Object.hasOwn(user, 'password')));
-    const coordinators = await staffRequest(`/upload/staff?role=coordinator&statusGroup=pending&search=${suffix}&limit=1&page=2`, 'GET');
-    assert.equal(coordinators.data.pagination.total, 2);
+    const staffPage = await staffRequest(`/upload/staff?statusGroup=pending&search=${suffix}&limit=1&page=2`, 'GET');
+    assert.equal(staffPage.data.pagination.total, newStaff.length);
+    assert.equal(staffPage.data.users.length, 1);
+    const coordinators = await staffRequest(`/upload/staff?role=coordinator&statusGroup=pending&search=${suffix}`, 'GET');
+    assert.equal(coordinators.data.pagination.total, 1);
     assert.equal(coordinators.data.users.length, 1);
     assert.equal(coordinators.data.users[0].role, 'coordinator');
     for (const staff of newStaff) {

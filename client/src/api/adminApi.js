@@ -413,30 +413,6 @@ export function exportUserDirectory(params, format) {
   return downloadReport('/admin/users/export', params, 'user-directory', format, localStorage.getItem('wim-token'));
 }
 
-export function getUploadTemplateUrl(type = 'teachers') {
-  const token = localStorage.getItem('wim-token');
-  const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-  return `${API_BASE}/admin/upload/template/${type}${qs}`;
-}
-
-function uploadStaffExcel(type, file) {
-  const formData = new FormData();
-  formData.append('file', file);
-  return fetchJsonOrThrow(`${API_BASE}/admin/upload/${type}`, {
-    method: 'POST',
-    headers: authHeaders(),
-    body: formData,
-  });
-}
-
-export function uploadTeachersExcel(file) {
-  return uploadStaffExcel('teachers', file);
-}
-
-export function uploadCoordinatorsExcel(file) {
-  return uploadStaffExcel('coordinators', file);
-}
-
 export async function getImmersionPeriods() {
   return fetchJsonOrThrow(`${API_BASE}/admin/immersion/periods`, { headers: authHeaders() });
 }

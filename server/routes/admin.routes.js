@@ -70,12 +70,6 @@ const {
   archiveReportedStudent,
 } = require('../controllers/accountProblem.controller');
 
-const {
-  uploadTeachersExcel,
-  uploadCoordinatorsExcel,
-  downloadUploadTemplate,
-} = require('../controllers/adminContollers/upload.users.controller');
-
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage() });
 
@@ -163,11 +157,7 @@ router.post('/immersion/periods/:periodId/archive', archivePeriod);
 router.get('/archives', listArchivePeriods);
 router.get('/archives/:archiveId', getArchivePeriod);
 
-router.get('/upload/template/:type', downloadUploadTemplate);
 router.get('/upload/staff', getStaffUploadAccounts);
 router.post('/upload/resend-credentials', writeLimiter, resendStaffCredentials);
-
-router.post('/upload/teachers', uploadLimiter, upload.single('file'), uploadGuard(['spreadsheet']), uploadTeachersExcel);
-router.post('/upload/coordinators', uploadLimiter, upload.single('file'), uploadGuard(['spreadsheet']), uploadCoordinatorsExcel);
 
 module.exports = router;

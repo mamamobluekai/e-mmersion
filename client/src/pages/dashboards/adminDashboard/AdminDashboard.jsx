@@ -11,7 +11,6 @@ import Reports from './Reports';
 import AccessLogs from './AccessLogs';
 import LoginActivityMonitoring from './LoginActivityMonitoring';
 import UploadUsers from './UploadUsers';
-import UploadBulk from './UploadBulk';
 import ManualUser from './ManualUser';
 import CoordinatorManagement from './CoordinatorManagement';
 import ArchivedPeriods from './ArchivedPeriods';
@@ -42,7 +41,7 @@ function AdminDashboard({ user, onLogout }) {
         <Route path="login-activity" element={<LoginActivityMonitoring />} />
         <Route path="upload-users" element={<UploadUsers />} />
         <Route path="manual-users" element={<ManualUser />} />
-        <Route path="upload-bulk" element={<UploadBulk />} />
+        <Route path="upload-bulk" element={<Navigate to="/dashboard/admin/manual-users" replace />} />
         <Route path="coordinator-management" element={<CoordinatorManagement />} />
         <Route path="archives" element={<ArchivedPeriods />} />
         <Route path="deployments" element={<PartnerDeployments role="admin" />} />
