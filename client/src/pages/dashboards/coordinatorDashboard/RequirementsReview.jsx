@@ -120,81 +120,6 @@ function requirementFileUrl(document) {
   return '';
 }
 
-const FALLBACK_DOC_TYPES = [
-  {
-    code: 'personal_information',
-    label: 'Personal Information',
-    section: 'personal',
-    inputType: 'form',
-  },
-  {
-    code: 'guardian_emergency',
-    label: 'Guardian & Emergency',
-    section: 'guardian',
-    inputType: 'form',
-  },
-  {
-    code: 'guardian_consent',
-    label: 'Guardian Consent',
-    section: 'guardian',
-    inputType: 'file',
-  },
-  {
-    code: 'medical_certificate',
-    label: 'Medical Certificate',
-    section: 'medical',
-    inputType: 'file',
-  },
-  {
-    code: 'accident_insurance',
-    label: 'Accident Insurance',
-    section: 'medical',
-    inputType: 'file',
-  },
-  {
-    code: 'vaccination_record',
-    label: 'Vaccination Record',
-    section: 'medical',
-    inputType: 'file',
-  },
-  {
-    code: 'emergency_contact_form',
-    label: 'Emergency Contact',
-    section: 'medical',
-    inputType: 'file',
-  },
-  {
-    code: 'form_138',
-    label: 'Form 138',
-    section: 'academic',
-    inputType: 'file',
-  },
-  {
-    code: 'good_moral',
-    label: 'Good Moral',
-    section: 'academic',
-    inputType: 'file',
-  },
-  {
-    code: 'psa_birth_certificate',
-    label: 'PSA Birth Certificate',
-    section: 'academic',
-    inputType: 'file',
-  },
-  {
-    code: 'id_picture',
-    label: 'ID Picture',
-    section: 'academic',
-    inputType: 'file',
-  },
-  {
-    code: 'student_profile_form',
-    label: 'Student Profile',
-    section: 'academic',
-    inputType: 'file',
-  },
-];
-
 function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
   const [submissions, setSubmissions] = useState([]);
   const [statusFilter, setStatusFilter] = useState('all');
@@ -243,6 +168,8 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
   const [selected, setSelected] = useState(null);
   const [studentData, setStudentData] = useState(null);
   const [previewRequirement, setPreviewRequirement] = useState(null);
+  const [previewImageStates, setPreviewImageStates] = useState({});
+  const detailRequest = useRef(0);
   const [requirementDecision, setRequirementDecision] = useState(null);
   const [requirementError, setRequirementError] = useState('');
   const [reviewCandidate, setReviewCandidate] = useState(null);
@@ -279,7 +206,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
   const [docLoading, setDocLoading] = useState(false);
 
   // Editable requirements configuration
-  const [docTypes, setDocTypes] = useState(FALLBACK_DOC_TYPES);
+  const [docTypes, setDocTypes] = useState([]);
   const [editingDocType, setEditingDocType] = useState(null);
   const [docTypeForm, setDocTypeForm] = useState({ name: '', section: 'academic', description: '' });
   const [isAddingDocType, setIsAddingDocType] = useState(false);
@@ -327,12 +254,15 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
             strand: strandFilter,
             search: debouncedSearch,
           }),
-          getDocumentTypes({ all: !readOnly }).catch(() => null),
+          getDocumentTypes({ all: !readOnly }).catch(() => {
+            if (mounted) showError('Could not load the requirements catalog.');
+            return null;
+          }),
         ]);
 
         if (mounted) {
           setSubmissions(subData.submissions || []);
-          if (typesData?.documentTypes && typesData.documentTypes.length > 0) {
+          if (typesData?.documentTypes) {
             setDocTypes(typesData.documentTypes.map((dt) => ({
               id: dt.id,
               code: dt.code,
@@ -365,6 +295,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
   }, [statusFilter, strandFilter, debouncedSearch, readOnly, archiveRefresh]);
 
   const openSubmission = async (sub) => {
+    const request = ++detailRequest.current;
     setSelected(sub);
     setReviewStatus(
       sub.status === HOLD_STATUS
@@ -379,11 +310,18 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
 
     try {
       const data = await getRequirements(sub.student_id);
+      if (request !== detailRequest.current) return;
+      if (data.submission?.id !== sub.id) throw new Error('This submission has changed. Refresh the list and open it again.');
       setStudentData(data);
+      setSelected((current) => ({ ...current, ...data.submission }));
+      setReviewStatus(data.submission.status === HOLD_STATUS ? '' : data.submission.status === 'Approved' ? 'Approved' : 'Pending');
     } catch (err) {
-      showError(err.message);
+      if (request === detailRequest.current) {
+        closeReview();
+        showError(err.message);
+      }
     } finally {
-      setDocLoading(false);
+      if (request === detailRequest.current) setDocLoading(false);
     }
   };
 
@@ -405,6 +343,8 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
   };
 
   const closeReview = () => {
+    if (requirementDecision || saving) return;
+    detailRequest.current += 1;
     setPreviewRequirement(null);
     setSelected(null);
     setStudentData(null);
@@ -578,22 +518,27 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
     try {
       const data = await reviewRequirement(selected.id, item.id, { status });
       setPreviewRequirement(null);
-      if (data.emailNotification && !data.emailNotification.sent) {
-        showError(data.emailNotification.message);
-      } else {
-        showSuccess(
-          data.emailNotification?.message ||
-            (status === 'APPROVED'
-              ? `${item.label} approved.`
-              : `${item.label} marked Needs Revision.`),
-        );
-      }
       setStudentData(data);
+      setSelected((current) => ({ ...current, ...data.submission }));
+      setSubmissions((current) => current.map((row) => row.id === selected.id ? { ...row, ...data.submission } : row));
+      if (data.automaticallyApproved) setReviewStatus('Approved');
+      void loadSubmissions();
+      if (data.emailNotification && !data.emailNotification.sent) {
+        showError(`${data.message} ${data.emailNotification.message}`);
+      } else {
+        showSuccess(data.message || (status === 'APPROVED' ? `${item.label} approved.` : `${item.label} marked Needs Revision.`));
+      }
     } catch (err) {
       setRequirementError(err.message || 'Failed to review requirement.');
     } finally {
       setRequirementDecision(null);
     }
+  };
+
+  const openRequirementPreview = (item, files = item.docs) => {
+    setRequirementError('');
+    setPreviewImageStates({});
+    setPreviewRequirement({ item, files });
   };
 
   const closeRequirementPreview = () => {
@@ -605,13 +550,6 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
   const documents = studentData?.documents || [];
   const submission = studentData?.submission || {};
 
-  // Map every required document type to whether the student uploaded it.
-  // The API returns the document type code as `code` (from document_types).
-  const uploadedCodes = new Set(
-    documents.map((doc) =>
-      String(doc.code || doc.document_code || doc.document_type || '').toLowerCase(),
-    ),
-  );
   const documentsByCode = documents.reduce((acc, doc) => {
     const key = String(doc.code || doc.document_code || doc.document_type || '').toLowerCase();
     if (!key) return acc;
@@ -619,30 +557,20 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
     acc[key].push(doc);
     return acc;
   }, {});
-  // Form requirements (Personal Information, Guardian & Emergency) have no file
-  // behind them: the server reports them satisfied once the student filled in
-  // the matching fields, so the checklist follows that verdict instead of
-  // looking for an upload that will never exist.
-  const requirementStatusByCode = new Map(
-    (studentData?.requirementStatuses || []).map((status) => [
-      String(status.code || '').toLowerCase(),
-      status,
-    ]),
-  );
-
   const activeDocTypes = docTypes.filter((d) => d.isActive !== false);
 
   const removedDocTypes = docTypes.filter((d) => d.isActive === false);
 
-  const checklist = activeDocTypes.map((type) => {
-    const key = String(type.code || '').toLowerCase();
-    const status = requirementStatusByCode.get(key);
-    const isForm = status?.input_type === 'form' || type.inputType === 'form';
+  const checklist = (studentData?.requirementStatuses || []).map((status) => {
+    const key = String(status.code || '').toLowerCase();
+    const isForm = status.input_type === 'form';
     const requirementStatus = String(status?.requirement_status || '').toUpperCase() || null;
     return {
-      ...type,
+      id: status.id,
+      code: status.code,
+      label: status.name,
       isForm,
-      uploaded: isForm ? !!status?.completed : uploadedCodes.has(key),
+      uploaded: Boolean(status.completed),
       verified: requirementStatus === 'APPROVED',
       requirementStatus,
       requirementFeedback: status?.requirement_feedback || '',
@@ -652,6 +580,8 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
       docs: documentsByCode[key] || [],
     };
   });
+  const previewReady = previewRequirement?.files.every((file) => requirementFileUrl(file) &&
+    (!file.mime_type?.startsWith('image/') || previewImageStates[file.id] === 'loaded'));
   const uploadedCount = checklist.filter((item) => item.uploaded).length;
   const missingCount = checklist.length - uploadedCount;
   const unapprovedCount = checklist.filter((item) => item.requirementStatus !== 'APPROVED').length;
@@ -670,7 +600,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
 
   // Submission approval requires every active requirement to be complete and individually approved.
   const approvalBlocked = reviewStatus === 'Approved' &&
-    (missingCount > 0 || unapprovedCount > 0);
+    (checklist.length === 0 || missingCount > 0 || unapprovedCount > 0);
 
   const pendingCount = submissions.filter((s) =>
     ['pending', 'pending review', 'under review', 'resubmitted - awaiting review'].includes(
@@ -694,7 +624,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
           <h1>{readOnly ? 'Student Requirements' : 'Requirements Review'}</h1>
           <p>
             {readOnly ? 'View student forms and files after their submission is approved.'
-              : 'Review each requirement, then approve the submission after every item is approved.'}
+              : 'Review each requirement. The submission is approved automatically after you approve the last item.'}
           </p>
         </div>
         {readOnly ? (
@@ -1274,7 +1204,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                   </h2>
 
                   <p>
-                    {selected.student_number}
+                    Student ID {selected.student_number || 'Unavailable'}
                     {' · '}
                     {selected.email}
                   </p>
@@ -1328,6 +1258,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                     </span>
                   </div>
 
+                  {checklist.length === 0 && <p>No requirements have been configured.</p>}
                   <ul className={styles.checklist}>
                     {checklist.map((item) => {
                       const primaryDoc = item.docs[0];
@@ -1359,14 +1290,14 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                                   : `Still to fill up: ${(item.missingFields || []).join(', ') || 'this section'}`}
                               </span>
                             ) : null}
-                            {primaryDoc ? (
-                              <span className={styles.checklistMeta}>
-                                {primaryDoc.original_name || primaryDoc.document_name || 'Document'}
-                                {fmtSize(primaryDoc.file_size) && ` · ${fmtSize(primaryDoc.file_size)}`}
-                                {primaryDoc.mime_type && ` · ${getFileType(primaryDoc.mime_type)}`}
-                                {primaryDoc.uploaded_date && ` · ${new Date(primaryDoc.uploaded_date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}`}
+                            {item.docs.map((document) => (
+                              <span key={document.id} className={styles.checklistMeta}>
+                                {document.original_name || document.document_name || 'Document'}
+                                {fmtSize(document.file_size) && ` · ${fmtSize(document.file_size)}`}
+                                {document.mime_type && ` · ${getFileType(document.mime_type)}`}
+                                {document.uploaded_date && ` · ${new Date(document.uploaded_date).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}`}
                               </span>
-                            ) : null}
+                            ))}
                           </div>
 
                           {item.isForm ? (
@@ -1379,9 +1310,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                               <button
                                 type="button"
                                 className={styles.viewButton}
-                                onClick={() => {
-                                  setPreviewRequirement({ item, document: null });
-                                }}
+                                onClick={() => openRequirementPreview(item)}
                               >
                                 <Eye size={15} />
                                 View Details
@@ -1391,17 +1320,15 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                             <span className={styles.checklistState}>{item.requirementStatus || (item.uploaded ? 'Uploaded' : 'Missing')}</span>
                           ) : primaryDoc ? (
                             <div className={styles.checklistActions}>
-                              {requirementFileUrl(primaryDoc) ? (
+                              {item.docs.some((document) => requirementFileUrl(document)) ? (
                                 <button
                                   type="button"
                                   className={styles.viewButton}
-                                  onClick={() => {
-                                    setPreviewRequirement({ item, document: primaryDoc });
-                                  }}
+                                  onClick={() => openRequirementPreview(item)}
                                   title="Preview this requirement before reviewing it"
                                 >
                                   <Eye size={15} />
-                                  View
+                                  {item.docs.length > 1 ? `View ${item.docs.length} photos` : 'View'}
                                 </button>
                               ) : null}
                               {!checklistLocked && item.requirementStatus && (
@@ -1409,7 +1336,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                                   {item.requirementStatus}
                                 </span>
                               )}
-                              {requirementFileUrl(primaryDoc) ? (
+                              {item.docs.length === 1 && requirementFileUrl(primaryDoc) ? (
                                 <a
                                   className={styles.downloadButton}
                                   href={requirementFileUrl(primaryDoc)}
@@ -1432,7 +1359,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                     })}
                   </ul>
 
-                  <p
+                  {checklist.length > 0 && <p
                     className={`${styles.checklistSummary} ${
                       missingCount === 0
                         ? styles.summaryComplete
@@ -1444,7 +1371,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                       : `${missingCount} required document${
                           missingCount !== 1 ? 's are' : ' is'
                         } still missing.`}
-                  </p>
+                  </p>}
 
                 </div>
 
@@ -1466,7 +1393,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                         </div>
                         {requirementFileUrl(document) ? (
                           <button type="button" className={styles.viewButton}
-                            onClick={() => setPreviewRequirement({ item: item || { label, reviewHistory: [] }, document })}>
+                            onClick={() => openRequirementPreview(item || { label, reviewHistory: [] }, [document])}>
                             <Eye size={15} /> View file
                           </button>
                         ) : <span className={styles.checklistState}>File unavailable</span>}
@@ -1678,9 +1605,8 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                   {String(previewRequirement.item.label || '').replace(/^RM\s+/i, '')}
                 </h2>
                 <p>
-                  {previewRequirement.document?.original_name ||
-                    previewRequirement.document?.document_name ||
-                    'Student form details'}
+                  {previewRequirement.item.isForm ? 'Student form details'
+                    : `${previewRequirement.files.length} uploaded ${previewRequirement.files.length === 1 ? 'file' : 'files'}`}
                 </p>
               </div>
               <button
@@ -1722,19 +1648,34 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                       </div>
                     )}
                 </dl>
-              ) : previewRequirement.document?.mime_type?.startsWith('image/') ? (
-                <img
-                  className={styles.previewImage}
-                  src={requirementFileUrl(previewRequirement.document)}
-                  alt={previewRequirement.document.original_name || 'Uploaded requirement'}
-                />
-              ) : (
-                <iframe
-                  className={styles.previewFrame}
-                  src={viewUrl(requirementFileUrl(previewRequirement.document))}
-                  title={`Preview of ${previewRequirement.item.label}`}
-                />
-              )}
+              ) : <div className={styles.previewFiles}>
+                {previewRequirement.files.map((file) => {
+                  const url = requirementFileUrl(file);
+                  const name = file.original_name || file.document_name || 'Uploaded requirement';
+                  const image = file.mime_type?.startsWith('image/');
+                  const imageState = previewImageStates[file.id];
+                  return (
+                    <figure key={file.id} className={styles.previewFile}>
+                      <figcaption>
+                        <span>{name}</span>
+                        {url && <a className={styles.downloadButton} href={url} target="_blank" rel="noreferrer" download>
+                          <Download size={15} /> Download
+                        </a>}
+                      </figcaption>
+                      {!url || imageState === 'failed' ? (
+                        <p className={styles.previewError} role="alert">Could not display this file. Reopen the preview to try again.</p>
+                      ) : image ? (
+                        <>
+                          {!imageState && <p role="status">Loading photo…</p>}
+                          <img className={styles.previewImage} src={url} alt={name}
+                            onLoad={() => setPreviewImageStates((states) => ({ ...states, [file.id]: 'loaded' }))}
+                            onError={() => setPreviewImageStates((states) => ({ ...states, [file.id]: 'failed' }))} />
+                        </>
+                      ) : <iframe className={styles.previewFrame} src={viewUrl(url)} title={`Preview of ${name}`} />}
+                    </figure>
+                  );
+                })}
+              </div>}
             </div>
 
             {previewRequirement.item.reviewHistory.length > 0 && (
@@ -1755,7 +1696,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                         <dl className={styles.historyDetails}>
                           {Object.entries(entry.details).map(([field, value]) => (
                             <div key={field}>
-                              <dt>{field.replace(/_/g, ' ')}</dt>
+                              <dt>{field === 'student_number' ? 'Student ID' : field.replace(/_/g, ' ')}</dt>
                               <dd>{String(value ?? 'Not provided')}</dd>
                             </div>
                           ))}
@@ -1787,7 +1728,7 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                   <button
                     type="button"
                     className={styles.verifyButton}
-                    disabled={Boolean(requirementDecision) || saving}
+                    disabled={Boolean(requirementDecision) || saving || !previewReady}
                     aria-busy={requirementDecision === 'APPROVED'}
                     onClick={() => handleReviewRequirement(previewRequirement.item, 'APPROVED')}
                   >
@@ -1811,18 +1752,6 @@ function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
                 <span className={`${styles.badge} ${statusBadge(previewRequirement.item.requirementStatus)}`}>
                   {previewRequirement.item.requirementStatus || 'Incomplete'}
                 </span>
-              )}
-              {!readOnly && requirementFileUrl(previewRequirement.document) && (
-                <a
-                  className={styles.downloadButton}
-                  href={requirementFileUrl(previewRequirement.document)}
-                  target="_blank"
-                  rel="noreferrer"
-                  download
-                >
-                  <Download size={15} />
-                  Download
-                </a>
               )}
             </footer>
           </section>

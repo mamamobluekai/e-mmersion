@@ -16,9 +16,11 @@ const {
 
 assert.deepStrictEqual(validateStudentPayload({ age: '16' }, true), {});
 assert.deepStrictEqual(
-  editableRequirementsPayload('student', { has_special_needs: false }),
+  editableRequirementsPayload('student', { student_number: 'Changed ID', has_special_needs: false }),
   { has_special_needs: false }
 );
+assert.deepStrictEqual(editableRequirementsPayload('admin', { student_number: 'New ID' }), { student_number: 'New ID' });
+assert(formFieldsFor('personal_information').some(({ key, label }) => key === 'student_number' && label === 'Student ID'));
 assert(formFieldsFor('personal_information').some((field) => field.key === 'has_special_needs'));
 assert(!missingFormFields({ has_special_needs: false }, 'personal_information').includes('has_special_needs'));
 assert(validateStudentPayload({ age: '0' }, true).age);

@@ -501,6 +501,29 @@
   background: #fff;
 }
 
+.previewFiles {
+  display: grid;
+  align-self: flex-start;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+}
+
+.previewFile {
+  margin: 0;
+  min-width: 0;
+}
+
+.previewFile figcaption {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  margin-bottom: 8px;
+}
+
 .requirementHistory {
   max-height: 190px;
   overflow: auto;

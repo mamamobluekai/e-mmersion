@@ -9,7 +9,6 @@ import {
 import {
   supervisorGetAllStudents,
   supervisorGenerateCertificate,
-  supervisorForceGenerateCertificate,
   supervisorUndoForceIssue,
   supervisorGetCertificateTemplate,
   supervisorSaveCertificateTemplate,
@@ -487,13 +486,11 @@ function SupervisorCertifications({ scope }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [actionStudent, setActionStudent] = useState(null);
-  const [forceStudent, setForceStudent] = useState(null);
   const [filter, setFilter] = useState('all');
   const [templates, setTemplates] = useState({});
   const [draft, setDraft] = useState(null);
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [designError, setDesignError] = useState('');
-  const [actionError, setActionError] = useState('');
   const [designScope, setDesignScope] = useState('');
   const previewTemplate = templates[designScope] || EMPTY_TEMPLATE;
 
@@ -525,11 +522,10 @@ function SupervisorCertifications({ scope }) {
   }, []);
 
   useEffect(() => {
-    if (!draft && !forceStudent) return undefined;
+    if (!draft) return undefined;
     const onKey = (e) => {
       if (e.key !== 'Escape' || savingTemplate || actionStudent) return;
-      if (forceStudent) setForceStudent(null);
-      else setDraft(null);
+      setDraft(null);
     };
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -538,7 +534,7 @@ function SupervisorCertifications({ scope }) {
       document.removeEventListener('keydown', onKey);
       document.body.style.overflow = prevOverflow;
     };
-  }, [draft, forceStudent, savingTemplate, actionStudent]);
+  }, [draft, savingTemplate, actionStudent]);
 
   const studentKey = (student) => `${student.user_id}:${student.deployment_request_id}`;
   const visibleStudents = students.filter(({ completed, deployment_request_id }) =>
@@ -552,7 +548,6 @@ function SupervisorCertifications({ scope }) {
   async function handleCertificate(student, action) {
     const key = studentKey(student);
     setActionStudent(key);
-    setActionError('');
     setError('');
     setMessage('');
     try {
@@ -562,11 +557,9 @@ function SupervisorCertifications({ scope }) {
         ? { ...row, certificate_number: certificateNumber, forced: result.forced === true,
           can_undo: result.forced === true && !result.message }
         : row));
-      setForceStudent(null);
       setMessage(result.message || `Certificate ${certificateNumber} issued.`);
     } catch (e) {
-      if (action === supervisorForceGenerateCertificate) setActionError(e.message);
-      else setError(e.message);
+      setError(e.message);
     } finally {
       setActionStudent(null);
     }
@@ -731,28 +724,24 @@ function SupervisorCertifications({ scope }) {
                             <span className={`${styles.badge} ${student.completed ? styles.badgeApproved : styles.badgePending}`}>
                               {student.current === false ? 'Previous placement' : student.completed ? 'Completed' : 'Incomplete'}
                             </span>
+                            {student.hours && <div>{student.hours.credited} / {student.hours.required} hours</div>}
                           </td>
                           <td>
                             {student.certificate_number && (
-                              <span className={styles.certifiedText}>{student.forced ? 'Force-issued' : 'Certified'}</span>
+                              <span className={styles.certifiedText}>{student.forced ? 'Issued by exception' : 'Certified'}</span>
                             )}
                             {student.can_undo && (
                               <button className={styles.btnSecondary} type="button" disabled={Boolean(actionStudent)}
                                 onClick={() => handleCertificate(student, supervisorUndoForceIssue)}>
-                                {busy ? 'Removing…' : 'Undo Force Issue'}
+                                {busy ? 'Removing…' : 'Revoke exception certificate'}
                               </button>
                             )}
-                            {!student.certificate_number && student.current !== false && (student.completed ? (
+                            {!student.certificate_number && student.current !== false && student.completed && (
                               <button className={styles.btn} type="button" disabled={Boolean(actionStudent)}
                                 onClick={() => handleCertificate(student, supervisorGenerateCertificate)}>
                                 {busy ? 'Generating…' : 'Generate Certificate'}
                               </button>
-                            ) : (
-                              <button className={styles.btnSecondary} type="button" disabled={Boolean(actionStudent)}
-                                onClick={() => { setActionError(''); setForceStudent(student); }}>
-                                Force Issue Certificate
-                              </button>
-                            ))}
+                            )}
                           </td>
                         </tr>
                       );
@@ -859,51 +848,6 @@ function SupervisorCertifications({ scope }) {
         </div>
       )}
 
-      {forceStudent && (
-        <div
-          className={styles.modalOverlay}
-          role="presentation"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !actionStudent) setForceStudent(null);
-          }}
-        >
-          <div
-            className={`${styles.modal} ${styles.modalNarrow}`}
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="force-issue-title"
-            aria-describedby="force-issue-body"
-          >
-            <div className={styles.modalHeader}>
-              <h3 id="force-issue-title">Force Issue Certificate?</h3>
-            </div>
-            <div className={styles.modalBody}>
-              <p className={styles.confirmText} id="force-issue-body">
-                Issue a completion certificate to {forceStudent.first_name} {forceStudent.last_name} at {forceStudent.partner_institution_name} with immersion milestones still incomplete?
-              </p>
-              {actionError && <p role="alert">{actionError}</p>}
-              <div className={styles.modalActions}>
-                <button
-                  className={styles.btnSecondary}
-                  type="button"
-                  onClick={() => setForceStudent(null)}
-                  disabled={Boolean(actionStudent)}
-                >
-                  Cancel
-                </button>
-                <button
-                  className={styles.btn}
-                  type="button"
-                  onClick={() => handleCertificate(forceStudent, supervisorForceGenerateCertificate)}
-                  disabled={Boolean(actionStudent)}
-                >
-                  {actionStudent ? 'Issuing...' : 'Yes, Issue Certificate'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

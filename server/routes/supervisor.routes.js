@@ -10,7 +10,7 @@ const batchArchiveRoutes = require('./batchArchive.routes');
 const {
   list, studentAssignments, reviewStudentAssignments, options, detail, review,
   proposeAmendment, decideAmendment, listReassignmentRequests, listStudentHoursAdjustments,
-  adjustStudentHours, reviewReassignment,
+  reviewReassignment,
 } = require('../controllers/coordinatorControllers/partnerDeployment.controller');
 const authenticate = require('../middleware/verifyToken');
 const authorize = require('../middleware/authorizeRole');
@@ -38,6 +38,7 @@ router.put('/workplace-profile/institutions/:id/cover', authorize('supervisor'),
 }, uploadGuard(['image']), workplaceProfile.uploadInstitutionCover);
 router.get('/partner-deployments', authorize('supervisor'), list);
 router.get('/partner-deployments/student-approvals', authorize('supervisor'), studentAssignments);
+router.get('/partner-deployments/options', authorize('supervisor'), options);
 router.get('/partner-deployments/reassignments', authorize('supervisor'), listReassignmentRequests);
 router.get('/partner-deployments/hours-adjustments', authorize('supervisor'), listStudentHoursAdjustments);
 router.put('/partner-deployments/reassignment/:id', authorize('supervisor'), reviewReassignment);
@@ -47,8 +48,6 @@ router.get('/partner-deployments/:id', authorize('supervisor'), detail);
 router.put('/partner-deployments/:id/review', authorize('supervisor'), review);
 router.put('/partner-deployments/:id/amendment', authorize('supervisor'), proposeAmendment);
 router.put('/partner-deployments/:id/amendment-decision', authorize('supervisor'), decideAmendment);
-
-router.put('/partner-deployments/:id/adjust-hours', authorize('supervisor'), adjustStudentHours);
 
 // Supervisor: their partner institutions and the students assigned to each.
 router.get('/partner-institutions', authorize('supervisor'), supervisor.getSupervisorPartnerInstitutions);

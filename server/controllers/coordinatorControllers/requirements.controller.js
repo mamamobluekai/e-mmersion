@@ -8,7 +8,6 @@ const {
   recalculateAllProgress,
   serializeRequirements,
   ensureRevisionDocumentColumn,
-  ensureFormRequirementVerificationTable,
   ensureRequirementReviewSchema,
   ensureDefaultGradeLevel,
   getActiveDocumentTypes,
@@ -18,7 +17,7 @@ const {
 } = require('./regexes/requirementsHelpers');
 const { ensureDocumentTypesSchema } = require('./regexes/documentTypeSchema');
 const { formFieldsFor } = require('./regexes/formRequirements');
-const { isStudentRequirementImage } = require('./requirementsFilePolicy');
+const { isStudentRequirementImage, MAX_REQUIREMENT_PHOTOS, MAX_REQUIREMENT_PHOTO_BYTES } = require('./requirementsFilePolicy');
 const { sendCoordinatorExport } = require('../../services/coordinatorExport.service');
 const mailer = require('../../utils/mailer');
 const {
@@ -31,6 +30,14 @@ const {
 const streamifier = require('streamifier');
 const { ensureIntakeSchema, workingSubmissionScope, teacherCanReviewSubmissions } = require('../../services/teacherStudentIntake.service');
 const { coordinatorWorkingStudent } = require('../../utils/coordinatorArchiveScope');
+
+async function connectForRequirementReview() {
+  // The lazy schema checks use their own connections and must finish before
+  // a request locks submissions or documents in its transaction.
+  await ensureDocumentTypesSchema();
+  await ensureRequirementReviewSchema();
+  return pool.connect();
+}
 
 const lockSubmission = async (client, submissionId) => {
   const result = await client.query(
@@ -94,8 +101,9 @@ const recordRequirementStatus = async (client, {
 const refreshSubmissionReviewStatus = async (client, submissionId) => {
   const result = await client.query(
     `SELECT COUNT(*)::int AS count
-       FROM student_requirement_statuses
-      WHERE submission_id = $1 AND status = 'NEEDS REVISION'`,
+       FROM student_requirement_statuses states
+       JOIN document_types types ON types.id = states.document_type_id
+      WHERE states.submission_id = $1 AND states.status = 'NEEDS REVISION' AND COALESCE(types.is_active, TRUE)`,
     [submissionId]
   );
   const status = result.rows[0].count > 0 ? 'Needs Revision' : 'Pending';
@@ -124,7 +132,7 @@ const sendStudentRequirementsEmail = async ({
 
   const name = [student?.first_name, student?.last_name].filter(Boolean).join(' ') || 'Student';
   const clientUrl = (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/+$/, '');
-  const requirementsUrl = `${clientUrl}/dashboard/student/requirements`;
+  const requirementsUrl = `${clientUrl}/dashboard/student/pre-immersion`;
   const cleanFeedback = String(feedback || '').trim();
   const escapedName = mailer.escapeHtml(name);
   const escapedTitle = mailer.escapeHtml(title);
@@ -201,7 +209,7 @@ async function availablePartnerPreference(client, value) {
 }
 
 const upsertRequirements = async (req, res) => {
-  const client = await pool.connect();
+  const client = await connectForRequirementReview();
   try {
     const payload = editableRequirementsPayload(req.user.role, req.body || {});
     const errors = validateStudentPayload(payload, req.method === 'PUT');
@@ -218,7 +226,6 @@ const upsertRequirements = async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: blockMessage });
     }
-    await ensureRequirementReviewSchema();
 
     const fields = [
       'student_number','first_name','middle_name','last_name','suffix','gender','birthdate','age',
@@ -285,7 +292,6 @@ const upsertRequirements = async (req, res) => {
       );
 
       if (changedFormCodes.length) {
-        await ensureFormRequirementVerificationTable();
         await client.query(
           `DELETE FROM student_form_requirement_verifications
             WHERE submission_id = $1
@@ -338,9 +344,8 @@ const upsertRequirements = async (req, res) => {
 };
 
 const submitRequirements = async (req, res) => {
-  const client = await pool.connect();
+  const client = await connectForRequirementReview();
   try {
-    await ensureRevisionDocumentColumn();
     await client.query('BEGIN');
     const payload = editableRequirementsPayload(req.user.role, req.body || {});
     const student = await getOrCreateStudent(client, req.user.id, payload);
@@ -358,11 +363,14 @@ const submitRequirements = async (req, res) => {
         error: 'This submission is already filed. Resubmit only requirements marked Needs Revision.',
       });
     }
-    await ensureRequirementReviewSchema();
 
     const data = await serializeRequirements(client, student.id);
 
-    if (data.progress < 100) {
+    if (data.requirementStatuses.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'No requirements have been configured yet.' });
+    }
+    if (data.progress < 100 || data.missingDocuments.length > 0) {
       await client.query('ROLLBACK');
       return res.status(400).json({
         error: describeOutstanding(data.requirementStatuses),
@@ -421,7 +429,7 @@ const submitRequirements = async (req, res) => {
 };
 
 const getRequirements = async (req, res) => {
-  const client = await pool.connect();
+  const client = await connectForRequirementReview();
   try {
     const studentIdParam = req.params.studentId;
     const { role, id: actorId } = req.user;
@@ -505,24 +513,28 @@ function uploadToCloudinary(buffer, resourceType) {
 }
 
 const uploadDocument = async (req, res) => {
-  const client = await pool.connect();
-  try {
-    const { document_code } = req.body;
-    if (!req.file) return res.status(400).json({ error: 'Please choose a file to upload.' });
-    if (!document_code) return res.status(400).json({ error: 'Document type is required.' });
-    if (req.user.role === 'student' && !isStudentRequirementImage(req.file)) {
-      return res.status(400).json({ error: 'Only PNG and JPG image files can be uploaded.' });
-    }
+  const { document_code } = req.body ?? {};
+  const files = req.files || (req.file ? [req.file] : []);
+  const isStudent = req.user.role === 'student';
+  if (!files.length) return res.status(400).json({ error: 'Please choose a file to upload.' });
+  if (!document_code) return res.status(400).json({ error: 'Document type is required.' });
+  if (files.length > MAX_REQUIREMENT_PHOTOS) return res.status(400).json({ error: 'Select up to two photos per requirement.' });
+  if (isStudent && files.some((file) => file.size > MAX_REQUIREMENT_PHOTO_BYTES)) {
+    return res.status(413).json({ error: 'Each photo must be 10 MB or smaller.' });
+  }
+  if (isStudent && files.some((file) => !isStudentRequirementImage(file))) {
+    return res.status(400).json({ error: 'Only PNG and JPG image files can be uploaded.' });
+  }
 
+  const client = await connectForRequirementReview();
+  const uploaded = [];
+  try {
     await client.query('BEGIN');
     const student = await getOrCreateStudent(client, req.user.id, {});
     const submission = await getOrCreateSubmission(client, student, req.user.id);
-    const isStudent = req.user.role === 'student';
     const { status: submissionStatus, submitted_at: submittedAt } = isStudent
       ? await lockSubmission(client, submission.id)
       : submission;
-    await ensureDocumentTypesSchema();
-    await ensureRequirementReviewSchema();
 
     const type = await client.query(
       `SELECT * FROM document_types
@@ -573,43 +585,41 @@ const uploadDocument = async (req, res) => {
       ? 'RESUBMITTED - AWAITING REVIEW'
       : 'PENDING';
 
-    const resourceType = req.file.mimetype.startsWith('image/') ? 'image' : 'raw';
-    const result = await uploadToCloudinary(req.file.buffer, resourceType);
+    for (const file of files) {
+      const resourceType = file.mimetype.startsWith('image/') ? 'image' : 'raw';
+      const result = await uploadToCloudinary(file.buffer, resourceType);
+      uploaded.push({ file, resourceType, result });
+    }
 
     await client.query(
       `DELETE FROM student_documents WHERE submission_id = $1 AND document_type_id = $2`,
       [submission.id, type.rows[0].id]
     );
-    const inserted = await client.query(
-      `INSERT INTO student_documents
-       (submission_id, student_id, document_type_id, document_name, file_path, original_name, mime_type, file_size, cloudinary_public_id, cloudinary_url, resource_type, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-       RETURNING *`,
-      [
-        submission.id,
-        student.id,
-        type.rows[0].id,
-        type.rows[0].name,
-        result.secure_url,
-        req.file.originalname,
-        req.file.mimetype,
-        req.file.size,
-        result.public_id,
-        result.secure_url,
-        resourceType,
-        requirementStatus,
-      ]
-    );
-    await recordRequirementStatus(client, {
-      submissionId: submission.id,
-      documentTypeId: type.rows[0].id,
-      documentId: inserted.rows[0].id,
-      status: requirementStatus,
-      action: isResubmission ? 'RESUBMITTED' : 'UPLOADED',
-      originalName: req.file.originalname,
-      cloudinaryUrl: result.secure_url,
-      actorId: req.user.id,
-    });
+    const inserted = [];
+    for (const { file, resourceType, result } of uploaded) {
+      const { rows: [document] } = await client.query(
+        `INSERT INTO student_documents
+         (submission_id, student_id, document_type_id, document_name, file_path, original_name, mime_type, file_size, cloudinary_public_id, cloudinary_url, resource_type, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         RETURNING *`,
+        [
+          submission.id, student.id, type.rows[0].id, type.rows[0].name, result.secure_url,
+          file.originalname, file.mimetype, file.size, result.public_id, result.secure_url,
+          resourceType, requirementStatus,
+        ]
+      );
+      inserted.push(document);
+      await recordRequirementStatus(client, {
+        submissionId: submission.id,
+        documentTypeId: type.rows[0].id,
+        documentId: document.id,
+        status: requirementStatus,
+        action: isResubmission ? 'RESUBMITTED' : 'UPLOADED',
+        originalName: file.originalname,
+        cloudinaryUrl: result.secure_url,
+        actorId: req.user.id,
+      });
+    }
     if (reopened) {
       await client.query(
         `UPDATE student_requirement_submissions
@@ -627,26 +637,30 @@ const uploadDocument = async (req, res) => {
     );
     const data = await serializeRequirements(client, student.id);
     await client.query('COMMIT');
+    uploaded.length = 0;
     res.status(201).json({
       message: reopened
         ? 'Missing requirement uploaded. Your teacher can now review it.'
         : isResubmission
           ? 'Corrected requirement uploaded and resubmitted for review.'
-          : 'File uploaded successfully.',
-      document: inserted.rows[0],
+          : inserted.length === 2 ? 'Both photos uploaded successfully.' : 'File uploaded successfully.',
+      document: inserted[0],
       ...data,
     });
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch (_) {}
+    const cleanup = await Promise.allSettled(uploaded.map(({ resourceType, result }) =>
+      cloudinary.uploader.destroy(result.public_id, { resource_type: resourceType })));
+    if (cleanup.some(({ status }) => status === 'rejected')) console.error('Could not clean up a failed requirement upload.');
     console.error('uploadDocument error:', err);
-    res.status(500).json({ error: 'Server error.' });
+    res.status(500).json({ error: 'Could not save the selected files. Please try uploading again.' });
   } finally {
     client.release();
   }
 };
 
 const deleteDocument = async (req, res) => {
-  const client = await pool.connect();
+  const client = await connectForRequirementReview();
   try {
     await client.query('BEGIN');
     const document = await client.query(
@@ -682,7 +696,6 @@ const deleteDocument = async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: blockMessage });
     }
-    await ensureRequirementReviewSchema();
     const requirementState = await client.query(
       `SELECT status
          FROM student_requirement_statuses
@@ -893,6 +906,22 @@ async function findUnapprovedRequirements(client, submissionId) {
     .map((requirement) => requirement.name);
 }
 
+async function saveSubmissionReview(client, { submissionId, actorId, currentStatus, status, remarks }) {
+  const result = await client.query(
+    `UPDATE student_requirement_submissions
+        SET status = $1, coordinator_feedback = $2, reviewed_by = $3, reviewed_at = CURRENT_TIMESTAMP,
+            revision_document_ids = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $4 RETURNING *`,
+    [status, remarks || null, actorId, submissionId]
+  );
+  const action = String(currentStatus || '').toLowerCase() === 'hold' && status === 'Pending' ? 'Unheld' : status;
+  await client.query(
+    'INSERT INTO submission_logs (submission_id, actor_id, action, remarks) VALUES ($1,$2,$3,$4)',
+    [submissionId, actorId, action, remarks || (action === 'Unheld' ? 'Submission unheld; student may update and resubmit requirements.' : null)]
+  );
+  return result.rows[0];
+}
+
 const reviewSubmission = async (req, res) => {
   const client = await pool.connect();
   let clientReleased = false;
@@ -953,29 +982,9 @@ const reviewSubmission = async (req, res) => {
       }
     }
 
-    const result = await client.query(
-      `UPDATE student_requirement_submissions
-       SET status = $1, coordinator_feedback = $2, reviewed_by = $3, reviewed_at = CURRENT_TIMESTAMP,
-           revision_document_ids = NULL, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $4 RETURNING *`,
-      [status, remarks || null, req.user.id, req.params.id]
-    );
-    if (!result.rows.length) {
-      await client.query('ROLLBACK');
-      return res.status(404).json({ error: 'Submission not found.' });
-    }
-    const action = String(currentRow.rows[0].status || '').toLowerCase() === 'hold' && status === 'Pending'
-      ? 'Unheld'
-      : status;
-    await client.query(
-      `INSERT INTO submission_logs (submission_id, actor_id, action, remarks) VALUES ($1,$2,$3,$4)`,
-      [
-        req.params.id,
-        req.user.id,
-        action,
-        remarks || (action === 'Unheld' ? 'Submission unheld; student may update and resubmit requirements.' : null),
-      ]
-    );
+    const updated = await saveSubmissionReview(client, {
+      submissionId: req.params.id, actorId: req.user.id, currentStatus: currentRow.rows[0].status, status, remarks,
+    });
     await client.query('COMMIT');
     client.release();
     clientReleased = true;
@@ -985,7 +994,7 @@ const reviewSubmission = async (req, res) => {
         : null;
     res.json({
       message: 'Submission updated.',
-      submission: result.rows[0],
+      submission: updated,
       ...(emailNotification
         ? { emailNotification: summarizeEmailNotification(emailNotification) }
         : {}),
@@ -1204,11 +1213,9 @@ const reviewRequirement = async (req, res) => {
     return res.status(400).json({ error: 'Choose Approve or Needs Revision.' });
   }
 
-  const client = await pool.connect();
+  const client = await connectForRequirementReview();
   let clientReleased = false;
   try {
-    await ensureDocumentTypesSchema();
-    await ensureRequirementReviewSchema();
     await client.query('BEGIN');
     const submission = await client.query(
       `SELECT id, student_id, status AS submission_status, submitted_at
@@ -1252,7 +1259,7 @@ const reviewRequirement = async (req, res) => {
     const previousStatus = previousState.rows[0]?.status || null;
     if (
       previousStatus &&
-      !['PENDING', 'RESUBMITTED - AWAITING REVIEW'].includes(previousStatus)
+      !['PENDING', 'UNDER REVIEW', 'RESUBMITTED - AWAITING REVIEW'].includes(previousStatus)
     ) {
       await client.query('ROLLBACK');
       return res.status(409).json({
@@ -1277,7 +1284,7 @@ const reviewRequirement = async (req, res) => {
       studentResult.rows[0],
       new Set()
     )[0];
-    let document = null;
+    let documents = [];
     if (requirement.input_type === 'form') {
       if (!requirement.completed) {
         await client.query('ROLLBACK');
@@ -1291,7 +1298,6 @@ const reviewRequirement = async (req, res) => {
            FROM student_documents
           WHERE submission_id = $1 AND document_type_id = $2
           ORDER BY uploaded_date DESC, id DESC
-          LIMIT 1
           FOR UPDATE`,
         [submissionId, documentTypeId]
       );
@@ -1299,7 +1305,7 @@ const reviewRequirement = async (req, res) => {
         await client.query('ROLLBACK');
         return res.status(400).json({ error: 'Upload this requirement before reviewing it.' });
       }
-      document = documentResult.rows[0];
+      documents = documentResult.rows;
     }
     const details = requirement.input_type === 'form'
       ? Object.fromEntries(
@@ -1307,24 +1313,27 @@ const reviewRequirement = async (req, res) => {
       )
       : null;
 
-    await recordRequirementStatus(client, {
-      submissionId,
-      documentTypeId,
-      documentId: document?.id || null,
-      status,
-      action: status,
-      feedback: String(feedback || '').trim() || null,
-      originalName: document?.original_name || null,
-      cloudinaryUrl: document?.cloudinary_url || null,
-      details,
-      actorId: req.user.id,
-    });
-    if (document) {
+    const decisionFeedback = String(feedback || '').trim() || null;
+    for (const document of documents.length ? documents : [null]) {
+      await recordRequirementStatus(client, {
+        submissionId,
+        documentTypeId,
+        documentId: document?.id || null,
+        status,
+        action: status,
+        feedback: decisionFeedback,
+        originalName: document?.original_name || null,
+        cloudinaryUrl: document?.cloudinary_url || null,
+        details,
+        actorId: req.user.id,
+      });
+    }
+    if (documents.length) {
       await client.query(
         `UPDATE student_documents
             SET status = $1, remarks = $2, verified_by = $3, verified_date = CURRENT_TIMESTAMP
-          WHERE id = $4`,
-        [status, String(feedback || '').trim() || null, req.user.id, document.id]
+          WHERE submission_id = $4 AND document_type_id = $5`,
+        [status, decisionFeedback, req.user.id, submissionId, documentTypeId]
       );
     }
     await refreshSubmissionReviewStatus(client, submissionId);
@@ -1338,18 +1347,24 @@ const reviewRequirement = async (req, res) => {
         feedback || requirement.name,
       ]
     );
-    const data = await serializeRequirements(client, submission.rows[0].student_id);
+    const { student_id: studentId, submission_status: currentStatus } = submission.rows[0];
+    let data = await serializeRequirements(client, studentId);
+    const automaticallyApproved = status === 'APPROVED' && data.submission?.id === submissionId && data.requirementStatuses.length > 0 &&
+      data.requirementStatuses.every((item) => item.completed && item.requirement_status === 'APPROVED');
+    if (automaticallyApproved) {
+      await saveSubmissionReview(client, { submissionId, actorId: req.user.id, currentStatus, status: 'Approved' });
+      data = await serializeRequirements(client, studentId);
+    }
     await client.query('COMMIT');
     client.release();
     clientReleased = true;
-    const emailNotification = await sendRequirementDecisionEmail(
-      studentResult.rows[0],
-      requirement.name,
-      status,
-      feedback
-    );
+    const emailNotification = automaticallyApproved
+      ? await sendSubmissionApprovalEmail(studentResult.rows[0])
+      : await sendRequirementDecisionEmail(studentResult.rows[0], requirement.name, status, feedback);
     res.json({
-      message: status === 'APPROVED' ? 'Requirement approved.' : 'Requirement marked Needs Revision.',
+      message: automaticallyApproved ? 'All requirements approved. The submission is now Approved.'
+        : status === 'APPROVED' ? 'Requirement approved.' : 'Requirement marked Needs Revision.',
+      automaticallyApproved,
       ...data,
       emailNotification: summarizeEmailNotification(emailNotification),
     });

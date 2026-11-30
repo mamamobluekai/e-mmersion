@@ -469,6 +469,8 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     await call(approvedPreferenceStudent, '/requirements/me/partner-preference', 'PUT', { preferred_partner_institution_id: partner.id });
     assert.equal((await call(approvedPreferenceStudent, '/requirements/me/status')).submission.status, 'Approved');
     const prioritized = await read(school, draft + '/assignment-candidates');
+    assert.equal(prioritized.remaining, 1);
+    assert.equal(typeof prioritized.remaining_by_strand, 'object');
     assert.equal(prioritized.students[0].id, eligible[3]);
     assert.equal(prioritized.students[0].preferred_match, true);
     assert.ok(prioritized.students.some(({ id }) => id === eligible[1]));
@@ -889,6 +891,11 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     assert.deepEqual(approvedRevision.history.filter(({ action }) => action === 'revision_requested').map(({ reason, actor_id }) => [reason, actor_id]),
       [[commentOnly.reason, outsider.id], [changes.reason, outsider.id]]);
     assert.equal(approvedRevision.history.filter(({ action, actor_id }) => action === 'resubmitted' && actor_id === school.id).length, 2);
+    const supervisorRevisionHistory = (await read(outsider, counterBoth)).history;
+    assert.deepEqual(supervisorRevisionHistory.filter(({ action }) => action === 'revision_requested').map(({ reason }) => reason),
+      [commentOnly.reason, changes.reason]);
+    assert.equal(supervisorRevisionHistory.filter(({ action }) => action === 'resubmitted').length, 2);
+    assert.equal((await read(host, prefix + '/options')).standard_schedule.required_hours, 80);
     await amend(school, counterBoth, 'finalize', { revision: 5, student_ids: [eligible[0]] }, 409);
     const next = await create({ partner_id: nextPartner.id, student_ids: [eligible[1]], capacity: 2 });
     const supervisorProposal = await read(nextHost, next);
@@ -1508,9 +1515,12 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     assert.equal(certificateStudent.partner_institution_name, tag);
     assert.equal(certificateStudent.deployment_request_id, regrouped.id);
     assert.equal(certificateStudent.completed, false);
+    assert.equal(certificateStudent.hours.required, 80);
+    assert.ok(certificateStudent.hours.credited < certificateStudent.hours.required);
     assert.ok(!(await certificateApi(outsider, '/eligible?all=true')).eligible.some(({ student_id }) => student_id === eligible[0]));
-    await certificateApi(outsider, certificateAction('force'), 'POST', undefined, 403);
-    await certificateApi(host, certificateAction('generate'), 'POST', undefined, 400);
+    await certificateApi(outsider, certificateAction('force'), 'POST', undefined, 404);
+    await certificateApi(host, certificateAction('force'), 'POST', undefined, 404);
+    assert.match((await certificateApi(host, certificateAction('generate'), 'POST', undefined, 400)).error, /required immersion hours/);
     await certificateApi(host, '/template/me?institutionId=' + empty.id, 'GET', undefined, 403);
     await certificateApi(host, '/template/me', 'PUT', { partner_institution_id: 'invalid' }, 400);
 
@@ -1562,18 +1572,25 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     };
     const appealDraft = { evaluationId: createdEvaluation.id, categoryId: cooperation.id, reason: 'Review the rating.' };
     try {
-      const forced = await certificateApi(host, certificateAction('force'), 'POST', undefined, 201);
-      assert.equal(forced.forced, true);
-      assert.ok(uploads.get(forced.certificate.certificate_number + '.pdf').subarray(0, 4).equals(Buffer.from('%PDF')));
+      const legacyNumber = `CERT-FORCE-${tag}`;
+      const legacyPublicId = `${legacyNumber}.pdf`;
+      const legacyPdf = Buffer.from('%PDF-1.4 legacy certificate fixture');
+      uploads.set(legacyPublicId, legacyPdf);
+      const legacy = await query(`INSERT INTO certificates
+        (student_id, full_name, certificate_number, completion_date, requirements_status, documentation_status,
+        attendance_days, issued_by, cloudinary_public_id, cloudinary_url, teacher_batch_id, deployment_request_id, partner_institution_id)
+        VALUES ($1, 'Test Student', $2, $3, 'Forced', 'Pending', 0, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [eligible[0], legacyNumber, today, host.id, legacyPublicId, `https://example.test/raw/authenticated/${legacyPublicId}`,
+        batch, regrouped.id, partner.id]);
       const forcedJourney = await call(student, '/journey');
       assert.equal(forcedJourney.stages.post, 'locked');
-      assert.equal(forcedJourney.certificate.id, forced.certificate.id);
+      assert.equal(forcedJourney.certificate.id, legacy.id);
       assert.equal(forcedJourney.certificate.forced, true);
-      const forcedDownload = await fetch(base + '/certificate/me/download?certificateId=' + forced.certificate.id, {
+      const forcedDownload = await fetch(base + '/certificate/me/download?certificateId=' + legacy.id, {
         headers: { Authorization: 'Bearer ' + generateAccessToken(student) },
       });
       assert.equal(forcedDownload.status, 200);
-      assert.deepEqual(Buffer.from(await forcedDownload.arrayBuffer()), uploads.get(forced.certificate.certificate_number + '.pdf'));
+      assert.deepEqual(Buffer.from(await forcedDownload.arrayBuffer()), legacyPdf);
       await evaluationApi(student, '/me', 'GET', undefined, 403);
       const forcedRow = (await certificateApi(host, '/eligible?all=true')).eligible.find(({ student_id }) => student_id === eligible[0]);
       assert.equal(forcedRow.can_undo, true);

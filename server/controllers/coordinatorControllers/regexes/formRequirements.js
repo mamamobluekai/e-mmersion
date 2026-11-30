@@ -15,7 +15,7 @@ const { requiredInfoFields } = require('../helpers/constant');
  */
 
 const FIELD_LABELS = {
-  student_number: 'Student Number',
+  student_number: 'Student ID',
   first_name: 'First Name',
   middle_name: 'Middle Name',
   last_name: 'Last Name',

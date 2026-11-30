@@ -102,10 +102,13 @@ export async function downloadMyCertificate(certificateId) {
   };
 }
 
-export async function uploadMyDocument(file, documentCode) {
+export async function uploadMyDocument(files, documentCode) {
   const token = getToken();
   const fd = new FormData();
-  fd.append('file', file);
+  for (const file of files) {
+    const type = file.type || (/\.png$/i.test(file.name) ? 'image/png' : 'image/jpeg');
+    fd.append('file', file.type ? file : new Blob([file], { type }), file.name);
+  }
   fd.append('document_code', documentCode);
   const res = await fetch(`${API_BASE}/student/documents/me/upload`, {
     method: 'POST',

@@ -16,4 +16,7 @@ const isStudentRequirementImage = (file) => {
   return isPng || isJpeg;
 };
 
-module.exports = { isStudentRequirementImage };
+const MAX_REQUIREMENT_PHOTOS = 2;
+const MAX_REQUIREMENT_PHOTO_BYTES = 10 * 1024 * 1024;
+
+module.exports = { isStudentRequirementImage, MAX_REQUIREMENT_PHOTOS, MAX_REQUIREMENT_PHOTO_BYTES };

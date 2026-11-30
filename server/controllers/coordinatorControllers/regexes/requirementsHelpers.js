@@ -453,7 +453,7 @@ const serializeRequirements = async (client, studentId, { readOnly = false } = {
      FROM student_documents sd
      LEFT JOIN document_types dt ON dt.id = sd.document_type_id
      WHERE sd.submission_id = $1
-     ORDER BY sd.uploaded_date DESC, sd.id DESC`,
+     ORDER BY sd.uploaded_date DESC, sd.id`,
     [submission.rows[0]?.id || 0]
   );
   const logs = await client.query(

@@ -205,10 +205,10 @@ function DeploymentSettings({ role, schedule, refresh, requestId, detail }) {
       </header>
       <div className={styles.proposalDialogBody}>
         <div className={styles.actions}>
-          {role !== 'supervisor' && <button className={styles.secondary} type="button" aria-expanded={showHours}
+          <button className={styles.secondary} type="button" aria-expanded={showHours}
             aria-controls="deployment-standard-hours" onClick={() => toggleSection('hours')}>
             View standard work immersion hours
-          </button>}
+          </button>
           {(requestId || role === 'supervisor') && <button className={styles.secondary} type="button" aria-expanded={showHistory}
             aria-controls="deployment-activity-history" onClick={() => toggleSection('history')}>
             <History size={16} aria-hidden="true" /> Activity history
@@ -486,7 +486,9 @@ function ReadyDeploymentPartners({ result, studentApprovals, searching }) {
   const [reviewPartners, setReviewPartners] = useState(null);
   const partners = result.data?.partners || [];
   const selected = partners.filter(({ deployment_request_id }) => selectedIds.has(deployment_request_id));
-  const allSelected = partners.length > 0 && selected.length === partners.length;
+  const unpublishedIds = partners.filter((partner) => !partner.schedule_published).map(({ deployment_request_id }) => deployment_request_id);
+  const selectedUnpublished = unpublishedIds.filter((id) => selectedIds.has(id)).length;
+  const allSelected = unpublishedIds.length > 0 && selectedUnpublished === unpublishedIds.length;
 
   function selectPartner(requestId, checked) {
     setSelectedIds((current) => {
@@ -499,16 +501,20 @@ function ReadyDeploymentPartners({ result, studentApprovals, searching }) {
 
   return <>
     <div className={styles.batchToolbar}>
-      {partners.length > 0 && <label className={styles.deploymentSelection}>
+      {unpublishedIds.length > 0 && <label className={styles.deploymentSelection}>
         <input type="checkbox" checked={allSelected}
-          ref={(input) => { if (input) input.indeterminate = selected.length > 0 && !allSelected; }}
-          onChange={(event) => setSelectedIds(new Set(event.target.checked ? partners.map(({ deployment_request_id }) => deployment_request_id) : []))} />
-        <span>Select all</span>
+          ref={(input) => { if (input) input.indeterminate = selectedUnpublished > 0 && !allSelected; }}
+          onChange={(event) => {
+            const checked = event.target.checked;
+            setSelectedIds((current) => checked ? new Set([...current, ...unpublishedIds])
+              : new Set([...current].filter((id) => !unpublishedIds.includes(id))));
+          }} />
+        <span>Select all unpublished deployments</span>
       </label>}
       <div className={styles.actions}>
         <Link className={styles.secondary} to="/dashboard/coordinator/batches">View Batches</Link>
         <button type="button" className={styles.primary} aria-haspopup="dialog" disabled={!selected.length}
-          onClick={() => setReviewPartners(selected)}>Create Batch{selected.length > 0 && ` (${selected.length})`}</button>
+          onClick={() => setReviewPartners(selected)}>Deploy selected{selected.length > 0 && ` (${selected.length})`}</button>
       </div>
     </div>
     {result.loading ? <PartnerLoading /> : <LoadState result={result}>{() => partners.length ?
@@ -548,34 +554,6 @@ function StrandFields({ catalog, selection, setSelection, caps, setCaps }) {
         </div>;
       })}</div>)}
   </fieldset>;
-}
-
-function StudentSelection({ start, seats, strands, students, setStudents, refresh }) {
-  const [search, setSearch] = useState('');
-  const ready = Boolean(start);
-  const result = useDeploymentData('coordinator', ready ? `/proposal-candidates?${query({ start, search, strands: strands?.join(',') })}` : null, refresh);
-  const available = result.data?.students.filter(({ id }) => !students.some((student) => student.id === id)) || [];
-  return <div className={styles.form}>
-    <h3>Proposed students</h3>
-    <p className={styles.hint}>{students.length} selected{seats ? ` of ${seats} places` : ''}.</p>
-    {students.length > Number(seats) && <p className={styles.error} role="alert">Remove students to fit the proposed capacity.</p>}
-    {students.length > 0 && <ul className={styles.roster}>{students.map((student) => <li key={student.id}>
-      <span>{person(student)} · {student.track_strand || 'Unspecified strand'}</span>
-      <button className={styles.secondary} type="button" onClick={() => setStudents(students.filter(({ id }) => id !== student.id))}
-        aria-label={`Remove ${person(student)} from proposal`}>Remove</button>
-    </li>)}</ul>}
-    {!ready ? <p className={styles.hint}>Choose a proposed start date to find eligible students.</p> : <>
-      <Field label="Search eligible students" type="search" value={search} onChange={(event) => setSearch(event.target.value)} />
-      <LoadState result={result}>{() => <Select label="Add eligible student" value="" disabled={students.length >= Number(seats)}
-        onChange={(event) => {
-          const student = available.find(({ id }) => String(id) === event.target.value);
-          if (student) setStudents([...students, student]);
-        }}>
-        <option value="">{available.length ? 'Select a student' : 'No matching eligible students'}</option>
-        {available.map((student) => <option key={student.id} value={student.id}>{person(student)} · {student.track_strand}</option>)}
-      </Select>}</LoadState>
-    </>}
-  </div>;
 }
 
 function TeacherSelection({ teachers, setTeachers, options, busy }) {
@@ -814,19 +792,16 @@ function SupervisorChangesForm({ request, options, onSave, busy }) {
   </form>;
 }
 
-function AgreementRosterForm({ detail, schedule, action, busy, close, save, refresh }) {
+function AgreementRosterForm({ detail, schedule, busy, close, save }) {
   const [students, setStudents] = useState(detail.proposed_students || []);
-  const finalizing = action === 'finalize';
   const overCapacity = students.length > schedule.capacity;
   return <form className={styles.form} onSubmit={(event) => {
     event.preventDefault();
-    if (!busy && !overCapacity && (!finalizing || students.length)) {
-      save(action, { decision: 'accept', student_ids: students.map(({ id }) => id) });
+    if (!busy && !overCapacity) {
+      save('counterproposal-decision', { decision: 'accept', student_ids: students.map(({ id }) => id) });
     }
   }}>
-    {finalizing && <StudentSelection start={schedule.start}
-      seats={schedule.capacity} strands={schedule.strands} students={students} setStudents={setStudents} refresh={refresh} />}
-    {!finalizing && detail.proposed_students?.length > 0 && <fieldset className={styles.form}>
+    {detail.proposed_students?.length > 0 && <fieldset className={styles.form}>
       <legend>Keep proposed students</legend>
       <p className={styles.hint}>{students.length} selected of {schedule.capacity} places.</p>
       {overCapacity && <p className={styles.error} role="alert">Remove students to fit the counterproposal capacity.</p>}
@@ -838,8 +813,8 @@ function AgreementRosterForm({ detail, schedule, action, busy, close, save, refr
       </label>)}
     </fieldset>}
     <div className={styles.actions}>
-      <button className={styles.primary} disabled={busy || overCapacity || (finalizing && students.length === 0)}>
-        {busy ? 'Saving…' : finalizing ? 'Finalize deployment' : 'Accept changes'}
+      <button className={styles.primary} disabled={busy || overCapacity}>
+        {busy ? 'Saving…' : 'Accept changes'}
       </button>
       <button className={styles.secondary} type="button" onClick={close}>Close form</button>
     </div>
@@ -915,8 +890,9 @@ function Roster({ detail, busy, save, refresh, editable, canEditHours }) {
     {roster.length > 0 && <ul className={styles.roster}>{roster.map((student) => <li key={student.id}>
       <span><strong>{person(student)}</strong> · {student.track_strand || 'Unspecified strand'}</span>
       {student.deployment_ended_on && <small>{student.transferred ? 'Transferred' : 'Withdrawn'} · {formatDate(student.deployment_ended_on)}</small>}
-      {canEditHours && !student.deployment_ended_on && <button type="button" className={styles.secondary}
-        onClick={() => setHoursStudent(student)}>{student.required_hours} h · Edit required hours</button>}
+      {!student.deployment_ended_on && (canEditHours ? <button type="button" className={styles.secondary}
+        onClick={() => setHoursStudent(student)}>{student.required_hours} h · Edit required hours</button>
+        : student.required_hours != null && <span>{student.required_hours} h required</span>)}
     </li>)}</ul>}
     {hoursStudent && <form key={hoursStudent.id} className={styles.form} onSubmit={async (event) => {
       event.preventDefault();
@@ -1006,6 +982,13 @@ function HistoryEntries({ history }) {
       </time></small>
     </li>;
   })}</ul>;
+}
+
+function SupervisorProposalHistory({ history = [] }) {
+  return <details className={styles.historyPanel} open>
+    <summary>Proposal history{history.length > 0 && ` (${history.length})`}</summary>
+    {history.length > 0 ? <HistoryEntries history={history} /> : <p>No proposal activity recorded.</p>}
+  </details>;
 }
 
 export function DeploymentDialog({ title, children, settings, busy, onClose, cancelLabel = 'Close', confirmButton, className = '' }) {
@@ -1152,7 +1135,7 @@ function SupervisorRequests({ result, selected, requestId, mutate, refresh, busy
   };
   const requests = [...(result.data?.requests || [])].sort((first, second) => Date.parse(second.submitted_at) - Date.parse(first.submitted_at));
   const pending = requests.filter(({ requesting_stage }) => requesting_stage);
-  const closed = requests.filter(({ status }) => status === 'rejected' || status === 'cancelled');
+  const reviewed = requests.filter(({ requesting_stage }) => !requesting_stage);
   const otherLinked = selected && !selected.requesting_stage && !approvedRequestStatuses.includes(selected.status);
   const cards = (items) => items.map((request) => <SupervisorProposalCard key={request.id} request={request}
     linked={String(request.id) === requestId} busy={busy} onOpen={setViewId}
@@ -1165,10 +1148,10 @@ function SupervisorRequests({ result, selected, requestId, mutate, refresh, busy
         <h2>Submitted proposals</h2>
         <LoadState result={result}>{() => pending.length ? cards(pending) :
           <p className={styles.supervisorEmpty}>No proposals awaiting review or revision.</p>}</LoadState>
-        {otherLinked && !closed.some(({ id }) => id === selected.id) && cards([selected])}
-        {closed.length > 0 && <details className={styles.historyPanel} open={otherLinked || undefined}>
-          <summary>Closed proposals ({closed.length})</summary>
-          {cards(closed)}
+        {otherLinked && !reviewed.some(({ id }) => id === selected.id) && cards([selected])}
+        {reviewed.length > 0 && <details className={styles.historyPanel} open={otherLinked || undefined}>
+          <summary>Proposal history ({reviewed.length})</summary>
+          {cards(reviewed)}
         </details>}
       </section>
     </div>
@@ -1186,7 +1169,7 @@ function SupervisorRequests({ result, selected, requestId, mutate, refresh, busy
         <p><strong>{request.partner_name}</strong> · {request.reference}</p>
         <Badge value={request.status} />
         <ScheduleSummary title="Coordinator proposal" schedule={request.proposal} request={request} detailed />
-        {history.length > 0 && <HistoryEntries history={history} />}
+        <SupervisorProposalHistory history={history} />
       </>}</LoadState>
     </DeploymentDialog>}
   </>;
@@ -1230,13 +1213,8 @@ export function SupervisorApprovedDeployments({ search = '', requestIds }) {
       title={request ? `${request.partner_name} · ${request.reference}` : 'Deployment details'}
       busy={action.busy} onClose={() => selectRequest(null)}>
       <DeploymentActionFeedback action={action} onRefresh={() => { clearAction(); setRefresh((value) => value + 1); }} />
-      <LoadState result={detail}>{(data) => <>
-        <RequestDetail role="supervisor" detail={data} refresh={refresh} mutate={mutate} busy={action.busy} />
-        {data.history?.length > 0 && <details className={styles.historyPanel}>
-          <summary>Activity history</summary>
-          <HistoryEntries history={data.history} />
-        </details>}
-      </>}</LoadState>
+      <LoadState result={detail}>{(data) =>
+        <RequestDetail role="supervisor" detail={data} refresh={refresh} mutate={mutate} busy={action.busy} />}</LoadState>
     </DeploymentDialog>}
   </section>;
 }
@@ -1278,9 +1256,6 @@ function RequestDetail({ role, detail, refresh, mutate, busy, goBack }) {
   };
   const close = () => setForm('');
   const partner = { id: request.partner_institution_id, name: request.partner_name, address: request.partner_address };
-  const finalizeForm = form === 'finalize' && canFinalize &&
-    <AgreementRosterForm detail={detail} schedule={request.confirmed_schedule} action="finalize" busy={busy}
-      close={close} save={save} refresh={refresh} />;
 
   return <>
     {school && goBack && <button className={styles.back} type="button" onClick={goBack}><ArrowLeft size={17} /> Back to deployments</button>}
@@ -1309,7 +1284,7 @@ function RequestDetail({ role, detail, refresh, mutate, busy, goBack }) {
         {coordinator && ['draft', 'changes_requested', 'pending_coordinator_agreement'].includes(request.status) &&
           <button className={styles.secondary} type="button" onClick={() => setForm('resubmit')}>{request.status === 'draft' ? 'Edit draft' : 'Revise proposal'}</button>}
         {canFinalize &&
-          <button className={styles.primary} type="button" onClick={() => setForm('finalize')}>Finalize student assignments</button>}
+          <Link className={styles.primary} to={`/dashboard/coordinator/deployment/${request.id}/students`}>Finalize student assignments</Link>}
         {canProposeAmendment && <button className={styles.secondary} type="button" onClick={() => setForm('amendment')}>Propose schedule amendment</button>}
         {decidingAmendment && <>
           <button className={styles.primary} type="button" disabled={busy} onClick={() => save('amendment-decision', { decision: 'accept' })}>Accept amendment</button>
@@ -1318,9 +1293,8 @@ function RequestDetail({ role, detail, refresh, mutate, busy, goBack }) {
         {cancellable && <button className={styles.secondary} type="button" onClick={() => setForm('cancel')}>Cancel deployment</button>}
       </div>
       {form === 'resubmit' && <ProposalForm partner={partner} initial={request} revision={refresh} onSave={(data) => save('resubmit', data)} onCancel={close} busy={busy} />}
-      {negotiating && form === 'accept-counter' && <AgreementRosterForm detail={detail} schedule={request.counterproposal} action="counterproposal-decision" busy={busy} close={close} save={save} refresh={refresh} />}
+      {negotiating && form === 'accept-counter' && <AgreementRosterForm detail={detail} schedule={request.counterproposal} busy={busy} close={close} save={save} />}
       {negotiating && form === 'reject-counter' && <ReasonForm title="Reject changes" onSave={(reason) => save('counterproposal-decision', { decision: 'reject', reason })} busy={busy} close={close} />}
-      {finalizeForm}
       {form === 'amendment' && canProposeAmendment && <AmendmentForm request={request} strands={strands} busy={busy} onSave={(data) => save('amendment', data)} onCancel={close} />}
       {form === 'reject-amendment' && <ReasonForm title="Reject amendment" onSave={(reason) => save('amendment-decision', { decision: 'reject', reason })} busy={busy} close={close} />}
       {form === 'cancel' && <ReasonForm title="Confirm cancellation" onSave={(reason) => save('cancel', { reason })} busy={busy} close={close} />}
@@ -1336,10 +1310,11 @@ function RequestDetail({ role, detail, refresh, mutate, busy, goBack }) {
       <ul className={styles.roster}>{detail.proposed_students.map((student) => <li key={student.id}>{person(student)}</li>)}</ul>
     </section>}
     {request.teacher_batch_id && <Roster detail={detail} busy={busy} save={save} refresh={refresh} editable={coordinator && !terminal}
-      canEditHours={(coordinator || role === 'supervisor') && ['approved', 'ongoing', 'completed'].includes(request.status)} />}
+      canEditHours={coordinator && ['approved', 'ongoing', 'completed'].includes(request.status)} />}
     {request.teacher_batch_id && coordinator && <Link className={styles.secondary}
       to={`/dashboard/coordinator/reassignments?deployment=${request.id}`}>View student reassignments</Link>}
     {request.teacher_batch_id && role === 'supervisor' && <PlacementTransfers role={role} deploymentId={request.id} />}
+    {role === 'supervisor' && <SupervisorProposalHistory history={detail.history} />}
     {coordinator && detail.history?.length > 0 && <details className={styles.historyPanel} open={terminal}>
       <summary>Request activity</summary>
       <HistoryEntries history={detail.history} />

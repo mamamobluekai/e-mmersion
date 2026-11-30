@@ -8,6 +8,20 @@ const period = {
   working_days: 'Mon,Tue,Wed,Thu,Fri',
 };
 
+test('an unchanged saved proposal can still keep a same-day start', () => {
+  const schedule = { blocked: new Set(), period, start: '2026-12-02', today: '2026-12-02' };
+  assert.throws(() => buildFixedDurationDates(schedule), /at least seven calendar days/);
+  const dates = buildFixedDurationDates({ ...schedule, requireNotice: false });
+  assert.equal(dates[0], schedule.start);
+  assert.equal(dates.length, 10);
+});
+
+test('schedules that use standard notice still require a week', () => {
+  const options = { blocked: new Set(), period, today: '2026-12-01' };
+  assert.throws(() => buildFixedDurationDates({ ...options, start: '2026-12-07' }), /at least seven calendar days/);
+  assert.equal(buildFixedDurationDates({ ...options, start: '2026-12-08' })[0], '2026-12-08');
+});
+
 test('builds exactly ten available workdays for the fixed 80-hour schedule', () => {
   const dates = buildFixedDurationDates({
     start: '2026-12-07',

@@ -7,9 +7,36 @@ import styles from './PartnerDeployments.module.css';
 const labels = { pending: 'Pending approval', accepted: 'Accepted', rejected: 'Not accepted' };
 const deploymentPath = '/dashboard/coordinator/deployment';
 const person = (student) => `${student.first_name} ${student.last_name}`;
+const strandKey = (student) => String(student.track_strand || '').trim().toLowerCase();
 const formatDate = (date) => date && new Intl.DateTimeFormat('en-PH', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Manila',
 }).format(new Date(date));
+
+function countByStrand(students) {
+  const counts = new Map();
+  for (const student of students) {
+    const key = strandKey(student);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return counts;
+}
+
+function fillAssignmentSeats(selected, available, capacity) {
+  const next = [...selected];
+  const ids = new Set(selected.map(({ id }) => id));
+  const selectedByStrand = countByStrand(selected);
+  const caps = capacity.remaining_by_strand || {};
+  for (const student of available) {
+    if (next.length >= capacity.remaining) break;
+    const key = strandKey(student);
+    const count = selectedByStrand.get(key) || 0;
+    if (ids.has(student.id) || (Object.hasOwn(caps, key) && count >= caps[key])) continue;
+    next.push(student);
+    ids.add(student.id);
+    selectedByStrand.set(key, count + 1);
+  }
+  return next;
+}
 
 function StudentSummary({ student, showAllPreferences = true }) {
   return <span className={styles.studentSummary}>
@@ -100,15 +127,19 @@ function StudentAssignmentForm({ requestId, rejected = [], onDone, onClose, stan
     (!strand || student.track_strand === strand) &&
     [person(student), student.student_number, student.track_strand, student.section].some((value) =>
       String(value || '').toLowerCase().includes(search.trim().toLowerCase())));
-  const ready = details && (selected.length || released.length) &&
-    (!selected.length || (candidates && selected.length <= candidates.remaining));
+  const eligibleIds = new Set(students.map(({ id }) => id));
+  const selectionValid = !selected.length || candidates && selected.every(({ id }) => eligibleIds.has(id)) &&
+    fillAssignmentSeats([], selected, candidates).length === selected.length;
+  const ready = details && (selected.length || released.length) && selectionValid;
+  const bulkSelection = candidates ? fillAssignmentSeats(selected, available, candidates) : selected;
+  const selectedByStrand = countByStrand(selected);
   const actionLabel = selected.length === 0 && released.length ? 'Release rejected students' :
     revising ? 'Resubmit Students' : 'Save and Submit Students';
 
   function selectStudent(student, checked) {
     setSelected((current) => {
       if (!checked) return current.filter(({ id }) => id !== student.id);
-      return current.length < candidates.remaining && !current.some(({ id }) => id === student.id) ? [...current, student] : current;
+      return fillAssignmentSeats(current, [student], candidates);
     });
   }
 
@@ -160,6 +191,7 @@ function StudentAssignmentForm({ requestId, rejected = [], onDone, onClose, stan
       </div>
     </> : details && <>
       {candidates && <p className={styles.hint}>{selected.length} selected · {candidates.remaining} places available</p>}
+      {candidates && !selectionValid && <p className={styles.error} role="alert">Remove students who are no longer eligible or exceed the available capacity.</p>}
       {selected.length > 0 && <details><summary>Selected students ({selected.length})</summary>
         <ul className={styles.roster} aria-label="Selected students">{selected.map((student) =>
         <li key={student.id}><StudentSummary student={student} />
@@ -175,12 +207,25 @@ function StudentAssignmentForm({ requestId, rejected = [], onDone, onClose, stan
             {strands.map((value) => <option key={value} value={value}>{value}</option>)}
           </select></label>
         </div>
+        {available.length > 0 && <div className={styles.actions}>
+          <button type="button" className={styles.secondary} disabled={bulkSelection.length === selected.length}
+            onClick={() => setSelected((current) => fillAssignmentSeats(current, available, candidates))}>
+            Select all that fit ({bulkSelection.length - selected.length})
+          </button>
+          <button type="button" className={styles.secondary} disabled={!selected.length}
+            onClick={() => setSelected([])}>Clear selection</button>
+        </div>}
         {available.length ? <ul className={`${styles.roster} ${standalone ? styles.studentChoices : styles.assignmentCandidates}`} aria-label="Eligible students">
           {available.map((student) => {
             const checked = selected.some(({ id }) => id === student.id);
+            const key = strandKey(student);
+            const strandCap = candidates.remaining_by_strand?.[key];
+            const full = selected.length >= candidates.remaining ||
+              (strandCap != null && (selectedByStrand.get(key) || 0) >= strandCap);
             return <li key={student.id}>
               <label className={styles.studentChoice}>
-                <input type="checkbox" checked={checked} disabled={!checked && selected.length >= candidates.remaining}
+                <input type="checkbox" checked={checked}
+                  disabled={!checked && full}
                   onChange={(event) => selectStudent(student, event.target.checked)} />
                 <StudentSummary student={student} />
               </label>

@@ -31,7 +31,9 @@ const SECTION_META = {
   },
 };
 
-const STAFF_MANAGED_FIELDS = new Set(['first_name', 'middle_name', 'last_name', 'email', 'section', 'track_strand', 'school']);
+const STAFF_MANAGED_FIELDS = new Set(['student_number', 'first_name', 'middle_name', 'last_name', 'email', 'section', 'track_strand', 'school']);
+const MAX_REQUIREMENT_PHOTOS = 2;
+const MAX_REQUIREMENT_PHOTO_BYTES = 10 * 1024 * 1024;
 
 // Philippine mobile numbers: 09XXXXXXXXX. Whatever is typed or pasted, the
 // stored value is reduced to those 11 digits - spaces, dashes, brackets and a
@@ -89,13 +91,6 @@ const MIN_AGE = 1;
 
 const INT_FIELDS = {
   age: { label: 'Age', min: MIN_AGE, max: 120, placeholder: '18' },
-  student_number: { label: 'Student Number', min: null, max: null, placeholder: 'e.g., 2024-001' },
-};
-
-const isValidStudentNumber = (value) => {
-  const trimmed = String(value ?? '').trim();
-  // Allows "2024-00123" style ids; digits and separators only.
-  return /^[\d]+([-/]\d+)*$/.test(trimmed);
 };
 
 // What is wrong with the value, in words, so both the field hint and the save
@@ -105,15 +100,32 @@ const intProblem = (field, value) => {
   const config = INT_FIELDS[field];
   const trimmed = String(value ?? '').trim();
   if (!trimmed) return null;
-  if (field === 'student_number') {
-    return isValidStudentNumber(trimmed) ? null : `${config.label}: digits only (e.g. 2024-001)`;
-  }
   if (!/^\d+$/.test(trimmed)) return `${config.label} must be a whole number`;
   const n = Number(trimmed);
   if (n < config.min) return `${config.label} must be ${config.min} or above`;
   if (n > config.max) return `${config.label} must be ${config.max} or below`;
   return null;
 };
+
+function UploadErrorDialog({ errors, onDismiss }) {
+  const dialog = useRef(null);
+  useEffect(() => {
+    if (!dialog.current.open) dialog.current.showModal();
+  }, []);
+
+  return (
+    <dialog ref={dialog} className={`${styles.modalCard} ${styles.errorDialog}`} role="alertdialog"
+      aria-labelledby="requirement-upload-error-title" aria-describedby="requirement-upload-error-text" onClose={onDismiss}>
+      <h3 id="requirement-upload-error-title" className={styles.modalTitle}>Photo upload problem</h3>
+      <div id="requirement-upload-error-text">
+        {errors.map((message) => <p key={message} className={styles.modalText}>{message}</p>)}
+      </div>
+      <form method="dialog" className={styles.modalActions}>
+        <button className={styles.btn} type="submit">OK</button>
+      </form>
+    </dialog>
+  );
+}
 
 function Requirements({ checklistOnly = false }) {
   const [searchParams] = useSearchParams();
@@ -135,6 +147,7 @@ function Requirements({ checklistOnly = false }) {
   const pendingUploads = useRef(new Set());
   const [uploadRefresh, setUploadRefresh] = useState(null);
   const [uploadFile, setUploadFile] = useState({});
+  const [uploadErrors, setUploadErrors] = useState([]);
   const [deleting, setDeleting] = useState(null);
   const [phoneErrors, setPhoneErrors] = useState({});
   const [intErrors, setIntErrors] = useState({});
@@ -290,11 +303,11 @@ function Requirements({ checklistOnly = false }) {
         ? 'linear-gradient(90deg, #8b1e2d 0%, #b8394f 100%)'
         : 'linear-gradient(90deg, #b3872c 0%, #d4af6a 100%)';
 
-  // Age and Student Number accept digits only; anything else is flagged.
+  // Age accepts digits only; anything else is flagged.
   const validateInt = (field, value) => {
     const raw = String(value ?? '');
     // Drop invalid characters as they are typed so the box stays clean.
-    const cleaned = field === 'student_number' ? raw.replace(/[^\d\-/]/g, '') : raw.replace(/\D/g, '');
+    const cleaned = raw.replace(/\D/g, '');
     setFormEdits((prev) => ({ ...prev, [field]: cleaned }));
 
     // An invalid age is flagged as soon as it is typed, not only after saving.
@@ -478,22 +491,24 @@ function Requirements({ checklistOnly = false }) {
       setUploadRefresh(null);
     } catch {
       setUploadRefresh('failed');
+      showUploadError('Could not refresh the uploaded photos. Select Try again to check which photos were saved.');
     }
   };
 
   const handleUpload = async (docCode) => {
-    const file = uploadFile[docCode];
-    if (!file || uploadLocked || uploading[docCode] || pendingUploads.current.has(docCode)) return;
+    const files = uploadFile[docCode];
+    if (!files?.length || uploadLocked || uploading[docCode] || pendingUploads.current.has(docCode)) return;
     pendingUploads.current.add(docCode);
     setUploading((prev) => ({ ...prev, [docCode]: 'uploading' }));
     setError('');
     setMessage('');
     try {
-      const result = await uploadMyDocument(file, docCode);
-      setMessage(result.message || `${file.name} uploaded successfully.`);
+      const result = await uploadMyDocument(files, docCode);
+      setMessage(result.message || 'Photos uploaded successfully.');
       setUploadFile((p) => ({ ...p, [docCode]: null }));
     } catch (err) {
-      setError(err.message);
+      const name = requirementStatusByCode.get(docCode)?.name || 'Requirement';
+      showUploadError(`${name}: ${err.message || 'Could not upload the selected photos. Please try again.'}`);
     } finally {
       pendingUploads.current.delete(docCode);
       setUploading((prev) => ({ ...prev, [docCode]: 'finished' }));
@@ -532,29 +547,33 @@ function Requirements({ checklistOnly = false }) {
     }
   };
 
-  const selectFile = (docCode, file) => {
-    if (!file) return;
-    const isAllowedImage =
-      ['image/png', 'image/jpeg'].includes(String(file.type || '').toLowerCase()) &&
-      /\.(png|jpe?g)$/i.test(file.name || '');
-    if (!isAllowedImage) {
-      setUploadFile((prev) => ({ ...prev, [docCode]: null }));
-      setError('Only PNG and JPG images can be uploaded.');
+  const showUploadError = (message) => {
+    setUploadErrors((current) => current.includes(message) ? current : [...current, message]);
+  };
+
+  const selectFiles = (docCode, files) => {
+    if (!files.length) return;
+    if (files.length > MAX_REQUIREMENT_PHOTOS) {
+      showUploadError('Select up to two photos per requirement.');
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      setUploadFile((prev) => ({ ...prev, [docCode]: null }));
-      setError('File must be under 10MB.');
+    const invalid = files.find((file) => !/\.(png|jpe?g)$/i.test(file.name) ||
+      (file.type && !['image/png', 'image/jpeg'].includes(file.type.toLowerCase())));
+    if (invalid) {
+      showUploadError(`${invalid.name}: Choose a PNG or JPG photo.`);
+      return;
+    }
+    const oversized = files.find((file) => file.size > MAX_REQUIREMENT_PHOTO_BYTES);
+    if (oversized) {
+      showUploadError(`${oversized.name}: Each photo must be 10 MB or smaller.`);
       return;
     }
     setError('');
-    setUploadFile((p) => ({ ...p, [docCode]: file }));
+    setUploadFile((p) => ({ ...p, [docCode]: files }));
   };
 
   const handleFileChange = (docCode, e) => {
-    selectFile(docCode, e.target.files[0]);
-    // Clear the picker so choosing the same file again still fires a change
-    // ("Edit File" invites exactly that).
+    selectFiles(docCode, Array.from(e.target.files));
     e.target.value = '';
   };
 
@@ -563,24 +582,24 @@ function Requirements({ checklistOnly = false }) {
       .filter((item) => (item.section || 'academic') === section && item.input_type === 'file')
       .map((type) => ({
         ...type,
-        doc: documents.find((sd) => sd.code === type.code) || null,
+        docs: documents.filter((sd) => sd.code === type.code),
       }));
   };
 
   const renderDocItem = (item) => {
-    const doc = item.doc;
+    const docs = item.docs;
     // Per document, so several files can be uploading at once and each keeps its
     // own spinner.
     const isUploadingDoc = uploading[item.code] === 'uploading';
-    const currentFile = uploadFile[item.code];
-    const hasExisting = !!doc;
+    const currentFiles = uploadFile[item.code] || [];
+    const hasExisting = docs.length > 0;
     const code = String(item.code || '').toLowerCase();
     const status = item.requirement_status ||
-      (revisionCodes.has(code) ? 'NEEDS REVISION' : (doc ? 'PENDING' : null));
+      (revisionCodes.has(code) ? 'NEEDS REVISION' : (hasExisting ? 'PENDING' : null));
     const needsRevision = status === 'NEEDS REVISION';
     const canEditRequirement = item.can_upload && !uploadLocked;
     const canPickFile = canEditRequirement && !uploading[item.code];
-    const feedback = needsRevision && (item.requirement_feedback || doc?.remarks);
+    const feedback = needsRevision && (item.requirement_feedback || docs[0]?.remarks);
 
     return (
       <div
@@ -594,17 +613,13 @@ function Requirements({ checklistOnly = false }) {
             {needsRevision && <span className={styles.revisionTag}>Needs revision</span>}
           </div>
           <div className={styles.docMeta}>
-            {hasExisting ? (
-              <>
-                Uploaded: {doc.original_name}
-                {doc.mime_type && ` (${doc.mime_type.split('/')[1]?.toUpperCase() || 'file'})`}
-              </>
-            ) : (
-              'Not uploaded'
-            )}
+            {hasExisting ? `Uploaded: ${docs.map((doc) => doc.original_name || doc.document_name).join(', ')}` : 'Not uploaded'}
           </div>
-          {currentFile && (
-            <div className={styles.docMeta}>New: {currentFile.name}</div>
+          {currentFiles.length > 0 && (
+            <div className={styles.docMeta}>
+              Selected: {currentFiles.map((file) => file.name).join(', ')}
+              {hasExisting && ' · This selection replaces the current upload.'}
+            </div>
           )}
           {feedback && <div className={styles.feedbackNotice}>
             <strong>Teacher feedback</strong>
@@ -617,32 +632,34 @@ function Requirements({ checklistOnly = false }) {
               <span className={`${styles.badge} ${statusBadgeClass(status)}`}>
                 {statusLabel(status)}
               </span>
-              {doc.cloudinary_url && (
+              {docs.map((doc, index) => (
+                <div key={doc.id} className={styles.docFileActions}>
+                {doc.cloudinary_url && (
                 <a
                   className={styles.btnGhost}
                   href={doc.cloudinary_url}
                   target="_blank"
                   rel="noreferrer"
+                  aria-label={`View ${doc.original_name || doc.document_name || 'uploaded file'}`}
                 >
-                  View
+                  {docs.length > 1 ? `View ${index + 1}` : 'View'}
                 </a>
-              )}
+                )}
+                {canEditRequirement && needsRevision && (
+                  <button type="button" className={styles.btnDanger} disabled={documentBusy}
+                    onClick={() => handleDelete(doc)} aria-label={`Remove ${doc.original_name || doc.document_name || 'uploaded file'}`}>
+                    {deleting === doc.id ? 'Removing...' : docs.length > 1 ? `Remove ${index + 1}` : 'Remove'}
+                  </button>
+                )}
+                </div>
+              ))}
             </>
           ) : null}
           {canEditRequirement && (
             <>
-              {hasExisting && needsRevision && (
-                <button
-                  className={styles.btnDanger}
-                  disabled={documentBusy}
-                  onClick={() => handleDelete(doc)}
-                >
-                  {deleting === doc.id ? 'Removing...' : 'Remove'}
-                </button>
-              )}
             <button
               className={styles.btnSuccess}
-              disabled={!canPickFile || !currentFile}
+              disabled={!canPickFile || !currentFiles.length}
               onClick={() => handleUpload(item.code)}
               aria-busy={isUploadingDoc}
             >
@@ -652,7 +669,7 @@ function Requirements({ checklistOnly = false }) {
                   Uploading...
                 </>
               ) : (
-                needsRevision ? 'Upload Corrected File' : hasExisting ? 'Replace File' : 'Upload'
+                needsRevision ? 'Upload Corrected Photos' : hasExisting ? 'Replace Photos' : 'Upload'
               )}
             </button>
             </>
@@ -664,6 +681,7 @@ function Requirements({ checklistOnly = false }) {
               id={`requirement-file-${item.code}`}
               className={styles.fileInput}
               type="file"
+              multiple
               accept=".png,.jpg,.jpeg,image/png,image/jpeg"
               onChange={(e) => handleFileChange(item.code, e)}
               disabled={!canPickFile}
@@ -672,20 +690,20 @@ function Requirements({ checklistOnly = false }) {
               htmlFor={`requirement-file-${item.code}`}
               className={[
                 styles.fileButton,
-                currentFile ? styles.fileButtonEdit : '',
+                currentFiles.length ? styles.fileButtonEdit : '',
                 !canPickFile ? styles.fileButtonDisabled : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
-              title={currentFile ? `Attached: ${currentFile.name}` : 'Attach a file'}
+              title="Select one or two photos"
             >
-              {currentFile ? 'Edit File' : 'Choose File'}
+              {currentFiles.length ? 'Change Selection' : 'Choose Photos (up to 2)'}
             </label>
           </span>
           <button
             type="button"
             className={styles.cameraButton}
-            disabled={!canPickFile}
+            disabled={!canPickFile || currentFiles.length >= MAX_REQUIREMENT_PHOTOS}
             onClick={() => setCameraItem(item)}
           >
             <Camera size={17} aria-hidden="true" />
@@ -721,14 +739,15 @@ function Requirements({ checklistOnly = false }) {
     return (
       <div id="requirement-personal_information" className={styles.grid2}>
       {renderFormRevisionFeedback('personal_information')}
-      <p className={styles.identityNote}>Contact your administrator to correct your name, email, section, or strand.</p>
+      <p className={styles.identityNote}>Contact your administrator to correct your Student ID, name, email, section, or strand.</p>
       <div className={styles.field}>
-        <label>Student Number <span className={styles.requiredDiamond}>*</span></label>
+        <label htmlFor="requirements-student-id">Student ID <span className={styles.requiredDiamond}>*</span></label>
         <input
-          {...intFieldProps('student_number')}
-          readOnly={lockFields}
+          id="requirements-student-id"
+          className={styles.input}
+          value={student.student_number ?? ''}
+          readOnly
         />
-        {intErrorText('student_number')}
       </div>
       <div className={styles.field}>
         <label htmlFor="requirements-first-name">First Name <span className={styles.requiredDiamond}>*</span></label>
@@ -1146,10 +1165,11 @@ function Requirements({ checklistOnly = false }) {
                   <ul className={styles.missionChecklist}>
                     {missions.map(({ item, done, canGo, waiting, label, needsRevision }) => {
                       const Icon = needsRevision ? CircleAlert : done ? CheckCircle2 : Circle;
-                      const flaggedFile = needsRevision && item.input_type === 'file'
-                        ? documents.find((document) => document.code === item.code)
-                        : null;
-                      const feedback = needsRevision && (item.requirement_feedback || flaggedFile?.remarks);
+                      const flaggedFiles = needsRevision && item.input_type === 'file'
+                        ? documents.filter((document) => document.code === item.code)
+                        : [];
+                      const flaggedNames = flaggedFiles.map((file) => file.original_name).filter(Boolean);
+                      const feedback = needsRevision && (item.requirement_feedback || flaggedFiles[0]?.remarks);
                       const query = new URLSearchParams({
                         section: item.section || 'academic',
                         requirement: item.code,
@@ -1163,8 +1183,10 @@ function Requirements({ checklistOnly = false }) {
                               {label}
                               {waiting && <span className={styles.missionWaiting}> · {isOnHold ? 'On hold' : 'Waiting for approval'}</span>}
                             </span>
-                            {flaggedFile?.original_name && (
-                              <span className={styles.missionNote}>File to revise: {flaggedFile.original_name}</span>
+                            {flaggedNames.length > 0 && (
+                              <span className={styles.missionNote}>
+                                {flaggedNames.length === 1 ? 'File to revise: ' : 'Files to revise: '}{flaggedNames.join(', ')}
+                              </span>
                             )}
                             {feedback && <span className={styles.missionNote}>{feedback}</span>}
                           </div>
@@ -1213,7 +1235,7 @@ function Requirements({ checklistOnly = false }) {
       </div>
 
       {message && <div className={styles.message}>{message}</div>}
-      {error && <div className={styles.error}>{error}</div>}
+      {error && <div className={styles.error} role="alert">{error}</div>}
       {uploadRefresh === 'loading' && <p role="status" className={styles.muted}>Refreshing uploaded files…</p>}
       {uploadRefresh === 'failed' && (
         <div className={styles.error} role="alert">
@@ -1353,11 +1375,13 @@ function Requirements({ checklistOnly = false }) {
           requirement={cameraItem}
           onClose={() => setCameraItem(null)}
           onSelect={(file) => {
-            selectFile(cameraItem.code, file);
+            selectFiles(cameraItem.code, [...(uploadFile[cameraItem.code] || []), file]);
             setCameraItem(null);
           }}
         />
       )}
+
+      {uploadErrors.length > 0 && <UploadErrorDialog errors={uploadErrors} onDismiss={() => setUploadErrors([])} />}
 
       {/* Removal confirmation. A panel rather than a browser pop-up or a toast:
           it names the file and stays until the student answers. */}

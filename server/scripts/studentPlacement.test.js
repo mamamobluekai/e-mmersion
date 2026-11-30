@@ -243,7 +243,8 @@ test('reassignment carries credited work into the same period and isolates curri
     method: 'PUT', body: { student_id: student.id, new_hours: newHours, reason: 'Curriculum change' }, status,
   });
   await adjust(originalHost, 48, 404);
-  await adjust(receivingHost, 48);
+  await adjust(receivingHost, 48, 404);
+  await adjust(coordinator, 48);
   await adjust(coordinator, 56);
   assert.deepEqual((await call(outside, '/hours-adjustments')).adjustments, []);
   const updated = await getStudentJourney(studentAccount.id, pre);
@@ -341,7 +342,7 @@ test('reassignment carries credited work into the same period and isolates curri
     VALUES ($1, $2, $3, 'present'), ($1, $2, $4, 'absent')`, [makeupStudent.id, source.batch, earlier, yesterday]);
   await one(`INSERT INTO student_attendance (student_id, teacher_batch_id, date, status)
     VALUES ($1, $2, $3, 'present'), ($1, $2, $4, 'present')`, [classmate.id, source.batch, earlier, yesterday]);
-  await call(originalHost, `/${source.id}/adjust-hours`, { method: 'PUT',
+  await call(coordinator, `/${source.id}/adjust-hours`, { method: 'PUT',
     body: { student_id: classmate.id, new_hours: 24, reason: 'Curriculum update' } });
   await one(`INSERT INTO student_daily_documentation (student_id, teacher_batch_id, date, day_number, status)
     VALUES ($1, $2, $3, 1, 'graded')`, [makeupStudent.id, source.batch, earlier]);

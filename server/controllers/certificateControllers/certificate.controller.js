@@ -5,6 +5,8 @@ const pool = require('../../db');
 const { createNotification } = require('../../services/notification.service');
 const { listDeploymentAttendance } = require('../../services/deploymentAttendance');
 const { getStudentJourney } = require('../../services/studentJourney.service');
+const { ensureRequirementReviewSchema } = require('../coordinatorControllers/regexes/requirementsHelpers');
+const { ensureDocumentTypesSchema } = require('../coordinatorControllers/regexes/documentTypeSchema');
 const { ensureCertificateSchema } = require('../../services/certificateSchema');
 const { nowInManilaDateOnly } = require('../../utils/manilaDate');
 
@@ -412,6 +414,7 @@ const getEligibleStudents = async (req, res) => {
       return { user_id, student_id, deployment_request_id, partner_institution_id, partner_institution_name,
         first_name, last_name, student_number, email, attendance_days: completedPlacementDays(journey, placement),
         current, completed: current && journey.stages.post !== 'locked',
+        hours: current ? { credited: journey.hours.credited, required: journey.hours.required } : null,
         certificate_number: certificate?.certificate_number ?? null,
         forced, can_undo: forced && (certificate.issued_by === supervisorId || req.user.role === 'admin') };
     }));
@@ -443,95 +446,93 @@ async function getCertificatePlacement(client, req) {
   return { student, placement };
 }
 
-function issueCertificate(forced) {
-  return async (req, res) => {
-    res.set('Cache-Control', 'private, no-store');
-    let client;
-    let uploaded;
-    try {
-      await ensureCertificateSchema();
-      const userId = positiveId(req.params.studentId);
-      if (!userId) return res.status(400).json({ error: 'Invalid student or deployment.' });
-      const journey = await getStudentJourney(userId);
-      client = await pool.connect();
-      await client.query('BEGIN');
-      const { student, placement, status, error } = await getCertificatePlacement(client, req);
-      if (error) return res.status(status).json({ error });
+const generateCertificate = async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  let client;
+  let uploaded;
+  try {
+    await ensureCertificateSchema();
+    await ensureDocumentTypesSchema();
+    await ensureRequirementReviewSchema();
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const { student, placement, status, error } = await getCertificatePlacement(client, req);
+    if (error) return res.status(status).json({ error });
 
-      const { rows: [existing] } = await client.query(`
-        SELECT id, certificate_number FROM certificates
-        WHERE student_id = $1 AND deployment_request_id = $2
-          AND NULLIF(cloudinary_url, '') IS NOT NULL
-        ORDER BY created_at DESC, id DESC LIMIT 1`, [student.id, placement.deployment_request_id]);
-      if (existing) {
-        return res.json({ message: 'Certificate already issued for this deployment.', certificate: existing,
-          forced: existing.certificate_number.startsWith('CERT-FORCE-') });
-      }
-      if (journey.currentDeploymentId !== placement.deployment_request_id) {
-        return res.status(409).json({ error: 'Certificates can be issued only for the student’s current placement.' });
-      }
-      if (!forced && journey.stages.post === 'locked') {
-        return res.status(400).json({ error: 'The student has not completed the required immersion milestones.' });
-      }
-
-      const supervisorId = req.user.id;
-      const institution = { id: placement.partner_institution_id, name: placement.partner_institution_name };
-      const template = await resolveTemplate(client, supervisorId, institution);
-      const certificateNumber = `CERT-${forced ? 'FORCE-' : ''}${Date.now()}-${student.id}`;
-      const completionDate = nowInManilaDateOnly();
-      const attendanceDays = completedPlacementDays(journey, placement);
-      const studentRecord = { ...student, full_name: buildFullName(student), attendance_days: attendanceDays,
-        certificate_number: certificateNumber, completion_date: completionDate };
-      const issuer = await getIssuerDisplayName(client, supervisorId, req.user.email);
-      const pdf = await buildCertificatePdf(studentRecord, issuer, template);
-      uploaded = await uploadPdfToCloudinary(pdf, certificateNumber);
-
-      const { rows: [certificate] } = await client.query(`
-        INSERT INTO certificates (student_id, full_name, certificate_number, completion_date, requirements_status,
-          documentation_status, attendance_days, issued_by, cloudinary_public_id, cloudinary_url, teacher_batch_id,
-          deployment_request_id, partner_institution_id, template_snapshot)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-        RETURNING id, certificate_number`,
-      [student.id, studentRecord.full_name, certificateNumber, completionDate, forced ? 'Forced' : 'Approved',
-        journey.expectedDocumentation.completed === journey.expectedDocumentation.total ? 'Graded' : 'Pending',
-        attendanceDays, supervisorId, uploaded.public_id, uploaded.secure_url,
-        placement.batch_id, placement.deployment_request_id, institution.id, template]);
-      await client.query('COMMIT');
-      uploaded = null;
-
-      void createNotification({
-        userId: student.user_id,
-        title: 'Certificate available',
-        message: 'Your work immersion certificate is now available for download.',
-        type: 'certificate',
-        category: 'certificate',
-        priority: 'high',
-        actionUrl: '/dashboard/student/post-immersion/certifications',
-        relatedUserId: supervisorId,
-        entityType: 'certificate',
-        entityId: certificate.id,
-        eventKey: `certificate:${certificate.id}`,
-      }).catch((err) => console.error('Certificate notification failed:', err.message));
-
-      res.status(201).json({ certificate, forced });
-    } catch (err) {
-      console.error('issueCertificate error:', err);
-      if (uploaded?.public_id) {
-        await cloudinary.uploader.destroy(uploaded.public_id, { resource_type: 'raw', type: 'authenticated' })
-          .catch((error) => console.error('Certificate upload cleanup failed:', error.message));
-      }
-      res.status(500).json({ error: 'Could not issue the certificate.' });
-    } finally {
-      if (client) {
-        await client.query('ROLLBACK').catch(() => {});
-        client.release();
-      }
+    const { rows: [existing] } = await client.query(`
+      SELECT id, certificate_number FROM certificates
+      WHERE student_id = $1 AND deployment_request_id = $2
+        AND NULLIF(cloudinary_url, '') IS NOT NULL
+      ORDER BY created_at DESC, id DESC LIMIT 1`, [student.id, placement.deployment_request_id]);
+    if (existing) {
+      return res.json({ message: 'Certificate already issued for this deployment.', certificate: existing,
+        forced: existing.certificate_number.startsWith('CERT-FORCE-') });
     }
-  };
-}
+    const journey = await getStudentJourney(student.user_id, undefined, { db: client });
+    if (journey.currentDeploymentId !== placement.deployment_request_id) {
+      return res.status(409).json({ error: 'Certificates can be issued only for the student’s current placement.' });
+    }
+    if (journey.hours.credited < journey.hours.required) {
+      return res.status(400).json({ error: 'The student has not completed the required immersion hours.' });
+    }
+    if (journey.stages.post === 'locked') {
+      return res.status(400).json({ error: 'The student has not completed the required immersion milestones.' });
+    }
 
-const generateCertificate = issueCertificate(false);
-const forceGenerateCertificate = issueCertificate(true);
+    const supervisorId = req.user.id;
+    const institution = { id: placement.partner_institution_id, name: placement.partner_institution_name };
+    const template = await resolveTemplate(client, supervisorId, institution);
+    const certificateNumber = `CERT-${Date.now()}-${student.id}`;
+    const completionDate = nowInManilaDateOnly();
+    const attendanceDays = completedPlacementDays(journey, placement);
+    const studentRecord = { ...student, full_name: buildFullName(student), attendance_days: attendanceDays,
+      certificate_number: certificateNumber, completion_date: completionDate };
+    const issuer = await getIssuerDisplayName(client, supervisorId, req.user.email);
+    const pdf = await buildCertificatePdf(studentRecord, issuer, template);
+    uploaded = await uploadPdfToCloudinary(pdf, certificateNumber);
+
+    const { rows: [certificate] } = await client.query(`
+      INSERT INTO certificates (student_id, full_name, certificate_number, completion_date, requirements_status,
+        documentation_status, attendance_days, issued_by, cloudinary_public_id, cloudinary_url, teacher_batch_id,
+        deployment_request_id, partner_institution_id, template_snapshot)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+      RETURNING id, certificate_number`,
+    [student.id, studentRecord.full_name, certificateNumber, completionDate, 'Approved',
+      journey.expectedDocumentation.completed === journey.expectedDocumentation.total ? 'Graded' : 'Pending',
+      attendanceDays, supervisorId, uploaded.public_id, uploaded.secure_url,
+      placement.batch_id, placement.deployment_request_id, institution.id, template]);
+    await client.query('COMMIT');
+    uploaded = null;
+
+    void createNotification({
+      userId: student.user_id,
+      title: 'Certificate available',
+      message: 'Your work immersion certificate is now available for download.',
+      type: 'certificate',
+      category: 'certificate',
+      priority: 'high',
+      actionUrl: '/dashboard/student/post-immersion/certifications',
+      relatedUserId: supervisorId,
+      entityType: 'certificate',
+      entityId: certificate.id,
+      eventKey: `certificate:${certificate.id}`,
+    }).catch((err) => console.error('Certificate notification failed:', err.message));
+
+    res.status(201).json({ certificate, forced: false });
+  } catch (err) {
+    console.error('issueCertificate error:', err);
+    if (uploaded?.public_id) {
+      await cloudinary.uploader.destroy(uploaded.public_id, { resource_type: 'raw', type: 'authenticated' })
+        .catch((error) => console.error('Certificate upload cleanup failed:', error.message));
+    }
+    res.status(500).json({ error: 'Could not issue the certificate.' });
+  } finally {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {});
+      client.release();
+    }
+  }
+};
 
 const undoForceIssue = async (req, res) => {
   let client;
@@ -685,7 +686,6 @@ const saveMyCertificateTemplate = async (req, res) => {
 module.exports = {
   getEligibleStudents,
   generateCertificate,
-  forceGenerateCertificate,
   undoForceIssue,
   getMyCertificate,
   downloadMyCertificate,

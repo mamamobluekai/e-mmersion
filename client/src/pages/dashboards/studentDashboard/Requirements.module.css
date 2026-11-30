@@ -529,6 +529,12 @@
   flex-wrap: wrap;
 }
 
+.docFileActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* ---------- File input ---------- */
 /* The caption is a label, not the browser's own "Choose File", so it can read
    "Edit File" once a file is attached. */
@@ -747,6 +753,18 @@
   border-radius: 14px;
   background: #fff;
   box-shadow: 0 24px 50px -24px rgba(38, 20, 24, 0.55);
+}
+
+.errorDialog {
+  width: min(420px, calc(100% - 32px));
+}
+
+.errorDialog::backdrop {
+  background: rgba(38, 20, 24, 0.52);
+}
+
+.errorDialog .modalText + .modalText {
+  margin-top: 8px;
 }
 
 .modalTitle {

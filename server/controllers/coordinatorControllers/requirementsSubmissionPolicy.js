@@ -39,7 +39,7 @@ const reviewStatusTransitionError = (currentStatus, nextStatus) => {
 };
 
 const STAFF_MANAGED_STUDENT_FIELDS = new Set([
-  'first_name', 'middle_name', 'last_name', 'email', 'section', 'track_strand', 'school',
+  'student_number', 'first_name', 'middle_name', 'last_name', 'email', 'section', 'track_strand', 'school',
 ]);
 
 const editableRequirementsPayload = (role, body = {}) => {

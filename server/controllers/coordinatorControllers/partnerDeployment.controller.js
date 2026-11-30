@@ -427,6 +427,9 @@ async function verifyParties(client, partnerId, teacherIds, supervisorId = null,
 
 const options = endpoint(async (req) => {
   if (req.user.role === 'supervisor') {
+    if (!req.params.id) {
+      return { standard_schedule: { required_hours: await getRequiredHours(), daily_hours: CREDITABLE_HOURS_PER_DAY, windows: defaultWindows } };
+    }
     const row = await scope(pool, req);
     requireThat(row.status === 'pending', 'This proposal has already been reviewed.', 409);
   }
@@ -1421,7 +1424,10 @@ const assignmentCandidates = endpoint(async (req) => {
       AND a.student_id = s.id AND a.status IN ('pending', 'accepted'))
     ORDER BY COALESCE(s.preferred_partner_institution_id = $9, false) DESC, s.last_name, s.first_name, s.id`,
   [...await eligibilityArgs(pool, row, { ...schedule, start }), search, row.id, row.partner_institution_id]);
-  return { remaining: Math.max(0, schedule.capacity - (await reservedStudents(pool, row)).length),
+  const reserved = await reservedStudents(pool, row);
+  const remainingByStrand = Object.fromEntries(Object.entries(schedule.caps || {}).map(([strand, limit]) => [strand,
+    Math.max(0, limit - reserved.filter((student) => strandKey(student.track_strand) === strand).length)]));
+  return { remaining: Math.max(0, schedule.capacity - reserved.length), remaining_by_strand: remainingByStrand,
     students: rows.map((student) => ({ ...student,
     preferred_match: student.preferred_partner_institution_id === row.partner_institution_id })) };
 });
@@ -1800,6 +1806,7 @@ async function studentHourTarget(client, deployment, studentId) {
 }
 
 const adjustStudentHours = endpoint(async (req) => {
+  requireThat(req.user.role === 'coordinator', 'Only the coordinator can change required immersion hours.', 403);
   const studentId = positiveId(req.body.student_id);
   const deploymentId = positiveId(req.params.id);
   const newHours = Number(req.body.new_hours);

@@ -39,10 +39,6 @@ export function supervisorGenerateCertificate(studentId, deploymentRequestId) {
   return certificateAction('generate', studentId, deploymentRequestId, 'POST');
 }
 
-export function supervisorForceGenerateCertificate(studentId, deploymentRequestId) {
-  return certificateAction('force', studentId, deploymentRequestId, 'POST');
-}
-
 export function supervisorUndoForceIssue(studentId, deploymentRequestId) {
   return certificateAction('undo', studentId, deploymentRequestId, 'DELETE');
 }

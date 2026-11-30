@@ -279,8 +279,8 @@ function selectJourneyWorkdays(schedules, attendance, today) {
   return { latest, journeySchedules, workdays: [...scheduledByDate.values()].sort((a, b) => a.date.localeCompare(b.date)) };
 }
 
-async function getStudentJourney(userId, preImmersion) {
-  const { studentId, ...requirements } = preImmersion || await getPreImmersion(userId);
+async function getStudentJourney(userId, preImmersion, { db = pool } = {}) {
+  const { studentId, ...requirements } = preImmersion || await getPreImmersion(userId, { db });
   const today = nowInManilaDateOnly();
   const policy = {
     today,
@@ -290,12 +290,12 @@ async function getStudentJourney(userId, preImmersion) {
   if (!requirements.complete || !studentId) return summarizeJourney(requirements, [], policy);
 
   const [schedules, attendance, documentation, appeals, school, evaluations, reassignments] = await Promise.all([
-    getStudentSchedules(studentId, { includeHistoricalDays: true, today }),
-    pool.query('SELECT teacher_batch_id, date, status, check_in_time, check_out_time FROM student_attendance WHERE student_id = $1', [studentId]),
-    pool.query('SELECT teacher_batch_id, date, status FROM student_daily_documentation WHERE student_id = $1', [studentId]),
-    pool.query('SELECT teacher_batch_id, appeal_date AS date, status FROM attendance_appeals WHERE student_id = $1', [studentId]),
-    pool.query('SELECT required_hours FROM system_settings WHERE id = 1'),
-    pool.query(
+    getStudentSchedules(studentId, { includeHistoricalDays: true, today, db }),
+    db.query('SELECT teacher_batch_id, date, status, check_in_time, check_out_time FROM student_attendance WHERE student_id = $1', [studentId]),
+    db.query('SELECT teacher_batch_id, date, status FROM student_daily_documentation WHERE student_id = $1', [studentId]),
+    db.query('SELECT teacher_batch_id, appeal_date AS date, status FROM attendance_appeals WHERE student_id = $1', [studentId]),
+    db.query('SELECT required_hours FROM system_settings WHERE id = 1'),
+    db.query(
       `SELECT se.id, se.batch_id FROM student_evaluations se
        WHERE se.student_id = $1 AND (se.overall_score IS NOT NULL OR se.overall_percentage IS NOT NULL)
          AND (se.batch_id IS NULL OR EXISTS (
@@ -305,7 +305,7 @@ async function getStudentJourney(userId, preImmersion) {
        ORDER BY se.created_at DESC, se.id DESC`,
       [studentId]
     ),
-    pool.query(`
+    db.query(`
       SELECT srr.*, dr_from.partner_institution_id AS from_partner_id, dr_to.partner_institution_id AS to_partner_id,
              pi_from.name AS from_partner_name, pi_to.name AS to_partner_name,
              srr.verified_hours_at_source
@@ -348,7 +348,7 @@ async function getStudentJourney(userId, preImmersion) {
   journey.currentDeploymentId = latest.deployment_request_id;
 
   await ensureCertificateSchema();
-  const { rows: [certificate] } = await pool.query(`
+  const { rows: [certificate] } = await db.query(`
     SELECT c.id, c.certificate_number, c.completion_date,
       c.certificate_number LIKE 'CERT-FORCE-%' AS forced,
       COALESCE(c.template_snapshot->>'company_name', pi.name, $5) AS partner_institution_name
