@@ -28,7 +28,7 @@ const NEVER_BLOCK_PATHS = [
   /^\/api\/documentation(\/|$)/,
 ];
 
-const PASSWORD_INPUT_PATH = /^\/api\/(?:users\/(?:login(?:\/(?:student|teacher|coordinator|supervisor))?|register|reset-password|activation\/set-password|profile\/password)|admin\/(?:login|admins|profile\/password|users\/\d+\/reset-password))\/?$/;
+const PASSWORD_INPUT_PATH = /^\/api\/(?:users\/(?:login(?:\/(?:student|teacher|coordinator|supervisor))?|register|reset-password|activation\/(?:set-password|email\/finish)|profile\/password)|admin\/(?:login|admins|profile\/password|users\/\d+\/reset-password))\/?$/;
 const PASSWORD_FIELDS = new Set(['password', 'currentPassword', 'newPassword', 'confirmPassword']);
 
 function pathIsExempt(req) {

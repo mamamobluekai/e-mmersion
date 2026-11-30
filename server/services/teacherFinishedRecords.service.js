@@ -11,7 +11,10 @@ const recordKey = (studentId, periodId) => `${studentId}:${periodId}`;
 
 async function readSaved(db, teacherId, keys = null) {
   const { rows } = await db.query(`
-    SELECT finished.*, account.immersion_period_id AS current_period,
+    SELECT finished.student_id, finished.immersion_period_id, finished.submission_id,
+      finished.submission_version::text AS submission_version,
+      finished.record_snapshot, finished.archived_at, finished.restored_at,
+      account.immersion_period_id AS current_period,
       school_archive.archived_at AS school_archived_at,
       (school_archive.id IS NOT NULL OR student.archived_at IS NOT NULL OR student.id IS NULL) AS retired
     FROM teacher_finished_student_records finished

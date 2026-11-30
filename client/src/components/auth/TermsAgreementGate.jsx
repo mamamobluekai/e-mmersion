@@ -17,7 +17,7 @@ import { TERMS_ACKNOWLEDGEMENT, TERMS_SECTIONS } from '../../config/terms';
  * permanent, so this only ever appears once per account no matter which device
  * signs in.
  */
-export default function TermsAgreementGate({ onAgree, onCancel, busy = false }) {
+export default function TermsAgreementGate({ onAgree, onCancel, busy = false, error }) {
   const [scrolledToEnd, setScrolledToEnd] = useState(false);
   const [checked, setChecked] = useState(false);
   const scrollRef = useRef(null);
@@ -103,6 +103,7 @@ export default function TermsAgreementGate({ onAgree, onCancel, busy = false }) 
         </div>
 
         <footer className={styles.footer}>
+          {error && <p className={styles.hint} role="alert">{error}</p>}
           {!scrolledToEnd && (
             <p className={styles.hint}>Please read to the end of the agreement to continue.</p>
           )}

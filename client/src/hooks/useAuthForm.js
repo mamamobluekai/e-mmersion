@@ -4,10 +4,23 @@ import { getErrorMessage, getLoginErrorTitle } from '../utils/errors';
 import { getPasswordFormProblem } from '../utils/passwordPolicy';
 import { useToast } from '../components/admin/toastContext';
 
+function savedChallenge(key) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (saved?.challengeId && Date.parse(saved.expiresAt) + 10 * 60_000 > Date.now()) return saved;
+    sessionStorage.removeItem(key);
+  } catch {
+    // Sign-in still works when browser storage is unavailable.
+  }
+  return null;
+}
+
 export function useAuthForm(onAuthSuccess, initialRole) {
   const { showToast } = useToast();
+  const challengeKey = `wim-${initialRole}-sign-in-challenge`;
+  const [challenge, updateChallenge] = useState(() => savedChallenge(challengeKey));
   const [mode, setMode] = useState('login');
-  const [role, setRole] = useState(initialRole);
+  const [role, setRole] = useState(() => challenge?.role ?? initialRole);
   const [form, setForm] = useState({
     studentId: '',
     firstName: '',
@@ -26,16 +39,24 @@ export function useAuthForm(onAuthSuccess, initialRole) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [loginSuccess, setLoginSuccess] = useState(null);
-  const [challenge, setChallenge] = useState(null);
   const [remember, setRemember] = useState(false);
 
-  const fillSignInDetails = useCallback(({ email, password, role: signInRole }) => {
-    setRole(signInRole);
-    setForm((current) => ({ ...current, email, password }));
-    setMessage('Sign-in details filled in. Select Sign in to continue.');
-  }, []);
+  const setChallenge = useCallback((value) => {
+    updateChallenge(value);
+    try {
+      if (value) {
+        const { challengeId, maskedEmail, expiresAt, resendAt, role } = value;
+        sessionStorage.setItem(challengeKey, JSON.stringify({ challengeId, maskedEmail, expiresAt, resendAt, role }));
+      } else {
+        sessionStorage.removeItem(challengeKey);
+      }
+    } catch {
+      // The active form keeps working without storage.
+    }
+  }, [challengeKey]);
 
   function finishLogin(data) {
+    setChallenge(null);
     onAuthSuccess?.(data);
     setLoginSuccess(data.user.role);
     showToast(`Welcome back, ${data.user.first_name || data.user.email}!`, 'success');
@@ -92,7 +113,7 @@ export function useAuthForm(onAuthSuccess, initialRole) {
 
       if (mode === 'login') {
         if (data.otpRequired) {
-          setChallenge(data);
+          setChallenge({ ...data, role });
           setForm((current) => ({ ...current, password: '' }));
           return;
         }
@@ -132,5 +153,5 @@ export function useAuthForm(onAuthSuccess, initialRole) {
   };
 
   return { mode, setMode, role, setRole, form, handleChange, loading, message, setMessage, error, setError,
-    handleSubmit, loginSuccess, challenge, setChallenge, finishLogin, remember, setRemember, fillSignInDetails };
+    handleSubmit, loginSuccess, challenge, setChallenge, finishLogin, remember, setRemember };
 }

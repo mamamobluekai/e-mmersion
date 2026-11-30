@@ -1,0 +1,63 @@
+.empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-height: 300px;
+  padding: clamp(26px, 5vw, 48px) 20px;
+  border: 1px solid var(--wim-border);
+  border-radius: 18px;
+  background: var(--wim-bg-surface);
+  text-align: center;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  aspect-ratio: 1;
+  margin-bottom: 16px;
+  border: 1px solid var(--wim-border-maroon);
+  border-radius: 18px;
+  background: var(--wim-brand-tint);
+  color: var(--wim-brand-soft);
+}
+
+.empty h2 {
+  margin: 0;
+  color: var(--wim-text-strong);
+  font-size: clamp(1.15rem, 3vw, 1.5rem);
+  font-weight: 750;
+}
+
+.empty p {
+  margin: 8px 0 22px;
+  color: var(--wim-text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.archiveLink {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--wim-brand);
+  border-radius: 9px;
+  background: var(--wim-brand);
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.archiveLink:hover {
+  filter: brightness(1.12);
+}
+
+.archiveLink:focus-visible {
+  outline: 2px solid var(--wim-brand-soft);
+  outline-offset: 3px;
+}

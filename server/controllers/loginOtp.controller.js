@@ -25,5 +25,6 @@ const verifyLoginOtp = endpoint(async (req, res) => {
 });
 
 const resendLoginOtp = endpoint(async (req, res) => otp.sendLoginStep(res, await otp.resend(req)));
+const resumeStudentLoginOtp = endpoint(async (req, res) => otp.sendLoginStep(res, await otp.resumeStudent(req)));
 
-module.exports = { verifyLoginOtp, resendLoginOtp };
+module.exports = { verifyLoginOtp, resendLoginOtp, resumeStudentLoginOtp };

@@ -37,10 +37,14 @@ function challengeResponse(challenge, email) {
     expiresAt: challenge.expires_at, resendAt: new Date(new Date(challenge.sent_at).getTime() + 60000) };
 }
 
-async function deliver({ challenge, code, email, info }) {
+async function deliver({ challenge, code, email, role, info }) {
   try {
+    const clientUrl = (process.env.CLIENT_URL || 'http://localhost:5173').split(',')[0].trim().replace(/\/+$/, '');
+    const studentLink = role === 'student'
+      ? `\n\nOpen this link in the browser where you started signing in to fill in your code:\n${clientUrl}/login/student#verify=${challenge.id}&code=${code}`
+      : '';
     const result = await mailer.sendMail({ to: email, subject: 'Your e-MMERSION sign-in code',
-      text: `Your sign-in code is ${code}. It expires in 5 minutes.\n\nSign-in browser: ${info.browser} on ${info.os}.\n\nIf you did not request this code, do not share it.` });
+      text: `Your sign-in code is ${code}. It expires in 5 minutes.${studentLink}\n\nSign-in browser: ${info.browser} on ${info.os}.\n\nIf you did not request this code, do not share it.` });
     if (!result.sent) throw new Error('Mail provider did not send the code');
     return { challenge: challengeResponse(challenge, email) };
   } catch {
@@ -125,7 +129,7 @@ async function startLogin(req, res, verifiedUser) {
       nonce, digest, flags, carryLimit ? previous.attempts : 0, carryLimit ? previous.sends + 1 : 1,
       carryLimit ? previous.started_at : null, excluded, rememberMe]);
     await sessions.recordEvent(db, user.id, known ? device.id : null, 'otp_required', info, { otp: 'pending', trusted: Boolean(trusted), flags });
-    return { challenge, code, email: user.email, info };
+    return { challenge, code, email: user.email, role: user.role, info };
   });
 
   if (!result) return expired();
@@ -167,9 +171,18 @@ async function resend(req) {
     const { rows: [challenge] } = await db.query(`UPDATE login_otp_verifications SET previous_code_hashes = $2, code_hash = $3,
       sent_at = now(), expires_at = now() + interval '5 minutes', sends = sends + 1
       WHERE id = $1 RETURNING id, code_hash, expires_at, sent_at`, [existing.id, excluded, digest]);
-    return { challenge, code, email: user.email, info: sessions.deviceInfo(req) };
+    return { challenge, code, email: user.email, role: user.role, info: sessions.deviceInfo(req) };
   });
   return result.code ? deliver(result) : result;
+}
+
+function resumeStudent(req) {
+  return withChallenge(req, (_db, user, challenge) => {
+    if (user.role !== 'student' || challenge.consumed_at || !challenge.within_limit || challenge.attempts >= 5) {
+      return expired();
+    }
+    return { challenge: challengeResponse(challenge, user.email) };
+  });
 }
 
 async function verify(req, res, checkAccess) {
@@ -221,4 +234,4 @@ function sendLoginStep(res, result) {
   return res.status(202).json(result.challenge);
 }
 
-module.exports = { startLogin, resend, verify, sendLoginStep };
+module.exports = { startLogin, resend, resumeStudent, verify, sendLoginStep };

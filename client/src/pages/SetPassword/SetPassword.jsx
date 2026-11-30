@@ -14,7 +14,7 @@ import {
   Info,
 } from 'lucide-react';
 
-import { resetPassword, verifyResetToken } from '../../api/authApi';
+import { resetPassword, submitEmailActivation, verifyResetToken } from '../../api/authApi';
 import { setActivationPassword } from '../../api/userApi';
 import { useAuth } from '../../context/AuthContext';
 import { getPasswordFormProblem, MIN_PASSWORD_LENGTH, PASSWORD_RULES } from '../../utils/passwordPolicy';
@@ -28,12 +28,12 @@ export default function SetPassword() {
   return <PasswordForm key={token} token={token} linkRole={linkRole} />;
 }
 
-function PasswordForm({ token, linkRole }) {
+export function PasswordForm({ token, linkRole, emailSetup }) {
   const returnRole = useLocation().state?.loginRole;
   const navigate = useNavigate();
-  const { user, updateUser } = useAuth();
+  const { user, updateUser, login } = useAuth();
 
-  const activationMode = !token && needsPasswordSetup(user);
+  const activationMode = !token && (Boolean(emailSetup) || needsPasswordSetup(user));
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -47,7 +47,7 @@ function PasswordForm({ token, linkRole }) {
   const [completed, setCompleted] = useState(false);
   const tokenState = token ? verification?.state ?? 'verifying'
     : activationMode ? 'activation' : 'missing';
-  const loginRole = verification?.role ?? (activationMode ? user.role : returnRole ?? linkRole);
+  const loginRole = verification?.role ?? emailSetup?.role ?? (activationMode ? user.role : returnRole ?? linkRole);
 
   useEffect(() => {
     if (!token) return;
@@ -87,7 +87,7 @@ function PasswordForm({ token, linkRole }) {
   const canSetPassword = tokenState === 'valid' || tokenState === 'activation';
   const blocked = !canSetPassword || loading;
 
-  if (activationMode && !user.terms_accepted) {
+  if (activationMode && !emailSetup && !user.terms_accepted) {
     return <Navigate to={`/dashboard/${user.role}`} replace />;
   }
 
@@ -105,6 +105,13 @@ function PasswordForm({ token, linkRole }) {
     setError('');
 
     try {
+      if (emailSetup) {
+        const data = await submitEmailActivation('finish', { setupId: emailSetup.setupId, password, confirmPassword });
+        login(data);
+        navigate(`/dashboard/${data.user.role}`, { replace: true });
+        return;
+      }
+
       if (activationMode) {
         const data = await setActivationPassword(password, confirmPassword);
         updateUser({
@@ -142,8 +149,8 @@ function PasswordForm({ token, linkRole }) {
 
             {completed ? null : activationMode ? (
               <p>
-                Your temporary password is verified. Create a permanent password
-                to activate your account.
+                {emailSetup ? 'Your email is verified.' : 'Your temporary password is verified.'}{' '}
+                Create a permanent password to activate your account.
               </p>
             ) : (
               <p>

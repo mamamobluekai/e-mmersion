@@ -85,8 +85,14 @@ export function forgotPassword(email) {
   return postPasswordRecovery('forgot-password', { email });
 }
 
-export function getTemporarySignInDetails(token) {
-  return postPasswordRecovery('activation/sign-in-details', { token });
+export async function openEmailActivation(details) {
+  await ensureCsrfToken({ force: true });
+  if (details.token) await submitEmailActivation('open', { prepare: true });
+  return submitEmailActivation('open', details);
+}
+
+export function submitEmailActivation(action, details) {
+  return postPasswordRecovery(`activation/email/${action}`, details);
 }
 
 export function resetPassword(payload) {

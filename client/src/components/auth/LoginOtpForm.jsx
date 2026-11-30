@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { submitLoginOtp } from '../../api/authApi';
 import styles from './LoginOtpForm.module.css';
 
-export default function LoginOtpForm({ initialChallenge, role, onSuccess, onBack, submitClass }) {
+export default function LoginOtpForm({ initialChallenge, initialCode = '', role, onSuccess, onBack, onResend, submitClass }) {
   const [challenge, setChallenge] = useState(initialChallenge);
-  const [code, setCode] = useState('');
+  const [code, setCode] = useState(initialCode);
   const [trustDevice, setTrustDevice] = useState(false);
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
@@ -30,6 +30,7 @@ export default function LoginOtpForm({ initialChallenge, role, onSuccess, onBack
       const result = await submitLoginOtp(action, payload);
       if (action === 'resend') {
         setChallenge(result);
+        onResend?.(result);
         setCode('');
         setNotice('A new sign-in code was sent.');
         return;
@@ -47,6 +48,10 @@ export default function LoginOtpForm({ initialChallenge, role, onSuccess, onBack
     <form className={styles.form} onSubmit={(event) => { event.preventDefault(); void submit('verify'); }}>
       <h2>Verify your sign-in</h2>
       <p>Enter the six-digit code sent to <strong>{challenge.maskedEmail}</strong>.</p>
+      {role === 'student' && !expired && (
+        <p>{initialCode ? 'Your code is filled in. Select Verify to continue.'
+          : 'Open the link in your email to fill in your code, or enter it here.'}</p>
+      )}
       {expired && <p role="status">This code expired. Request a new one to continue.</p>}
       {error && <p className={styles.error} role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}

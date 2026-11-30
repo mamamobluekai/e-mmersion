@@ -45,8 +45,8 @@ async function sendTemporaryPasswordEmail(user, temporaryPassword, db) {
   try {
     const token = await issueTemporarySignInLink(user, temporaryPassword, db);
     if (token) {
-      loginUrl += `#sign-in=${token}`;
-      loginLabel = 'Open sign-in with my details filled in';
+      loginUrl = `${clientUrl}/activate-account?role=${user.role}#activate=${token}`;
+      loginLabel = 'Verify and continue';
     }
   } catch (error) {
     if (db) throw error;
@@ -62,13 +62,13 @@ async function sendTemporaryPasswordEmail(user, temporaryPassword, db) {
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2 style="color: #2a5298;">Your ${roleLabel} Account Is Ready</h2>
         <p>Hello${safeName ? ` <strong>${safeName}</strong>` : ''},</p>
-        <p>Use these credentials to sign in to the Work Immersion Monitoring System:</p>
+        <p><a href="${mailer.escapeHtml(loginUrl)}">${loginLabel}</a></p>
+        <p>You can also sign in manually with these credentials and verify a code by email:</p>
         <p><strong>Email:</strong> ${safeEmail}<br />
            <strong>Temporary password:</strong> ${safePassword}</p>
         <p><strong>Issued:</strong> ${issuedAt}. Use the password in your newest sign-in email. Earlier temporary passwords stop working after a successful resend.</p>
         <p>Your temporary password is valid for ${TEMPORARY_PASSWORD_TTL_HOURS} hours. After signing in,
            accept the Terms and Agreement, then create a permanent password to activate your account.</p>
-        <p><a href="${mailer.escapeHtml(loginUrl)}">${loginLabel}</a></p>
         <p style="color: #666; font-size: 12px;">Marinduque National High School - Work Immersion Office</p>
       </div>
       `,
@@ -77,13 +77,13 @@ async function sendTemporaryPasswordEmail(user, temporaryPassword, db) {
         '',
         name ? `Hello ${name},` : 'Hello,',
         '',
-        'Use these credentials to sign in to the Work Immersion Monitoring System:',
+        `${loginLabel}: ${loginUrl}`,
+        'You can also sign in manually with these credentials and verify a code by email:',
         `Email: ${to}`,
         `Temporary password: ${temporaryPassword}`,
         `Issued: ${issuedAt}. Use the password in your newest sign-in email. Earlier temporary passwords stop working after a successful resend.`,
         '',
         `Your temporary password is valid for ${TEMPORARY_PASSWORD_TTL_HOURS} hours. After signing in, accept the Terms and Agreement, then create a permanent password to activate your account.`,
-        `${loginLabel}: ${loginUrl}`,
         '',
         'Marinduque National High School - Work Immersion Office',
       ].join('\n'),
@@ -122,14 +122,17 @@ async function resendTemporaryPassword(user, role = 'student') {
     `UPDATE users
      SET password = $1,
          temporary_password_expires_at = CURRENT_TIMESTAMP + make_interval(hours => $2),
-         ${staff ? 'login_security_version = login_security_version + 1,' : ''}
+         login_security_version = login_security_version + 1,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $3 AND role = $4 AND status = 'pending_activation'
      RETURNING email`,
     [credential.passwordHash, TEMPORARY_PASSWORD_TTL_HOURS, user.id, role],
     );
     if (!updated) return null;
-    return { email: updated.email, ended: staff ? await endSessions(db, user.id) : [] };
+    await db.query(`DELETE FROM password_reset_tokens WHERE user_id = $1
+      AND (token LIKE 'temporary-sign-in:%' OR token LIKE 'activation-setup:%')`, [user.id]);
+    await db.query('DELETE FROM login_otp_verifications WHERE user_id = $1', [user.id]);
+    return { email: updated.email, ended: await endSessions(db, user.id) };
   };
   const deliver = ({ email }, db) => sendTemporaryPasswordEmail({ ...user, email, role }, credential.temporaryPassword, db);
 
@@ -157,8 +160,9 @@ async function resendTemporaryPassword(user, role = 'student') {
     }
   }
 
-  const updated = await rotate(pool);
+  const updated = await withAccount(user.id, rotate);
   if (!updated) return { eligible: false };
+  disconnectSessions(updated.ended);
   return { eligible: true, ...await deliver(updated) };
 }
 

@@ -94,7 +94,7 @@ const getPendingStudents = async (req, res, exportReport = false) => {
        ${req.user.role === 'teacher' ? `LEFT JOIN teacher_finished_student_records finished
          ON finished.teacher_user_id = $1 AND finished.student_id = s.id AND finished.immersion_period_id = u.immersion_period_id
            AND finished.submission_id = submission.id
-           AND finished.submission_version IS NOT DISTINCT FROM submission.updated_at::text` : ''}
+           AND finished.submission_version::text IS NOT DISTINCT FROM submission.updated_at::text` : ''}
        ${whereClause}
        ORDER BY u.created_at DESC`,
       params

@@ -1,5 +1,6 @@
 import { Fragment, useLayoutEffect, useMemo, useRef } from 'react';
 import { Link, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Archive, ArrowRight, Layers } from 'lucide-react';
 import DashboardLayout from '../sharedSidebar/DashboardLayout';
 import DashboardTopNav from '../sharedSidebar/DashboardTopNav';
 import TeacherSidebar from './TeacherSidebar';
@@ -28,6 +29,7 @@ import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
 import SupervisorBatchArchive from '../supervisorDashboard/SupervisorBatchArchive';
 import { getTeacherArchivedBatch, getTeacherArchivedStudent, reviewTeacherBatchArchive } from '../../../api/supervisorApi';
 import About from '../About';
+import styles from './TeacherBatchState.module.css';
 
 function TeacherMakeupWorkdays() {
   const { institutionId, institution, loading, error, reload } = usePartnerInstitution();
@@ -77,7 +79,18 @@ function BatchContent({ children, general = false }) {
   if (batch || general) return <Fragment key={scopeKey}>{children}</Fragment>;
   if (loading) return <p role="status">Loading immersion batches…</p>;
   if (error) return <p role="alert">{error}{' '}<button type="button" onClick={reload}>Retry</button></p>;
-  return <p>There are no available immersion batches. <Link to="/dashboard/teacher/archived-batches">Archived Batches</Link></p>;
+  return (
+    <section className={styles.empty} aria-labelledby="teacher-batch-empty-title">
+      <span className={styles.icon}><Layers size={28} strokeWidth={1.7} aria-hidden="true" /></span>
+      <h2 id="teacher-batch-empty-title">No available immersion batches</h2>
+      <p>Batches appear here when a coordinator assigns them to you.</p>
+      <Link className={styles.archiveLink} to="/dashboard/teacher/archived-batches">
+        <Archive size={17} aria-hidden="true" />
+        View Archived Batches
+        <ArrowRight size={17} aria-hidden="true" />
+      </Link>
+    </section>
+  );
 }
 
 function TeacherRedirect({ to }) {

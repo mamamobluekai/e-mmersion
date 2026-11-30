@@ -21,7 +21,7 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
   const mailer = require('../utils/mailer');
   const { hashPassword } = require('../utils/hashPassword');
   const { getApprovalRecipient } = require('../services/approvalLink.service');
-  const { resendTemporaryPassword } = require('../services/studentActivation.service');
+  const { resendTemporaryPassword, sendTemporaryPasswordEmail } = require('../services/studentActivation.service');
   const { nowInManilaDateOnly } = require('../utils/manilaDate');
   const { ensureLoginSchema } = require('../services/deviceSessions.service');
   const { initializeSocket, getIO } = require('../sockets');
@@ -377,7 +377,8 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
     const resendStaff = (email) => staffRequest('/upload/resend-credentials', 'POST', { email });
     const staffMail = (user) => mail.get(`${user.email}:Your Work Immersion ${user.role} login credentials`);
     const temporaryPassword = (user) => staffMail(user)?.match(/Temporary password: (.+)/)?.[1];
-    const signInLinkToken = (user) => staffMail(user)?.match(/#sign-in=([a-f0-9]+)/)?.[1];
+    const signInLinkToken = (user) => staffMail(user)?.match(/#activate=([a-f0-9]+)/)?.[1];
+    const emailSetup = (client, action, body) => client.request(`/users/activation/email/${action}`, { method: 'POST', body });
     const newStaff = [];
     for (const role of ['teacher', 'coordinator']) {
       const manualEmail = `manual-${role}-${suffix}@example.com`;
@@ -395,7 +396,7 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
         assert.ok(manual.data.emailError);
         assert.equal((await resendStaff(manualEmail)).data.emailSent, true);
       }
-      assert.match(staffMail(manual.data.user), /\/login\/teacherandCoordinator/);
+      assert.match(staffMail(manual.data.user), /Verify and continue: .*\/activate-account/);
       newStaff.push(manual.data.user);
       assert.equal((await staffRequest(`/upload/${role}s`, 'POST', {})).status, 404);
       assert.equal((await staffRequest(`/upload/template/${role}s`, 'GET')).status, 404);
@@ -417,7 +418,9 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
       await staffBrowser.init();
       const directoryResend = () => staffRequest(`/users/${staff.id}/resend-approval`, 'POST', {});
       const setAccess = (status) => staffRequest(`/users/${staff.id}/status`, 'PATCH', { status });
-      const redeemLink = (token) => staffBrowser.request('/users/activation/sign-in-details', { method: 'POST', body: { token } });
+      const setup = (action, body) => emailSetup(staffBrowser, action, body);
+      const redeemLink = (token) => setup('open', { token, role: staff.role });
+      assert.equal((await setup('open', { prepare: true })).status, 200);
       assert.equal((await directoryResend()).status, 409);
       if (staff === newStaff[0]) {
         const previousPassword = temporaryPassword(staff);
@@ -453,38 +456,65 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
       const initialPassword = temporaryPassword(staff);
       assert.ok(initialPassword);
       const signInUrl = new URL(staffMail(staff).match(/https?:\/\/\S+/)[0]);
-      assert.equal(signInUrl.pathname, '/login/teacherandCoordinator');
+      assert.equal(signInUrl.pathname, '/activate-account');
       assert.equal(signInUrl.searchParams.get('role'), staff.role);
       const linkToken = signInLinkToken(staff);
       assert.ok(linkToken);
       assert.equal(linkToken.includes(initialPassword), false);
-      const prefilled = await redeemLink(linkToken);
-      assert.equal(prefilled.status, 200, prefilled.data.error);
-      assert.deepEqual(prefilled.data, { email: staff.email, password: initialPassword, role: staff.role });
-      assert.equal((await redeemLink(linkToken)).status, 400);
       const { rows: [expiry] } = await pool.query('SELECT temporary_password_expires_at FROM users WHERE id = $1', [staff.id]);
       assert.ok(expiry.temporary_password_expires_at.getTime() > Date.now() + 71 * 3600_000);
-      const activationChallenge = await challenge(staffBrowser, staff, ` ${initialPassword} \n`);
-      const activationLogin = await verify(staffBrowser, activationChallenge, codeFor(staff.email));
-      assert.equal(activationLogin.status, 200, activationLogin.data.error);
-      assert.equal(activationLogin.data.user.must_change_password, true);
-      const activationToken = activationLogin.data.accessToken;
-      const request = (path, method, body) => staffBrowser.request(path, { token: activationToken, method, body });
-      assert.equal((await request('/users/me')).status, 403);
-      if (staff === newStaff[0]) {
-        const pendingSession = await request('/users/session');
-        assert.equal(pendingSession.status, 200);
-        assert.deepEqual(pendingSession.data.account, { id: staff.id, status: 'pending_activation', terms_accepted: false });
-      }
       const permanent = { password: 'Fixture!Permanent#2026', confirmPassword: 'Fixture!Permanent#2026' };
-      assert.equal((await request('/users/activation/set-password', 'POST', permanent)).status, 403);
-      assert.equal((await request('/users/terms/accept', 'POST')).status, 200);
+      let signedInBrowser = staffBrowser;
+      let accessToken;
+      const request = (path, method, body) => signedInBrowser.request(path, { token: accessToken, method, body });
+      let passwordSet;
       if (staff === newStaff[0]) {
-        const agreedSession = await request('/users/session');
-        assert.equal(agreedSession.status, 200);
-        assert.deepEqual(agreedSession.data.account, { id: staff.id, status: 'pending_activation', terms_accepted: true });
+        const opened = await redeemLink(linkToken);
+        assert.equal(opened.status, 200, opened.data.error);
+        const { setupId } = opened.data;
+        assert.deepEqual(opened.data, { setupId, role: staff.role, termsAccepted: false });
+        assert.match(opened.cookies.find((cookie) => cookie.startsWith('accountSetup=')), /HttpOnly/i);
+        assert.equal(codeFor(staff.email), undefined);
+        assert.equal((await request('/users/me')).status, 401);
+        assert.equal((await request('/users/refresh', 'POST')).status, 401);
+        assert.deepEqual((await redeemLink(linkToken)).data, opened.data);
+        assert.deepEqual((await setup('open', { setupId })).data, opened.data);
+        assert.equal((await setup('terms', { setupId: '0' })).status, 400);
+        const phone = browser('Mozilla/5.0 (Linux; Android 15) Chrome/144.0 Mobile');
+        await phone.init();
+        assert.equal((await emailSetup(phone, 'open', { prepare: true })).status, 200);
+        assert.equal((await emailSetup(phone, 'open', { token: linkToken })).status, 400);
+        assert.equal((await emailSetup(phone, 'open', { setupId })).status, 400);
+        assert.equal((await setup('finish', { setupId, ...permanent })).status, 403);
+        assert.equal((await setup('terms', { setupId })).status, 200);
+        assert.equal((await redeemLink(linkToken)).data.termsAccepted, true);
+        passwordSet = await setup('finish', { setupId, ...permanent });
+        assert.equal(passwordSet.status, 200, passwordSet.data.error);
+        accessToken = passwordSet.data.accessToken;
+        assert.equal((await setup('open', { setupId })).status, 400);
+        assert.equal((await redeemLink(linkToken)).status, 400);
+        assert.equal((await login(phone, staff, initialPassword)).status, 401);
+        const phoneChallenge = await challenge(phone, staff, permanent.password);
+        assert.equal((await phone.request('/users/me')).status, 401);
+        assert.equal((await request('/users/me')).status, 200);
+        const phoneLogin = await verify(phone, phoneChallenge, codeFor(staff.email));
+        assert.equal(phoneLogin.status, 200, phoneLogin.data.error);
+        assert.equal((await request('/users/me')).status, 401);
+        signedInBrowser = phone;
+        accessToken = phoneLogin.data.accessToken;
+      } else {
+        const activationChallenge = await challenge(staffBrowser, staff, ` ${initialPassword} \n`);
+        const activationLogin = await verify(staffBrowser, activationChallenge, codeFor(staff.email));
+        assert.equal(activationLogin.status, 200, activationLogin.data.error);
+        assert.equal(activationLogin.data.user.must_change_password, true);
+        accessToken = activationLogin.data.accessToken;
+        assert.equal((await request('/users/me')).status, 403);
+        assert.deepEqual((await request('/users/session')).data.account, { id: staff.id, status: 'pending_activation', terms_accepted: false });
+        assert.equal((await request('/users/activation/set-password', 'POST', permanent)).status, 403);
+        assert.equal((await request('/users/terms/accept', 'POST')).status, 200);
+        assert.deepEqual((await request('/users/session')).data.account, { id: staff.id, status: 'pending_activation', terms_accepted: true });
+        passwordSet = await request('/users/activation/set-password', 'POST', permanent);
       }
-      const passwordSet = await request('/users/activation/set-password', 'POST', permanent);
       assert.equal(passwordSet.status, 200, passwordSet.data.error);
       assert.equal(passwordSet.data.user.status, 'approved');
       assert.equal(passwordSet.data.user.must_change_password, false);
@@ -539,6 +569,36 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
       assert.equal(reactivated.status, 200, reactivated.data.error);
       assert.equal(reactivated.data.user.status, 'approved');
       assert.equal(mail.has(`${staff.email}:You're approved - sign in to the Work Immersion app`), false);
+    }
+
+    for (const role of ['student', 'supervisor']) {
+      const user = await account(role);
+      await pool.query(`UPDATE users SET status = 'pending_activation', terms_accepted = false,
+        temporary_password_expires_at = now() + interval '72 hours' WHERE id = $1`, [user.id]);
+      assert.equal((await sendTemporaryPasswordEmail(user, password)).emailSent, true);
+      const client = browser();
+      await client.init();
+      assert.equal((await emailSetup(client, 'open', { prepare: true })).status, 200);
+      const firstToken = signInLinkToken(user);
+      const firstSetup = await emailSetup(client, 'open', { token: firstToken, role });
+      assert.equal(firstSetup.status, 200, firstSetup.data.error);
+      assert.equal((await resendTemporaryPassword(user, role)).emailSent, true);
+      assert.equal((await emailSetup(client, 'open', { setupId: firstSetup.data.setupId })).status, 400);
+      assert.equal((await emailSetup(client, 'open', { token: firstToken, role })).status, 400);
+
+      const newToken = signInLinkToken(user);
+      const secondSetup = await emailSetup(client, 'open', { token: newToken, role });
+      assert.equal(secondSetup.status, 200, secondSetup.data.error);
+      assert.equal(secondSetup.data.role, role);
+      const { setupId } = secondSetup.data;
+      if (role === 'student') {
+        await pool.query("UPDATE password_reset_tokens SET expires_at = LOCALTIMESTAMP - interval '1 second' WHERE id = $1", [setupId]);
+        assert.equal((await emailSetup(client, 'open', { token: newToken })).status, 400);
+        assert.equal((await emailSetup(client, 'terms', { setupId })).status, 400);
+      } else {
+        assert.equal((await emailSetup(client, 'cancel', { setupId })).status, 200);
+        assert.equal((await emailSetup(client, 'open', { token: newToken })).status, 400);
+      }
     }
 
     const studentAccess = await account('student');

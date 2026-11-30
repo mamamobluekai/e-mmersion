@@ -1,7 +1,7 @@
 ﻿import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuthForm } from '../../hooks/useAuthForm';
-import { getTemporarySignInDetails } from '../../api/authApi';
+import { submitLoginOtp } from '../../api/authApi';
 import SplashScreen from './SplashScreen';
 import LoginOtpForm from './LoginOtpForm';
 import '../../pages/LoginAndRegister/LoginAndFRegister.css';
@@ -46,7 +46,7 @@ const ROLE_COPY = {
 };
 function AuthForm({ onAuthSuccess, initialRole = 'student', allowRoleSwitch = false }) {
   const navigate = useNavigate();
-  const { state, hash } = useLocation();
+  const { state, hash, key: locationKey } = useLocation();
   const securityRole = state?.securityRole;
 
   const {
@@ -58,7 +58,6 @@ function AuthForm({ onAuthSuccess, initialRole = 'student', allowRoleSwitch = fa
     loading: formLoading,
     message,
     error,
-    setError,
     handleSubmit,
     loginSuccess,
     challenge,
@@ -66,43 +65,47 @@ function AuthForm({ onAuthSuccess, initialRole = 'student', allowRoleSwitch = fa
     finishLogin,
     remember,
     setRemember,
-    fillSignInDetails,
   } = useAuthForm((data) => {
     onAuthSuccess?.(data);
   }, initialRole);
 
-  const prefillToken = new URLSearchParams(hash.slice(1)).get('sign-in');
-  const prefillRequest = useRef(null);
-  const [completedPrefill, setCompletedPrefill] = useState(null);
-  const loading = formLoading || Boolean(prefillToken && prefillToken !== completedPrefill);
+  const fragment = new URLSearchParams(hash.slice(1));
+  const emailChallengeId = initialRole === 'student' ? fragment.get('verify') : null;
+  const verificationCode = emailChallengeId ? fragment.get('code') : null;
+  const resumeRequest = useRef(null);
+  const [completedVerification, setCompletedVerification] = useState(null);
+  const [emailVerification, setEmailVerification] = useState(null);
+  const [verificationError, setVerificationError] = useState('');
+  const resumingVerification = Boolean(emailChallengeId && locationKey !== completedVerification);
+  const loading = formLoading || resumingVerification;
 
   useEffect(() => {
-    if (!prefillToken) return;
+    if (!emailChallengeId) return;
     if (window.location.hash === hash) {
       window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
     }
-
-    if (prefillRequest.current?.token !== prefillToken) {
-      prefillRequest.current = { token: prefillToken, promise: getTemporarySignInDetails(prefillToken) };
+    if (resumeRequest.current?.key !== locationKey) {
+      resumeRequest.current = {
+        key: locationKey,
+        promise: submitLoginOtp('resume-student', { challengeId: emailChallengeId }),
+      };
     }
     let active = true;
-    prefillRequest.current.promise.then((details) => {
+    resumeRequest.current.promise.then((details) => {
       if (!active) return;
-      if (details.role === initialRole || (allowRoleSwitch && STAFF_ROLES.some(({ id }) => id === details.role))) {
-        fillSignInDetails(details);
-      } else {
-        setError('Open the sign-in link from your email to use the correct sign-in page.');
-      }
+      setVerificationError('');
+      setEmailVerification({ key: locationKey, code: /^\d{6}$/.test(verificationCode ?? '') ? verificationCode : '' });
+      setChallenge(details);
     }).catch((err) => {
-      if (active) setError(err.message);
+      if (!active) return;
+      setVerificationError(err.status === 400
+        ? 'This link can’t reopen your sign-in. Open it in the browser where you entered your password, or start signing in again.'
+        : err.message);
     }).finally(() => {
-      if (active) {
-        prefillRequest.current = null;
-        setCompletedPrefill(prefillToken);
-      }
+      if (active) setCompletedVerification(locationKey);
     });
     return () => { active = false; };
-  }, [prefillToken, hash, allowRoleSwitch, initialRole, fillSignInDetails, setError]);
+  }, [emailChallengeId, verificationCode, hash, locationKey, setChallenge]);
 
   useEffect(() => {
     if (loginSuccess) {
@@ -190,8 +193,15 @@ useEffect(() => {
               <span className="eyebrow-line" />
             </div>
 
-            {challenge ? <LoginOtpForm initialChallenge={challenge} role={role} onSuccess={finishLogin}
-              onBack={() => setChallenge(null)} submitClass="submit-btn" /> : <>
+            {verificationError && <div className="alert alert-error" role="alert">{verificationError}</div>}
+            {resumingVerification ? <p role="status">Opening your verification step…</p> :
+              challenge ? <LoginOtpForm key={emailVerification?.key ?? challenge.challengeId} initialChallenge={challenge}
+                initialCode={emailVerification?.code} role={role} onSuccess={finishLogin} onResend={(details) => setChallenge({ ...details, role })}
+                onBack={() => {
+                  setChallenge(null);
+                  setEmailVerification(null);
+                  setVerificationError('');
+                }} submitClass="submit-btn" /> : <>
             <h2 className="panel-title">
               {mode === 'login' ? 'Welcome Back' : 'Create Account'}
             </h2>

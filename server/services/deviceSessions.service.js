@@ -277,15 +277,15 @@ async function refreshSession(req, presented) {
   return result;
 }
 
-async function checkAccessSession(decoded, req, touch = false) {
+async function checkAccessSession(decoded, req, touch = false, db = pool) {
   if (!decoded?.id || decoded.type !== 'access' || !isUuid(decoded.sid)) return null;
   await ensureLoginSchema();
-  const { rows: [session] } = await pool.query(`SELECT s.device_id, s.authentication_method, u.email, ${sessionDeadline()} AS deadline
+  const { rows: [session] } = await db.query(`SELECT s.device_id, s.authentication_method, u.email, ${sessionDeadline()} AS deadline
     FROM account_sessions s JOIN users u ON u.id = s.user_id
     WHERE s.id = $1 AND s.user_id = $2 AND s.ended_at IS NULL AND ${sessionDeadline()} > now()`, [decoded.sid, decoded.id]);
   if (!session || !usableSession(session.authentication_method, session.email, req)) return null;
   if (touch) {
-    const { rows: [updated] } = await pool.query(`UPDATE account_sessions s SET last_active_at = now() FROM users u
+    const { rows: [updated] } = await db.query(`UPDATE account_sessions s SET last_active_at = now() FROM users u
       WHERE s.id = $1 AND u.id = s.user_id AND s.ended_at IS NULL AND ${sessionDeadline()} > now()
       RETURNING ${sessionDeadline()} AS deadline`, [decoded.sid]);
     if (!updated) return null;

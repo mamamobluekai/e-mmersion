@@ -15,6 +15,7 @@ import TeacherDashboard from '../pages/dashboards/teacherDashboard/TeacherDashbo
 import StudentDashboard from '../pages/dashboards/studentDashboard/studentDashboard';
 import SupervisorDashboard from '../pages/dashboards/supervisorDashboard/SupervisorDashboard';
 import SetPassword from '../pages/SetPassword/SetPassword';
+import EmailActivation from '../pages/SetPassword/EmailActivation';
 import ForgotPassword from '../pages/ForgotPassword/ForgotPassword';
 import { getLoginPage, needsPasswordSetup } from '../config/login';
 
@@ -123,6 +124,7 @@ function AppRoutes() {
       <Route path="/admin/login" element={<MaintenanceAware><AdminLogin onAuthSuccess={login} /></MaintenanceAware>} />
       <Route path="/register" element={<Navigate to="/login" replace />} />
       <Route path="/set-password" element={<MaintenanceAware><SetPassword /></MaintenanceAware>} />
+      <Route path="/activate-account" element={<MaintenanceAware><EmailActivation /></MaintenanceAware>} />
       <Route path="/forgot-password" element={<MaintenanceAware><ForgotPassword /></MaintenanceAware>} />
 
       <Route path="/dashboard">

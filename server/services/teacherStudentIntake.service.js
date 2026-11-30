@@ -38,7 +38,8 @@ function teacherReviewScope(student, teacher, period = null) {
 }
 
 // Filter the archived revision in its own period. A new submission or a new
-// school period stays in the current working list.
+// school period stays in the current working list. Deployment databases can
+// store the saved revision as a timestamp or as text.
 function finishedRecordFilter(student, account, submission, teacher) {
   return `NOT EXISTS (
     SELECT 1 FROM teacher_finished_student_records finished
@@ -46,7 +47,7 @@ function finishedRecordFilter(student, account, submission, teacher) {
       AND finished.immersion_period_id = ${account}.immersion_period_id AND finished.archived_at IS NOT NULL
       AND finished.submission_id = ${submission}.id
       AND lower(trim(${submission}.status)) = 'approved'
-      AND finished.submission_version IS NOT DISTINCT FROM ${submission}.updated_at::text
+      AND finished.submission_version::text IS NOT DISTINCT FROM ${submission}.updated_at::text
   )`;
 }
 

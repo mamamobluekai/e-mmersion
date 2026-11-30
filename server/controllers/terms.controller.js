@@ -8,27 +8,29 @@ const pool = require('../db');
 // answers 200, which keeps a double click (or a retried request after a slow
 // response) from looking like a failure to the client.
 //
-// The user id comes from the verified token, never from the request body, so a
-// caller cannot record acceptance on somebody else's behalf.
+async function saveTermsAcceptance(db, userId) {
+  const { rows: [user] } = await db.query(
+    `UPDATE users
+     SET terms_accepted = true,
+         terms_accepted_at = COALESCE(terms_accepted_at, CURRENT_TIMESTAMP),
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1
+     RETURNING id, terms_accepted, terms_accepted_at`,
+    [userId],
+  );
+  return user;
+}
+
 const acceptTerms = async (req, res) => {
   try {
-    const result = await pool.query(
-      `UPDATE users
-       SET terms_accepted = true,
-           terms_accepted_at = COALESCE(terms_accepted_at, CURRENT_TIMESTAMP),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1
-       RETURNING id, terms_accepted, terms_accepted_at`,
-      [req.user.id]
-    );
-
-    if (result.rows.length === 0) {
+    const user = await saveTermsAcceptance(pool, req.user.id);
+    if (!user) {
       // verifyToken already rejects a missing account, so this only fires if the
       // row disappears between the auth check and this update.
       return res.status(404).json({ error: 'User not found.' });
     }
 
-    const { terms_accepted, terms_accepted_at: acceptedAt } = result.rows[0];
+    const { terms_accepted, terms_accepted_at: acceptedAt } = user;
 
     res.json({
       message: 'Terms and Agreement accepted.',
@@ -41,4 +43,4 @@ const acceptTerms = async (req, res) => {
   }
 };
 
-module.exports = { acceptTerms };
+module.exports = { acceptTerms, saveTermsAcceptance };

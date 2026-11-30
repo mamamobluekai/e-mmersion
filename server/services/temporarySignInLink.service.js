@@ -1,11 +1,13 @@
 const { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } = require('node:crypto');
 const pool = require('../db');
 const { comparePassword } = require('../utils/hashPassword');
+const { withAccount } = require('./deviceSessions.service');
 
 const tokenKey = () => createHmac('sha256', process.env.JWT_SECRET).update('temporary-sign-in-link:v1').digest();
 // The namespace separates these digests from password reset tokens, which
 // require an unprefixed 64-character hex value.
 const storedToken = (token) => `temporary-sign-in:${createHash('sha256').update(token).digest('hex')}`;
+const claimedToken = (token, browser) => `activation-setup:${createHmac('sha256', browser).update(token).digest('hex')}`;
 
 async function issueTemporarySignInLink(user, password, db = pool) {
   if (!user.id || !process.env.JWT_SECRET) return null;
@@ -22,7 +24,7 @@ async function issueTemporarySignInLink(user, password, db = pool) {
   return rowCount ? token : null;
 }
 
-async function redeemTemporarySignInLink(token) {
+async function withActivationLink(token, browser, claim, operation) {
   if (typeof token !== 'string' || !/^(?:[a-f0-9]{2}){29,100}$/.test(token) || !process.env.JWT_SECRET) return null;
 
   let password;
@@ -35,13 +37,28 @@ async function redeemTemporarySignInLink(token) {
     return null;
   }
 
-  const { rows: [account] } = await pool.query(`
-    DELETE FROM password_reset_tokens AS link USING users AS account
-    WHERE link.token = $1 AND link.user_id = account.id AND link.expires_at > LOCALTIMESTAMP
-      AND account.status = 'pending_activation' AND account.temporary_password_expires_at > CURRENT_TIMESTAMP
-    RETURNING account.email, account.role, account.password`, [storedToken(token)]);
-  if (!account || !await comparePassword(password, account.password)) return null;
-  return { email: account.email, role: account.role, password };
+  const setupKey = claimedToken(token, browser);
+  const keys = claim ? [setupKey, storedToken(token)] : [setupKey];
+  const { rows: [owner] } = await pool.query('SELECT user_id FROM password_reset_tokens WHERE token = ANY($1)', [keys]);
+  if (!owner) return null;
+
+  return withAccount(owner.user_id, async (db, user) => {
+    const { rows: [link] } = await db.query(`SELECT id, token,
+      (EXTRACT(EPOCH FROM expires_at - LOCALTIMESTAMP) * 1000)::bigint AS remaining_ms FROM password_reset_tokens
+      WHERE user_id = $1 AND token = ANY($2) AND expires_at > LOCALTIMESTAMP`, [user.id, keys]);
+    if (!link || user.status !== 'pending_activation' || !(new Date(user.temporary_password_expires_at) > new Date())
+      || !await comparePassword(password, user.password)) return null;
+
+    const result = await operation(db, user, link);
+    if (!claim || result?.error || result?.blocked) return result;
+    if (link.token === setupKey) return { ...result, maxAge: Number(link.remaining_ms) };
+
+    // Keep the original credential claimable only by the browser that first opened it.
+    const { rows: [claimed] } = await db.query(`UPDATE password_reset_tokens
+      SET token = $1, expires_at = LEAST(expires_at, LOCALTIMESTAMP + interval '30 minutes')
+      WHERE id = $2 RETURNING (EXTRACT(EPOCH FROM expires_at - LOCALTIMESTAMP) * 1000)::integer AS remaining_ms`, [setupKey, link.id]);
+    return { ...result, maxAge: claimed.remaining_ms };
+  });
 }
 
-module.exports = { issueTemporarySignInLink, redeemTemporarySignInLink };
+module.exports = { issueTemporarySignInLink, withActivationLink };

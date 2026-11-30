@@ -556,6 +556,30 @@ const getMe = async (req, res) => {
   }
 };
 
+async function activateAccount(db, user, passwordHash) {
+  const { rows: [activated] } = await db.query(
+    `UPDATE users
+     SET password = $1,
+         status = CASE WHEN $3 = 'student' THEN 'active' ELSE 'approved' END,
+         temporary_password_expires_at = NULL,
+         login_security_version = login_security_version + 1,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $2
+       AND role = $3
+       AND status = 'pending_activation'
+       AND terms_accepted = TRUE
+       AND temporary_password_expires_at > CURRENT_TIMESTAMP
+     RETURNING id, email, role, status, terms_accepted, skip_splash_screen`,
+    [passwordHash, user.id, user.role],
+  );
+  if (activated) {
+    await db.query(`DELETE FROM password_reset_tokens WHERE user_id = $1
+      AND (token LIKE 'temporary-sign-in:%' OR token LIKE 'activation-setup:%')`, [user.id]);
+    await db.query('DELETE FROM login_otp_verifications WHERE user_id = $1', [user.id]);
+  }
+  return activated;
+}
+
 const setActivationPassword = async (req, res) => {
   try {
     if (!supportsTemporaryActivation(req.user.role)) {
@@ -563,28 +587,15 @@ const setActivationPassword = async (req, res) => {
     }
 
     const { password, confirmPassword } = req.body;
-    const problem = validatePassword(password);
+    const problem = validatePassword(password) || validateConfirmation(password, confirmPassword);
     if (problem) return res.status(400).json({ error: problem });
 
-    const mismatch = validateConfirmation(password, confirmPassword);
-    if (mismatch) return res.status(400).json({ error: mismatch });
-
-    const result = await pool.query(
-      `UPDATE users
-       SET password = $1,
-           status = CASE WHEN $3 = 'student' THEN 'active' ELSE 'approved' END,
-           temporary_password_expires_at = NULL,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $2
-         AND role = $3
-         AND status = 'pending_activation'
-         AND terms_accepted = TRUE
-         AND temporary_password_expires_at > CURRENT_TIMESTAMP
-       RETURNING id, email, role, status, terms_accepted, skip_splash_screen`,
-      [await hashPassword(password), req.user.id, req.user.role],
-    );
-
-    if (result.rows.length === 0) {
+    const passwordHash = await hashPassword(password);
+    const activated = await deviceSessions.withAccount(req.user.id, async (db, user) => {
+      if (user.role !== req.user.role || !await deviceSessions.checkAccessSession(req.user, req, false, db)) return null;
+      return activateAccount(db, user, passwordHash);
+    });
+    if (!activated) {
       return res.status(403).json({
         error: `Your activation session has expired or your account is no longer awaiting activation. Ask your ${['teacher', 'coordinator'].includes(req.user.role) ? 'administrator' : 'coordinator'} to resend the credentials.`,
       });
@@ -593,9 +604,9 @@ const setActivationPassword = async (req, res) => {
     res.json({
       message: 'Password set successfully. Your account is active.',
       user: {
-        ...result.rows[0],
-        terms_accepted: Boolean(result.rows[0].terms_accepted),
-        skip_splash_screen: Boolean(result.rows[0].skip_splash_screen),
+        ...activated,
+        terms_accepted: Boolean(activated.terms_accepted),
+        skip_splash_screen: Boolean(activated.skip_splash_screen),
         must_change_password: false,
       },
     });
@@ -657,7 +668,7 @@ const logout = async (req, res) => {
 };
 
 module.exports = {
-  completeLogin, loginAccessBlock,
+  completeLogin, loginAccessBlock, activateAccount,
   registerStudent,
   login,
   refreshAccessToken,
