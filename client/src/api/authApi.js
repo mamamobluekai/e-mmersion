@@ -25,7 +25,7 @@ async function fetchJsonOrThrow(url, options) {
   } catch (err) {
     // Already a mapped API error - rethrow as-is rather than running its
     // friendly text through the rules a second time.
-    if (err && err.code !== undefined && err.status) throw err;
+    if (err?.status) throw err;
     const { message, code } = mapErrorResponse({ error: err.message });
     throw Object.assign(new Error(message), { code, cause: err });
   }
@@ -71,32 +71,28 @@ export async function registerUser(payload) {
   });
 }
 
-export async function forgotPassword(email) {
-  const url = `${API_BASE}/users/forgot-password`;
-  return fetchJsonOrThrow(url, {
+async function postPasswordRecovery(action, body) {
+  await ensureCsrfToken();
+  return fetchJsonOrThrow(`${API_BASE}/users/${action}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: withCsrf({ 'Content-Type': 'application/json' }),
     credentials: 'include',
-    body: JSON.stringify({ email }),
+    body: JSON.stringify(body),
   });
 }
 
-export async function resetPassword(payload) {
-  const url = `${API_BASE}/users/reset-password`;
-  return fetchJsonOrThrow(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify(payload),
-  });
+export function forgotPassword(email) {
+  return postPasswordRecovery('forgot-password', { email });
 }
 
-export async function verifyResetToken(token) {
-  const url = `${API_BASE}/users/verify-reset-token`;
-  return fetchJsonOrThrow(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({ token }),
-  });
+export function getTemporarySignInDetails(token) {
+  return postPasswordRecovery('activation/sign-in-details', { token });
+}
+
+export function resetPassword(payload) {
+  return postPasswordRecovery('reset-password', payload);
+}
+
+export function verifyResetToken(token) {
+  return postPasswordRecovery('verify-reset-token', { token });
 }

@@ -5,6 +5,8 @@ const { loadExcludedDates } = require('../../utils/immersionDays');
 const { createNotification, ensureNotificationSchema, emitToUser } = require('../../services/notification.service');
 const { getStudentSchedules, getStudentSchedulesByStudent } = require('../teacherControllers/immersionSchedule.controller');
 const { attendanceCredit, roundHours } = require('../../services/studentPlacementHours');
+const { loadPlacementProgress } = require('../../services/studentPlacementProgress.service');
+const { sendSpreadsheetExport } = require('../../services/spreadsheetExport.service');
 const { getIO } = require('../../sockets');
 const { getActiveDocumentTypes, ensureRequirementReviewSchema } = require('./regexes/requirementsHelpers');
 const {
@@ -95,7 +97,7 @@ const eligibleStudents = `
   LEFT JOIN partner_institutions preference ON preference.id = s.preferred_partner_institution_id
   WHERE s.archived_at IS NULL AND u.role = 'student' AND ${activeAccount}
     AND lower(sr.status) = 'approved' AND sr.progress = 100
-    AND u.immersion_period_id = $1
+    AND u.immersion_period_id = $1 AND sr.immersion_period_id = $1
     AND ($2::text[] IS NULL OR lower(btrim(s.track_strand)) = ANY($2::text[]))
     AND NOT EXISTS (
       SELECT 1 FROM unnest($5::int[]) required(document_type_id)
@@ -136,11 +138,11 @@ const availableForAssignment = `
       AND member.deployment_ended_on > member.deployment_started_on
   )`;
 
-function endpoint(handler) {
+function endpoint(handler, respond = (res, data) => res.json(data)) {
   return async (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     try {
-      res.json(await handler(req));
+      return respond(res, await handler(req));
     } catch (error) {
       if (error.status) return res.status(error.status).json({ error: error.message });
       if (error.constraint === 'uq_partner_student_open_assignment') {
@@ -154,6 +156,114 @@ function endpoint(handler) {
     }
   };
 }
+
+const { coordinatorWorkingStudent, coordinatorWorkingBatch } = require('../../utils/coordinatorArchiveScope');
+
+const monitoringRoster = `
+  SELECT tb.id AS batch_id, tb.batch_label, pi.id AS partner_id, pi.name AS partner_name,
+    COALESCE(dr.immersion_period_id, tb.immersion_period_id) AS period_id,
+    s.id AS student_id, s.user_id, s.student_number, s.track_strand,
+    concat_ws(' ', s.first_name, NULLIF(s.middle_name, ''), s.last_name, NULLIF(s.suffix, '')) AS student_name,
+    COALESCE(member.deployment_started_on::text, dr.confirmed_schedule->>'start') AS starts_on
+  FROM deployment_requests dr
+  JOIN teacher_batches tb ON tb.id = dr.teacher_batch_id AND tb.archived_at IS NULL
+  JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
+  JOIN teacher_batch_students member ON member.teacher_batch_id = tb.id
+  JOIN students s ON s.id = member.student_id AND s.archived_at IS NULL
+  WHERE dr.coordinator_id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'
+    AND (member.deployment_ended_on IS NULL OR member.deployment_ended_on > $2::date)
+    AND ${coordinatorWorkingStudent('s.id', 'COALESCE(dr.immersion_period_id, tb.immersion_period_id)', '$1')}
+`;
+const monitoringPageSize = 25;
+const monitoringExportLimit = 2000;
+
+async function readMonitoringRoster(req, today, { limit, offset = 0 }) {
+  const { search = '', batchId, partnerId } = req.query;
+  requireThat(typeof search === 'string' && search.length <= 150, 'Choose valid monitoring filters.');
+  const selectedBatch = batchId == null ? null : positiveId(batchId);
+  const selectedPartner = partnerId == null ? null : positiveId(partnerId);
+  const { rows: [result] } = await pool.query(`
+    WITH roster AS MATERIALIZED (${monitoringRoster}),
+    matching AS MATERIALIZED (
+      SELECT * FROM roster
+      WHERE ($3::int IS NULL OR batch_id = $3)
+        AND ($4::int IS NULL OR partner_id = $4)
+        AND ($5 = '' OR strpos(lower(student_name), lower($5)) > 0
+          OR strpos(lower(COALESCE(student_number, '')), lower($5)) > 0)
+    ), paged AS (
+      SELECT * FROM matching ORDER BY lower(student_name), student_id, batch_id LIMIT $6 OFFSET $7
+    ), deployments AS (
+      SELECT DISTINCT batch_id, batch_label, partner_id, partner_name FROM roster
+    )
+    SELECT (SELECT count(*)::int FROM matching) AS total,
+      COALESCE((SELECT jsonb_agg(paged ORDER BY lower(student_name), student_id, batch_id) FROM paged), '[]') AS placements,
+      COALESCE((SELECT jsonb_agg(deployments ORDER BY partner_name, batch_label, batch_id) FROM deployments), '[]') AS deployments
+  `, [req.user.id, today, selectedBatch, selectedPartner, search.trim(), limit, offset]);
+  return result;
+}
+
+function monitoringStatus(student, today) {
+  if (student.hours.required > 0 && student.hours.remaining === 0) return 'Hours complete';
+  if (student.starts_on && student.starts_on > today) return 'Scheduled';
+  if (!student.attendance.total) return 'Schedule unavailable';
+  return 'In progress';
+}
+
+async function loadMonitoringProgress(placements, today) {
+  const students = await loadPlacementProgress(placements, { today, usePlacementPeriod: true });
+  return students.map((student) => ({ ...student, placement_status: monitoringStatus(student, today) }));
+}
+
+const monitorDeployedStudents = endpoint(async (req) => {
+  const { page = '1' } = req.query;
+  requireThat(typeof page === 'string' && /^[1-9]\d{0,5}$/.test(page), 'Choose a valid page.');
+  const today = nowInManilaDateOnly();
+  const offset = (Number(page) - 1) * monitoringPageSize;
+  const result = await readMonitoringRoster(req, today, { limit: monitoringPageSize, offset });
+  const students = await loadMonitoringProgress(result.placements, today);
+  return { students, deployments: result.deployments, total: result.total, pageSize: monitoringPageSize, today };
+});
+
+const monitoringReport = {
+  sheetName: 'Deployed Student Progress',
+  filename: 'deployed-student-progress',
+  columns: [
+    ['Student', 30, (row) => row.student_name],
+    ['Student Number', 18, (row) => row.student_number],
+    ['Strand', 20, (row) => row.track_strand],
+    ['Partner Institution', 34, (row) => row.partner_name],
+    ['Deployment', 26, (row) => row.batch_label],
+    ['Placement Status', 22, (row) => row.placement_status],
+    ['Hours Credited', 17, (row) => row.hours.credited],
+    ['Hours Required', 17, (row) => row.hours.required || null],
+    ['Hours Remaining', 19, (row) => row.hours.required ? row.hours.remaining : null],
+    ['Attendance Days Completed', 28, (row) => row.attendance.completed],
+    ['Attendance Days Scheduled', 28, (row) => row.attendance.total],
+    ['Documentation Reviewed', 25, (row) => row.documentation.completed],
+    ['Documentation Expected', 25, (row) => row.documentation.total],
+    ['Requirements Approved', 24, (row) => row.requirements.approved],
+    ['Requirements Total', 20, (row) => row.requirements.total],
+  ],
+};
+
+const exportDeployedStudents = endpoint(async (req) => {
+  const { format = 'xlsx' } = req.query;
+  requireThat(format === 'xlsx' || format === 'csv', 'Choose Excel or CSV as the export format.');
+  const today = nowInManilaDateOnly();
+  const result = await readMonitoringRoster(req, today, { limit: monitoringExportLimit });
+  requireThat(result.total <= monitoringExportLimit, 'The report exceeds 2,000 placements. Narrow your filters and try again.', 422);
+  return { students: await loadMonitoringProgress(result.placements, today), format };
+}, (res, { students, format }) => sendSpreadsheetExport(res, monitoringReport, students, format));
+
+const monitorDeploymentStudent = endpoint(async (req) => {
+  const batchId = positiveId(req.params.batchId);
+  const studentId = positiveId(req.params.studentId);
+  const today = nowInManilaDateOnly();
+  const { rows } = await pool.query(`${monitoringRoster} AND tb.id = $3 AND s.id = $4`, [req.user.id, today, batchId, studentId]);
+  requireThat(rows.length, 'Student placement not found.', 404);
+  const [student] = await loadPlacementProgress(rows, { detailed: true, today, usePlacementPeriod: true });
+  return { student, today };
+});
 
 async function transaction(operation) {
   const client = await pool.connect();
@@ -1075,6 +1185,8 @@ const listDeploymentBatches = endpoint(async (req) => {
     WHERE coordinator_id = $1 AND creation_key IS NOT NULL
   ), live AS (
     ${requestDetails} JOIN batches batch ON batch.id = dr.coordinator_batch_id
+    LEFT JOIN teacher_batches archive_placement ON archive_placement.id = dr.teacher_batch_id
+    WHERE ${coordinatorWorkingBatch('batch.id', 'COALESCE(dr.immersion_period_id, archive_placement.immersion_period_id)', '$1')}
   ), deployments AS (
     SELECT request.coordinator_batch_id AS batch_id, request.id AS request_id, request.partner_name, request.teacher_name,
       request.supervisor_name, request.status, request.confirmed_schedule,
@@ -1096,7 +1208,9 @@ const listDeploymentBatches = endpoint(async (req) => {
       (archived.partner_deployment->>'attendance_count')::int, true
     FROM archive_deployment_requests archived
     JOIN batches batch ON batch.id = (archived.partner_deployment->>'coordinator_batch_id')::int
+    JOIN archive_periods retirement ON retirement.id = archived.archive_period_id
     WHERE NOT EXISTS (SELECT 1 FROM live WHERE id = archived.original_request_id)
+      AND ${coordinatorWorkingBatch('batch.id', 'retirement.immersion_period_id', '$1')}
   )
   SELECT batch.id, batch.batch_number, batch.created_at,
     deployment.request_id, deployment.partner_name, deployment.teacher_name, deployment.supervisor_name,
@@ -1344,7 +1458,8 @@ const studentAssignments = endpoint(async (req) => {
     ) END AS deployment_summary,
     EXISTS (SELECT 1 FROM users u JOIN student_requirement_submissions sr ON sr.user_id = u.id AND sr.student_id = s.id
       WHERE u.id = s.user_id AND u.role = 'student' AND ${activeAccount} AND s.archived_at IS NULL
-        AND u.immersion_period_id = dr.immersion_period_id AND lower(sr.status) = 'approved' AND sr.progress = 100
+        AND u.immersion_period_id = dr.immersion_period_id AND sr.immersion_period_id = dr.immersion_period_id
+        AND lower(sr.status) = 'approved' AND sr.progress = 100
         AND NOT EXISTS (SELECT 1 FROM unnest($2::int[]) required(document_type_id)
           WHERE NOT EXISTS (SELECT 1 FROM student_requirement_statuses review
             WHERE review.submission_id = sr.id AND review.document_type_id = required.document_type_id AND review.status = 'APPROVED')
@@ -1749,7 +1864,7 @@ const listMakeupWorkdays = endpoint(async (req) => {
   const deployment = rows.find((row) => row.teacher_batch_id === batchId);
   requireThat(!batchId || deployment, 'Deployment not found.', 404);
   const { rows: workdays } = await pool.query(`
-    SELECT r.id, r.workdays::text[] AS workdays, r.reason,
+    SELECT r.id, r.teacher_batch_id, r.workdays::text[] AS workdays, r.reason,
       concat_ws(' ', s.first_name, s.last_name) AS student_name, pi.name AS partner_name
     FROM student_makeup_workdays r
     JOIN students s ON s.id = r.student_id
@@ -1836,6 +1951,7 @@ module.exports = {
   resubmit, decideCounterproposal, proposeAmendment, decideAmendment, cancel, proposalCandidates, candidates, updateRoster,
   assignmentCandidates, studentAssignments, submitStudentAssignments, reviewStudentAssignments,
   createDeploymentBatch, listDeploymentBatches, deploymentBatchRoster,
+  monitorDeployedStudents, monitorDeploymentStudent, exportDeployedStudents,
   requestReassignment, reviewReassignment, listReassignmentRequests,
   adjustStudentHours, listStudentHoursAdjustments,
   listMakeupWorkdays, scheduleMakeupWorkdays,

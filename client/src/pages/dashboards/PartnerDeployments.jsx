@@ -1192,16 +1192,18 @@ function SupervisorRequests({ result, selected, requestId, mutate, refresh, busy
   </>;
 }
 
-export function SupervisorApprovedDeployments({ search = '' }) {
+export function SupervisorApprovedDeployments({ search = '', requestIds }) {
   const [params, setParams] = useSearchParams();
   const [refresh, setRefresh] = useDeploymentRefresh();
   const { action, clearAction, mutate } = useDeploymentAction('supervisor', setRefresh);
   const requestId = params.get('request');
+  const outsideBatch = requestId && requestIds && !requestIds.has(Number(requestId));
   const partnerId = params.get('partner');
   const list = useDeploymentData('supervisor', partnerId ? `?${query({ partner: partnerId })}` : '', refresh);
-  const detail = useDeploymentData('supervisor', requestId ? `/${encodeURIComponent(requestId)}` : null, refresh);
+  const detail = useDeploymentData('supervisor', requestId && !outsideBatch ? `/${encodeURIComponent(requestId)}` : null, refresh);
   const term = search.trim().toLowerCase();
   const approved = (list.data?.requests || []).filter((request) => approvedRequestStatuses.includes(request.status) &&
+    (!requestIds || requestIds.has(request.id)) &&
     [request.partner_name, request.industry, request.reference].some((value) => value?.toLowerCase().includes(term)))
     .sort((first, second) => Date.parse(second.submitted_at) - Date.parse(first.submitted_at));
   const request = detail.data?.request || approved.find(({ id }) => String(id) === requestId);
@@ -1221,7 +1223,10 @@ export function SupervisorApprovedDeployments({ search = '' }) {
       {approved.map((item) => <SupervisorProposalCard key={item.id} request={item} onOpen={selectRequest} busy={action.busy} />)}
     </div> : <p className={styles.supervisorEmpty}>{term ? 'No approved deployments match your search.' :
       partnerId ? 'This institution has no approved deployments.' : 'No approved deployments yet.'}</p>}</LoadState>
-    {requestId && <DeploymentDialog key={requestId} className={styles.supervisorDetailDialog}
+    {outsideBatch && <p className={styles.notice}>This deployment is outside the selected batch.{' '}
+      <button type="button" className={styles.secondary} onClick={() => selectRequest(null)}>Clear deployment link</button>
+    </p>}
+    {requestId && !outsideBatch && <DeploymentDialog key={requestId} className={styles.supervisorDetailDialog}
       title={request ? `${request.partner_name} · ${request.reference}` : 'Deployment details'}
       busy={action.busy} onClose={() => selectRequest(null)}>
       <DeploymentActionFeedback action={action} onRefresh={() => { clearAction(); setRefresh((value) => value + 1); }} />

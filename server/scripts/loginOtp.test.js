@@ -3,6 +3,7 @@ const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const jwt = require('jsonwebtoken');
+const xlsx = require('xlsx');
 
 test('email OTP, trusted devices, and Admin session controls', async () => {
   const database = new URL(process.env.LOGIN_OTP_TEST_DATABASE_URL || 'postgresql://127.0.0.1/wim_login_otp_test');
@@ -19,12 +20,17 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
   const pool = require('../db');
   const mailer = require('../utils/mailer');
   const { hashPassword } = require('../utils/hashPassword');
+  const { getApprovalRecipient } = require('../services/approvalLink.service');
+  const { resendTemporaryPassword } = require('../services/studentActivation.service');
   const { nowInManilaDateOnly } = require('../utils/manilaDate');
   const { ensureLoginSchema } = require('../services/deviceSessions.service');
   const { initializeSocket, getIO } = require('../sockets');
   const app = require('../app');
   const mail = new Map();
+  const rejectedDelivery = new Set();
+  mailer.mailConfigError = () => null;
   mailer.sendMail = async ({ to, subject, text }) => {
+    if (rejectedDelivery.has(to)) return { sent: false, reason: 'Fixture delivery rejected.' };
     mail.set(`${to}:${subject}`, text);
     return { sent: true };
   };
@@ -40,17 +46,21 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
   function browser(agent = 'Mozilla/5.0 (Windows NT 10.0) Chrome/144.0') {
     const cookies = new Map();
     let csrf;
-    async function request(path, { method = 'GET', body, token } = {}) {
+    async function request(path, { method = 'GET', body, token, download = false } = {}) {
       const headers = { 'User-Agent': agent, Cookie: [...cookies.values()].join('; ') };
       if (token) headers.Authorization = `Bearer ${token}`;
       if (csrf) headers['X-CSRF-Token'] = csrf;
-      if (body) headers['Content-Type'] = 'application/json';
+      const multipart = body instanceof FormData;
+      if (body && !multipart) headers['Content-Type'] = 'application/json';
       const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, {
-        method, headers, body: body && JSON.stringify(body),
+        method, headers, body: multipart ? body : body && JSON.stringify(body),
       });
       for (const value of response.headers.getSetCookie()) {
         const pair = value.split(';')[0];
         cookies.set(pair.split('=')[0], pair);
+      }
+      if (download && response.ok) {
+        return { status: response.status, headers: response.headers, data: Buffer.from(await response.arrayBuffer()) };
       }
       const data = await response.json();
       csrf = data.csrfToken || csrf;
@@ -123,7 +133,14 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
     const adminToken = clients.admin.token;
     const adminClient = clients.admin.client;
     const adminRequest = (path, method) => adminClient.request(`/admin/login-activity${path}`, { method, token: adminToken });
+    const downloadActivity = (query, format) => {
+      const params = new URLSearchParams(query);
+      params.set('format', format);
+      return adminClient.request(`/admin/login-activity?${params}`, { token: adminToken, download: true });
+    };
     assert.equal((await client.request('/admin/login-activity', { token })).status, 403);
+    assert.equal((await client.request('/admin/login-activity?format=xlsx', { token })).status, 403);
+    assert.equal((await adminRequest('?format=pdf')).status, 400);
     const ownDevices = await clients.supervisor.client.request('/users/security/devices', { token: clients.supervisor.token });
     assert.equal(ownDevices.status, 200, ownDevices.data.error);
     const [ownDevice] = ownDevices.data.devices;
@@ -203,6 +220,25 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
     assert.equal(differentDate.status, 200, differentDate.data.error);
     assert.deepEqual(differentDate.data.entries, []);
 
+    filterQuery.set('from', today);
+    filterQuery.set('to', today);
+    // Add enough matching events to span two table pages.
+    await pool.query(`INSERT INTO account_login_events (user_id, event_type, otp_status, info)
+      SELECT $1, 'login', 'verified', '{}'::jsonb FROM generate_series(1, 26)`, [user.id]);
+    const paged = await adminRequest(`?${filterQuery}`);
+    assert.equal(paged.data.entries.length, 25);
+    assert.equal(paged.data.hasMore, true);
+    filterQuery.set('page', '2');
+    const csv = await downloadActivity(filterQuery, 'csv');
+    assert.equal(csv.status, 200);
+    assert.match(csv.headers.get('content-type'), /^text\/csv/);
+    assert.match(csv.headers.get('content-disposition'), /login-activity-\d{4}-\d{2}-\d{2}\.csv/);
+    assert.equal(csv.headers.get('cache-control'), 'private, no-store');
+    const [header, ...rows] = csv.data.toString('utf8').trim().split('\r\n');
+    assert.match(header, /"Sign-in Time \(PHT\)"/);
+    assert.equal(rows.length, filtered.data.entries.length + 26);
+    assert.ok(rows.every((row) => row.includes(`"${user.email}","student"`) && row.includes('"Successful","Verified"')));
+
     const devicesPath = `?view=devices&role=student&search=${encodeURIComponent(user.email)}`;
     const devices = await adminRequest(devicesPath);
     assert.equal(devices.status, 200, devices.data.error);
@@ -210,6 +246,14 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
     const [device] = devices.data.entries;
     assert.equal(device.user_id, user.id);
     assert.equal(device.browser, 'Chrome');
+    const devicesFile = await downloadActivity(devicesPath.slice(1), 'xlsx');
+    assert.match(devicesFile.headers.get('content-type'), /^application\/vnd.openxmlformats-officedocument.spreadsheetml.sheet/);
+    const deviceWorkbook = xlsx.read(devicesFile.data);
+    const [savedDevice] = xlsx.utils.sheet_to_json(deviceWorkbook.Sheets['Trusted Devices']);
+    assert.equal(savedDevice.Email, user.email);
+    assert.equal(savedDevice.Browser, device.browser);
+    assert.ok(savedDevice['Trust Last Used (PHT)']);
+    assert.ok(savedDevice['Expires (PHT)']);
     const expiredDevices = await adminRequest(`?view=devices&search=${encodeURIComponent(clients.coordinator.user.email)}`);
     assert.equal(expiredDevices.status, 200, expiredDevices.data.error);
     assert.deepEqual(expiredDevices.data.entries, []);
@@ -223,6 +267,10 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
     assert.equal(active.status, 200, active.data.error);
     assert.equal(active.data.entries.length, 1);
     assert.equal(active.data.entries[0].browser, 'Firefox');
+    const sessionsFile = await downloadActivity(sessionsPath.slice(1), 'csv');
+    const [sessionsHeader, sessionsRow] = sessionsFile.data.toString('utf8').trim().split('\r\n');
+    assert.match(sessionsHeader, /"Last Active \(PHT\)","Expires \(PHT\)"/);
+    assert.ok(sessionsRow.includes('"Firefox"'));
     assert.equal((await adminRequest(`/${user.id}/sessions/${active.data.entries[0].id}`, 'DELETE')).status, 200);
     const ended = await adminRequest(sessionsPath);
     assert.equal(ended.status, 200, ended.data.error);
@@ -239,10 +287,16 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
     }
     assert.equal((await verify(client, nextId, valid)).status, 400);
     assert.equal((await login(client, user)).status, 429);
-    const flagged = await adminRequest(`?view=suspicious&search=${encodeURIComponent(user.email)}&otpStatus=failed`);
+    const flaggedQuery = new URLSearchParams({ view: 'suspicious', search: user.email, otpStatus: 'failed' });
+    const flagged = await adminRequest(`?${flaggedQuery}`);
     assert.equal(flagged.status, 200, flagged.data.error);
     assert.ok(flagged.data.entries.some((entry) => entry.flags.includes('otp_attempt_limit')));
     assert.ok(flagged.data.entries.some((entry) => entry.flags.includes('unfamiliar_session_replacement')));
+    const flaggedFile = await downloadActivity(flaggedQuery, 'xlsx');
+    const flaggedWorkbook = xlsx.read(flaggedFile.data);
+    const savedFlags = xlsx.utils.sheet_to_json(flaggedWorkbook.Sheets['Flagged Activity']);
+    assert.equal(savedFlags.length, flagged.data.entries.length);
+    assert.ok(savedFlags.every((row) => row['Security Flags'] && row['OTP Status'] === 'Failed'));
     const ordinary = await adminRequest(`?view=suspicious&search=${encodeURIComponent(admin.email)}`);
     assert.equal(ordinary.status, 200, ordinary.data.error);
     assert.deepEqual(ordinary.data.entries, []);
@@ -319,6 +373,228 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
     await pool.query("UPDATE account_sessions SET expires_at = now() - interval '1 second' WHERE id = $1", [cappedSessionId]);
     assert.equal((await demoClient.request('/users/me', { token: capped.data.accessToken })).status, 401);
     assert.equal((await demoClient.request('/users/refresh', { method: 'POST' })).status, 401);
+
+    const staffRequest = (path, method, body) => adminClient.request(`/admin${path}`, { method, body, token: adminToken });
+    const resendStaff = (email) => staffRequest('/upload/resend-credentials', 'POST', { email });
+    const staffMail = (user) => mail.get(`${user.email}:Your Work Immersion ${user.role} login credentials`);
+    const temporaryPassword = (user) => staffMail(user)?.match(/Temporary password: (.+)/)?.[1];
+    const signInLinkToken = (user) => staffMail(user)?.match(/#sign-in=([a-f0-9]+)/)?.[1];
+    const newStaff = [];
+    for (const role of ['teacher', 'coordinator']) {
+      const manualEmail = `manual-${role}-${suffix}@example.com`;
+      const manual = await staffRequest('/users', 'POST', { role, email: manualEmail, employeeId: `M-${role}-${suffix}`,
+        firstName: 'Manual', lastName: 'Staff', department: 'Senior High School', position: role });
+      assert.equal(manual.status, 201, manual.data.error);
+      ids.push(manual.data.user.id);
+      assert.equal(manual.data.emailSent, true);
+      assert.equal(manual.data.user.status, 'pending_activation');
+      assert.equal(manual.data.user.password, undefined);
+      assert.equal(manual.data.temporaryPassword, undefined);
+      assert.match(staffMail(manual.data.user), /\/login\/teacherandCoordinator/);
+      newStaff.push(manual.data.user);
+
+      const bulkEmail = `bulk-${role}-${suffix}@example.com`;
+      if (role === 'coordinator') rejectedDelivery.add(bulkEmail);
+      const sheet = xlsx.utils.json_to_sheet([{
+        [role === 'teacher' ? 'Employee ID' : 'Coordinator ID']: `B-${role}-${suffix}`, 'First Name': 'Bulk',
+        'Last Name': 'Staff', Email: bulkEmail, Department: 'Senior High School', Position: role,
+      }]);
+      const workbook = xlsx.utils.book_new();
+      xlsx.utils.book_append_sheet(workbook, sheet, 'Staff');
+      const form = new FormData();
+      form.append('file', new Blob([xlsx.write(workbook, { type: 'buffer', bookType: 'xlsx' })],
+        { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'staff.xlsx');
+      const upload = await staffRequest(`/upload/${role}s`, 'POST', form);
+      assert.equal(upload.status, 200, upload.data.error);
+      assert.equal(upload.data.results.success, 1);
+      assert.equal(upload.data.results.credentialsSent, role === 'teacher' ? 1 : 0);
+      assert.equal(upload.data.results.emailFailures, role === 'coordinator' ? 1 : 0);
+      const { rows: [uploaded] } = await pool.query('SELECT id, email, role, status FROM users WHERE email = $1', [bulkEmail]);
+      ids.push(uploaded.id);
+      assert.equal(uploaded.status, 'pending_activation');
+      rejectedDelivery.delete(bulkEmail);
+      if (role === 'coordinator') {
+        assert.equal(upload.data.results.emailErrors[0].email, bulkEmail);
+        assert.equal((await resendStaff(bulkEmail)).data.emailSent, true);
+      }
+      newStaff.push(uploaded);
+    }
+    const pendingStaff = await staffRequest(`/upload/staff?statusGroup=pending&search=${suffix}`, 'GET');
+    assert.equal(pendingStaff.status, 200, pendingStaff.data.error);
+    assert.equal(pendingStaff.data.pagination.total, newStaff.length);
+    assert.deepEqual(pendingStaff.data.users.map(({ id }) => id).sort(), newStaff.map(({ id }) => id).sort());
+    assert.ok(pendingStaff.data.users.every((user) => user.needs_password_setup && !Object.hasOwn(user, 'password')));
+    const coordinators = await staffRequest(`/upload/staff?role=coordinator&statusGroup=pending&search=${suffix}&limit=1&page=2`, 'GET');
+    assert.equal(coordinators.data.pagination.total, 2);
+    assert.equal(coordinators.data.users.length, 1);
+    assert.equal(coordinators.data.users[0].role, 'coordinator');
+    for (const staff of newStaff) {
+      const staffBrowser = browser();
+      await staffBrowser.init();
+      const directoryResend = () => staffRequest(`/users/${staff.id}/resend-approval`, 'POST', {});
+      const setAccess = (status) => staffRequest(`/users/${staff.id}/status`, 'PATCH', { status });
+      const redeemLink = (token) => staffBrowser.request('/users/activation/sign-in-details', { method: 'POST', body: { token } });
+      assert.equal((await directoryResend()).status, 409);
+      if (staff === newStaff[0]) {
+        const previousPassword = temporaryPassword(staff);
+        const previousToken = signInLinkToken(staff);
+        assert.equal((await setAccess('disapproved')).status, 200);
+        assert.equal((await resendStaff(staff.email)).status, 404);
+        const inactive = await staffRequest(`/upload/staff?search=${encodeURIComponent(staff.email)}`, 'GET');
+        assert.deepEqual(inactive.data.users, []);
+        const enabled = await setAccess('approved');
+        assert.equal(enabled.status, 200, enabled.data.error);
+        assert.equal(enabled.data.user.status, 'pending_activation');
+        assert.match(enabled.data.message, /Upload Users/);
+        assert.equal(temporaryPassword(staff), previousPassword);
+        const olderRequest = await getApprovalRecipient(staff.id);
+        assert.equal((await staffRequest('/upload/resend-credentials', 'POST', { id: staff.id })).data.emailSent, true);
+        assert.notEqual(temporaryPassword(staff), previousPassword);
+        assert.equal((await resendTemporaryPassword(olderRequest, staff.role)).superseded, true);
+        assert.ok(previousToken);
+        assert.equal((await redeemLink(previousToken)).status, 400);
+        assert.equal((await login(staffBrowser, staff, previousPassword)).status, 401);
+      }
+      if (staff.role === 'coordinator') {
+        rejectedDelivery.add(staff.email);
+        try {
+          const failedResend = await resendStaff(staff.email);
+          assert.equal(failedResend.status, 200, failedResend.data.error);
+          assert.equal(failedResend.data.emailSent, false);
+          assert.match(failedResend.data.message, /previous temporary password is unchanged/);
+        } finally {
+          rejectedDelivery.delete(staff.email);
+        }
+      }
+      const initialPassword = temporaryPassword(staff);
+      assert.ok(initialPassword);
+      const signInUrl = new URL(staffMail(staff).match(/https?:\/\/\S+/)[0]);
+      assert.equal(signInUrl.pathname, '/login/teacherandCoordinator');
+      assert.equal(signInUrl.searchParams.get('role'), staff.role);
+      const linkToken = signInLinkToken(staff);
+      assert.ok(linkToken);
+      assert.equal(linkToken.includes(initialPassword), false);
+      const prefilled = await redeemLink(linkToken);
+      assert.equal(prefilled.status, 200, prefilled.data.error);
+      assert.deepEqual(prefilled.data, { email: staff.email, password: initialPassword, role: staff.role });
+      assert.equal((await redeemLink(linkToken)).status, 400);
+      const { rows: [expiry] } = await pool.query('SELECT temporary_password_expires_at FROM users WHERE id = $1', [staff.id]);
+      assert.ok(expiry.temporary_password_expires_at.getTime() > Date.now() + 71 * 3600_000);
+      const activationChallenge = await challenge(staffBrowser, staff, ` ${initialPassword} \n`);
+      const activationLogin = await verify(staffBrowser, activationChallenge, codeFor(staff.email));
+      assert.equal(activationLogin.status, 200, activationLogin.data.error);
+      assert.equal(activationLogin.data.user.must_change_password, true);
+      const activationToken = activationLogin.data.accessToken;
+      const request = (path, method, body) => staffBrowser.request(path, { token: activationToken, method, body });
+      assert.equal((await request('/users/me')).status, 403);
+      if (staff === newStaff[0]) {
+        const pendingSession = await request('/users/session');
+        assert.equal(pendingSession.status, 200);
+        assert.deepEqual(pendingSession.data.account, { id: staff.id, status: 'pending_activation', terms_accepted: false });
+      }
+      const permanent = { password: 'Fixture!Permanent#2026', confirmPassword: 'Fixture!Permanent#2026' };
+      assert.equal((await request('/users/activation/set-password', 'POST', permanent)).status, 403);
+      assert.equal((await request('/users/terms/accept', 'POST')).status, 200);
+      if (staff === newStaff[0]) {
+        const agreedSession = await request('/users/session');
+        assert.equal(agreedSession.status, 200);
+        assert.deepEqual(agreedSession.data.account, { id: staff.id, status: 'pending_activation', terms_accepted: true });
+      }
+      const passwordSet = await request('/users/activation/set-password', 'POST', permanent);
+      assert.equal(passwordSet.status, 200, passwordSet.data.error);
+      assert.equal(passwordSet.data.user.status, 'approved');
+      assert.equal(passwordSet.data.user.must_change_password, false);
+      if (staff === newStaff[0]) {
+        const activeSession = await request('/users/session');
+        assert.equal(activeSession.status, 200);
+        assert.deepEqual(activeSession.data.account, { id: staff.id, status: 'approved', terms_accepted: true });
+      }
+      const activeStaff = await staffRequest(`/upload/staff?statusGroup=active&search=${encodeURIComponent(staff.email)}`, 'GET');
+      assert.equal(activeStaff.data.users[0]?.id, staff.id);
+      assert.equal(activeStaff.data.users[0]?.needs_password_setup, false);
+      assert.equal((await request('/users/me')).status, 200);
+      if (staff === newStaff[0]) {
+        const archivePath = `/users/${staff.id}/archive`;
+        const search = `search=${encodeURIComponent(staff.email)}`;
+        const removed = await staffRequest(archivePath, 'PATCH', { archived: true });
+        assert.equal(removed.status, 200, removed.data.error);
+        assert.equal(removed.data.changed, true);
+        assert.equal((await staffRequest(archivePath, 'PATCH', { archived: true })).data.changed, false);
+        assert.equal((await request('/users/me')).status, 403);
+        assert.equal((await setAccess('approved')).status, 409);
+        assert.deepEqual((await staffRequest(`/users?${search}`, 'GET')).data.users, []);
+        const archive = await staffRequest(`/users?archive=true&${search}`, 'GET');
+        assert.equal(archive.data.users[0]?.id, staff.id);
+        assert.ok(archive.data.users[0].admin_archived_at);
+        assert.equal((await staffRequest(`/users/${staff.id}`, 'DELETE')).status, 404);
+        for (const format of ['csv', 'xlsx']) {
+          const file = await adminClient.request(`/admin/users/export?archive=true&${search}&format=${format}`, {
+            token: adminToken, download: true,
+          });
+          assert.equal(file.status, 200, file.data.error);
+          assert.match(file.headers.get('Content-Disposition'), new RegExp(`\\.${format}"$`));
+          const workbook = xlsx.read(file.data, { type: 'buffer' });
+          const [row, extra] = xlsx.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
+          assert.equal(row.Email, staff.email);
+          assert.equal(row.Status, 'Archived');
+          assert.equal(row.Password, undefined);
+          assert.equal(extra, undefined);
+        }
+        const restored = await staffRequest(archivePath, 'PATCH', { archived: false });
+        assert.equal(restored.status, 200, restored.data.error);
+        assert.equal((await staffRequest(`/users?${search}`, 'GET')).data.users[0]?.status, 'disapproved');
+        assert.deepEqual((await staffRequest(`/users?archive=true&${search}`, 'GET')).data.users, []);
+        assert.equal((await setAccess('approved')).status, 200);
+        assert.equal((await request('/users/me')).status, 401);
+      }
+      assert.equal((await resendStaff(staff.email)).status, 404);
+      assert.equal((await directoryResend()).status, 409);
+      assert.equal((await setAccess('disapproved')).status, 200);
+      assert.equal((await request('/users/me')).status, 403);
+      const reactivated = await setAccess('approved');
+      assert.equal(reactivated.status, 200, reactivated.data.error);
+      assert.equal(reactivated.data.user.status, 'approved');
+      assert.equal(mail.has(`${staff.email}:You're approved - sign in to the Work Immersion app`), false);
+    }
+
+    const studentAccess = await account('student');
+    const studentBrowser = browser();
+    await studentBrowser.init();
+    const studentChallenge = await challenge(studentBrowser, studentAccess);
+    const studentSession = await verify(studentBrowser, studentChallenge, codeFor(studentAccess.email));
+    assert.equal(studentSession.status, 200, studentSession.data.error);
+    const studentToken = studentSession.data.accessToken;
+    const studentStatus = (status) => staffRequest(`/users/${studentAccess.id}/status`, 'PATCH', { status });
+    assert.equal((await studentStatus('disapproved')).status, 200);
+    assert.equal((await studentBrowser.request('/users/me', { token: studentToken })).status, 403);
+    assert.equal((await studentStatus('approved')).status, 200);
+    assert.equal((await studentBrowser.request('/users/me', { token: studentToken })).status, 401);
+    assert.equal((await studentBrowser.request('/users/refresh', { method: 'POST' })).status, 401);
+
+    const periodPath = '/immersion/periods';
+    const blankPeriod = await staffRequest(periodPath, 'POST', {});
+    assert.equal(blankPeriod.status, 400);
+    assert.match(blankPeriod.data.error, /period name/i);
+    const periodName = `Period ${suffix}`;
+    const createdPeriod = await staffRequest(periodPath, 'POST', {
+      period_name: periodName, academic_year: '2030-2031', semester: 'First',
+      start_date: '2030-07-01', end_date: '2030-07-31', is_active: false,
+    });
+    assert.equal(createdPeriod.status, 201, createdPeriod.data.error);
+    const savedPeriod = createdPeriod.data.period;
+    try {
+      assert.equal(savedPeriod.period_name, periodName);
+      assert.equal(savedPeriod.start_date, '2030-07-01');
+      const invalidEdit = await staffRequest(`${periodPath}/${savedPeriod.id}`, 'PUT', { period_name: '' });
+      assert.equal(invalidEdit.status, 400);
+      const editedPeriod = await staffRequest(`${periodPath}/${savedPeriod.id}`, 'PUT', { semester: 'Second' });
+      assert.equal(editedPeriod.status, 200, editedPeriod.data.error);
+      assert.equal(editedPeriod.data.period.semester, 'Second');
+      assert.equal(editedPeriod.data.period.period_name, periodName);
+      assert.equal(editedPeriod.data.period.start_date, '2030-07-01');
+    } finally {
+      await pool.query('DELETE FROM immersion_periods WHERE id = $1', [savedPeriod.id]);
+    }
 
     const { sid: adminSessionId } = jwt.decode(adminToken);
     await pool.query("UPDATE account_sessions SET last_active_at = now() - interval '16 minutes' WHERE id = $1", [adminSessionId]);

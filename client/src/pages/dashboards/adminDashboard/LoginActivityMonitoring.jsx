@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
-import { getAdminLoginActivity, updateAdminLoginAccess } from '../../../api/adminApi';
+import { ChevronLeft, ChevronRight, Download, Search } from 'lucide-react';
+import { exportAdminLoginActivity, getAdminLoginActivity, updateAdminLoginAccess } from '../../../api/adminApi';
 import ConfirmModal from '../../../components/admin/ConfirmModal';
+import { useToast } from '../../../components/admin/toastContext';
 import styles from './LoginActivityMonitoring.module.css';
 
 const views = { activity: 'All activity', suspicious: 'Flagged activity', sessions: 'Active sessions', devices: 'Trusted devices' };
@@ -22,6 +23,7 @@ function SelectFilter({ label, name, value, options, onChange }) {
 }
 
 export default function LoginActivityMonitoring() {
+  const { showToast } = useToast();
   const [view, setView] = useState('activity');
   const [filters, setFilters] = useState(initialFilters);
   const [search, setSearch] = useState('');
@@ -31,6 +33,8 @@ export default function LoginActivityMonitoring() {
   const [notice, setNotice] = useState('');
   const [confirm, setConfirm] = useState(null);
   const [actionError, setActionError] = useState('');
+  const [exportFormat, setExportFormat] = useState('xlsx');
+  const [exporting, setExporting] = useState(false);
   const isHistory = view === 'activity' || view === 'suspicious';
   const action = view === 'sessions' ? 'Terminate session' : 'Revoke trust';
   const enteredSearch = filters.search.trim();
@@ -81,15 +85,41 @@ export default function LoginActivityMonitoring() {
     setRevision((current) => current + 1);
   }
 
+  async function exportResults() {
+    if (exporting || invalidRange || !result?.entries.length) return;
+    setExporting(true);
+    try {
+      await exportAdminLoginActivity(params, exportFormat);
+    } catch (err) {
+      showToast(err.message || 'Could not export login activity.', 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return <section className={styles.page} aria-labelledby="login-activity-title">
     <header className={styles.header}>
       <h1 id="login-activity-title">Login Activity Monitoring</h1>
       <p>Review sign-ins, manage active sessions, and revoke trusted devices. Times are in Philippine time.</p>
     </header>
-    <nav className={styles.views} aria-label="Login activity views">
-      {Object.entries(views).map(([id, label]) => <button key={id} type="button" aria-pressed={view === id}
-        onClick={() => { setView(id); setNotice(''); setPage(1); }}>{label}</button>)}
-    </nav>
+    <div className={styles.toolbar}>
+      <nav className={styles.views} aria-label="Login activity views">
+        {Object.entries(views).map(([id, label]) => <button key={id} type="button" aria-pressed={view === id}
+          onClick={() => { setView(id); setNotice(''); setPage(1); }}>{label}</button>)}
+      </nav>
+      <div className={styles.exportGroup}>
+        <select className={styles.exportSelect} aria-label="Export format" value={exportFormat}
+          onChange={(event) => setExportFormat(event.target.value)} disabled={exporting}>
+          <option value="xlsx">Excel (.xlsx)</option>
+          <option value="csv">CSV (.csv)</option>
+        </select>
+        <button className={styles.exportButton} type="button" disabled={exporting || invalidRange || !result?.entries.length}
+          onClick={exportResults} aria-busy={exporting}>
+          <Download size={16} aria-hidden="true" />
+          {exporting ? 'Exporting…' : 'Export'}
+        </button>
+      </div>
+    </div>
     <div className={styles.panel}>
       {view === 'suspicious' && <p className={styles.message}>Security flags indicate activity that may need review.</p>}
       <form className={styles.filters} role="search" aria-label="Filter login activity"

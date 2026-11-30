@@ -149,7 +149,7 @@ async function lockPeriod(client, id) {
 }
 
 async function createImmersionPeriod(input, createdBy) {
-  const period = validatedPeriod(input);
+  const period = await validatedPeriod(input);
   return periodTransaction(async (client) => {
     await assertNoOverlap(client, period);
     const { rows: [created] } = await client.query(`
@@ -163,7 +163,7 @@ async function createImmersionPeriod(input, createdBy) {
 async function updateImmersionPeriod(id, input) {
   return periodTransaction(async (client) => {
     const current = await lockPeriod(client, id);
-    const period = validatedPeriod(input, current);
+    const period = await validatedPeriod(input, current);
     await assertNoOverlap(client, period, id);
     const { rows: [updated] } = await client.query(`
       UPDATE immersion_periods SET ${PERIOD_FIELDS.map((key, i) => key + ' = $' + (i + 1)).join(', ')},
@@ -179,8 +179,9 @@ async function deleteImmersionPeriod(id) {
     const { rows: [linked] } = await client.query(`
       SELECT EXISTS (SELECT 1 FROM users WHERE immersion_period_id = $1)
           OR EXISTS (SELECT 1 FROM teacher_batches WHERE immersion_period_id = $1)
-          OR EXISTS (SELECT 1 FROM deployment_requests WHERE immersion_period_id = $1) AS has_records`, [id]);
-    requireThat(!linked.has_records, 'This period has linked accounts, batches, or deployments. Archive it after it ends to preserve its history.', 409);
+          OR EXISTS (SELECT 1 FROM deployment_requests WHERE immersion_period_id = $1)
+          OR EXISTS (SELECT 1 FROM student_requirement_submissions WHERE immersion_period_id = $1) AS has_records`, [id]);
+    requireThat(!linked.has_records, 'This period has linked accounts, batches, deployments, or requirements. Archive it after it ends to preserve its history.', 409);
     await client.query('DELETE FROM immersion_periods WHERE id = $1', [id]);
   });
 }

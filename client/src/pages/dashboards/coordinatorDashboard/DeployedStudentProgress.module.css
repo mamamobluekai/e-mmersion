@@ -1,0 +1,102 @@
+.page {
+  composes: page from './StudentApprovals.module.css';
+  min-width: 0;
+}
+
+.header {
+  composes: pageHeader from './StudentApprovals.module.css';
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+}
+
+.panel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--about-border);
+  border-radius: 16px;
+  background: #fff;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--about-border);
+}
+
+.filters label {
+  display: grid;
+  flex: 1 1 230px;
+  gap: 5px;
+  min-width: 0;
+  max-width: 360px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.filters input, .filters select, .button {
+  box-sizing: border-box;
+  min-height: 40px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--about-border);
+  border-radius: 9px;
+  background: #fff;
+  color: var(--about-ink);
+  font: inherit;
+}
+
+.filters input, .filters select { width: 100%; font-weight: 400; }
+.searchField { position: relative; display: flex; align-items: center; }
+.searchField svg { position: absolute; left: 12px; color: var(--about-muted); pointer-events: none; }
+.searchField input { padding-left: 37px; }
+.button { cursor: pointer; font-size: 0.875rem; font-weight: 600; }
+.button:hover:not(:disabled) { color: var(--about-maroon); border-color: var(--about-maroon); }
+.button:disabled { opacity: 0.55; cursor: default; }
+
+.tableScroll { overflow-x: auto; }
+.table { width: 100%; min-width: 830px; border-collapse: collapse; text-align: left; }
+.workdayTable { min-width: 440px; }
+.table :is(th, td) { padding: 13px 19px; border-bottom: 1px solid #f0e7e9; font-size: 0.875rem; }
+.table thead th { background: var(--about-blush); color: var(--about-ink); }
+.table tbody tr:hover { background: #fdfafb; }
+.table small { display: block; margin-top: 4px; color: var(--about-muted); font-size: 0.8125rem; font-weight: 400; }
+.hours { min-width: 133px; }
+.hours progress { display: block; width: 100%; max-width: 140px; height: 8px; margin: 7px 0; accent-color: var(--about-maroon); }
+.hours .placementStatus[data-status="Hours complete"] { color: #166534; font-weight: 600; }
+.hours .placementStatus[data-status="Scheduled"] { color: #854d0e; }
+.studentLink { padding: 0; border: 0; background: transparent; color: var(--about-maroon); text-align: left; font: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.documentationStatus { text-transform: capitalize; }
+
+.footer, .pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.footer { justify-content: space-between; padding: 12px 20px; color: var(--about-muted); font-size: 0.875rem; }
+.state { margin: 0; padding: 32px 20px; text-align: center; color: var(--about-muted); }
+.state p, .error p { margin: 0 0 8px; }
+.state strong + p { margin: 6px 0 0; }
+.detailMeta, .muted { color: #596579; }
+.detailMeta { margin: 0 0 16px; }
+.detailStats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 0 0 23px; }
+.detailStats div { padding: 12px; border: 1px solid #eadde0; border-radius: 10px; background: #fff7f8; }
+.detailStats dt { margin: 0 0 6px; font-size: 0.875rem; }
+.detailStats dd { margin: 0; font-size: 0.875rem; font-weight: 650; }
+.detailStats dd.muted { margin-top: 4px; font-weight: 400; }
+.detailHeading { margin: 0 0 10px; }
+.checklist { margin-bottom: 18px; }
+.checklist summary { cursor: pointer; font-weight: 650; }
+.checklist ul { margin: 8px 0 0; padding-left: 20px; }
+.checklist li { margin-block: 5px; font-size: 0.875rem; }
+.checklist strong { margin-left: 8px; }
+.error { color: #8b1e2d; }
+
+.page :is(input, select, button, [tabindex]):focus-visible {
+  outline: 3px solid #be8c3f;
+  outline-offset: 2px;
+}
+
+@media (max-width: 540px) {
+  .filters { padding-inline: 12px; }
+  .filters label { max-width: none; }
+  .footer { padding-inline: 12px; }
+}

@@ -2,6 +2,7 @@ const xlsx = require('xlsx');
 const pool = require('../../db');
 const { parseSheetRows } = require('../../utils/excelUpload');
 const { validateStaffAccount, findStaffEmailConflicts, insertPendingStaff } = require('../../services/staffAccount.service');
+const staffActivation = require('../../services/studentActivation.service');
 
 // Example workbooks so an admin always has the exact column layout the importer
 // expects, plus a "Read me" sheet describing every field.
@@ -38,7 +39,7 @@ const TEMPLATE_SPECS = {
     notes: [
       'Keep the header row exactly as shown; extra columns are ignored.',
       'Accepted header aliases: "Employee No", "Given Name", "Surname", "Designation", "Contact Number".',
-      'Replace the sample row before uploading. New accounts start as pending and receive a password setup link after approval.',
+      'Replace the sample row. Each new user gets an email with a temporary password.',
     ],
   },
   coordinators: {
@@ -73,7 +74,7 @@ const TEMPLATE_SPECS = {
     notes: [
       'Keep the header row exactly as shown; extra columns are ignored.',
       'Accepted header aliases: "Employee ID", "Given Name", "Surname", "Designation", "Contact Number".',
-      'Replace the sample row before uploading. New accounts start as pending and receive a password setup link after approval.',
+      'Replace the sample row. Each new user gets an email with a temporary password.',
     ],
   },
 };
@@ -139,6 +140,7 @@ function uploadStaffExcel(type, role) {
         return { rowNumber: row.rowNumber, ...validateStaffAccount({ ...row, employeeId }, role, { bulk: true }) };
       });
       const results = { success: 0, failed: 0, errors: [] };
+      const created = [];
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
@@ -158,6 +160,7 @@ function uploadStaffExcel(type, role) {
             results.errors.push({ row: rowNumber, error: result.error });
           } else {
             results.success += 1;
+            created.push({ ...result, rowNumber });
           }
           await client.query('RELEASE SAVEPOINT staff_row');
         }
@@ -170,9 +173,17 @@ function uploadStaffExcel(type, role) {
       }
 
       results.failed = results.errors.length;
+      let credentialsSent = 0;
+      const emailErrors = [];
+      for (const { user, temporaryPassword, rowNumber } of created) {
+        const delivery = await staffActivation.sendTemporaryPasswordEmail(user, temporaryPassword);
+        if (delivery.emailSent) credentialsSent += 1;
+        else emailErrors.push({ row: rowNumber, email: user.email, error: delivery.emailError });
+      }
       return res.json({
-        message: `Upload complete. ${results.success} ${type} added, ${results.failed} failed.`,
-        results,
+        message: `Upload complete. ${results.success} ${type} added, ${results.failed} failed. Sign-in emails sent: ${credentialsSent}.` +
+          (emailErrors.length ? ` Emails that could not be sent: ${emailErrors.length}. Resend them from Upload Users.` : ''),
+        results: { ...results, credentialsSent, emailFailures: emailErrors.length, emailErrors },
       });
     } catch (error) {
       console.error('Staff Excel upload error:', error);

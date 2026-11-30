@@ -43,6 +43,7 @@ app.disable('x-powered-by');
 // clickjacking). Replaces the default `helmet()` call so the CSP is explicit.
 app.use(securityHeaders);
 app.use(cors(corsOptions));
+app.post(['/api/coordinator/teacher/finished-records', '/api/coordinator/immersion-archive'], express.json({ limit: '256kb' }));
 app.use(express.json({ limit: '10kb' }));
 app.use(express.urlencoded({ extended: false, limit: '10kb' }));
 app.use(cookieParser());

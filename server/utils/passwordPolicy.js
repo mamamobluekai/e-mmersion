@@ -17,10 +17,11 @@
 // produced by hashing, so no submitted password can match it, and the account is
 // additionally gated by status = 'pending' at login.
 const NO_PASSWORD_SENTINEL = '!no-password-set-yet!';
+const MIN_PASSWORD_LENGTH = 12;
 
 // What the user is told when a password fails.
 function getPasswordRequirements() {
-  return 'Password must be at least 8 characters and include an uppercase letter, a lowercase letter, and a number.';
+  return `Password must be at least ${MIN_PASSWORD_LENGTH} characters and include an uppercase letter, a lowercase letter, and a number.`;
 }
 
 /**
@@ -31,12 +32,12 @@ function validatePassword(password) {
     return 'Password is required.';
   }
 
-  if (password.length < 8) {
-    return 'Password must be at least 8 characters.';
+  if (Array.from(password).length < MIN_PASSWORD_LENGTH) {
+    return `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
   }
 
-  if (password.length > 128) {
-    return 'Password must be 128 characters or fewer.';
+  if (Buffer.byteLength(password, 'utf8') > 72) {
+    return 'Password must be 72 bytes or fewer. Some characters use more than one byte.';
   }
 
   if (!/[a-z]/.test(password)) {

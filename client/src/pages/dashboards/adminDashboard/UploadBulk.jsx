@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   Upload,
@@ -39,7 +39,7 @@ const UPLOAD_TYPES = [
     title: 'Coordinators',
     icon: ShieldCheck,
     description:
-      'Add work immersion coordinators in bulk. New accounts stay pending until you approve them.',
+      'Add work immersion coordinators in bulk and email them temporary passwords.',
     required: [
       'Coordinator ID',
       'First Name',
@@ -61,6 +61,7 @@ const EMPTY_STATE = {
   success: 0,
   failed: 0,
   errors: [],
+  emailErrors: [],
 };
 
 function UploadCard({ config, state, onSelectFile, onClear, onUpload }) {
@@ -188,7 +189,7 @@ function UploadCard({ config, state, onSelectFile, onClear, onUpload }) {
             </span>
           ) : (
             <span className={styles.resultHint}>
-              Accounts are created as pending after a successful upload.
+              Each new user gets an email with a temporary password.
             </span>
           )}
         </div>
@@ -221,7 +222,17 @@ function UploadCard({ config, state, onSelectFile, onClear, onUpload }) {
           </div>
         )}
 
-        {state.success > 0 && state.errors.length === 0 && (
+        {state.emailErrors.length > 0 && (
+          <div className={styles.errorList} role="alert">
+            <div className={styles.errorListHeader}>Accounts created with email delivery issues</div>
+            <ul>{state.emailErrors.map(({ row, email, error }) => <li key={email}>
+              <span className={styles.errorRow}>Row {row}</span>{email} · {error}{' '}
+              <Link to="/dashboard/admin/upload-users" state={{ resendEmail: email }}>Find account to resend email</Link>
+            </li>)}</ul>
+          </div>
+        )}
+
+        {state.success > 0 && state.errors.length === 0 && state.emailErrors.length === 0 && (
           <div className={styles.successNote}>
             <CheckCircle2 size={16} />
             {state.success} account{state.success === 1 ? '' : 's'} created
@@ -258,13 +269,13 @@ export default function UploadBulk() {
 
     try {
       const { message = 'Upload complete.', results } = await upload(file);
-      const { success, failed, errors } = results;
+      const { success, failed, errors, emailErrors = [] } = results;
       setStates((prev) => ({
         ...prev,
-        [key]: { ...EMPTY_STATE, message, success, failed, errors },
+        [key]: { ...EMPTY_STATE, message, success, failed, errors, emailErrors },
       }));
 
-      const type = success === 0 ? 'error' : failed > 0 ? 'warning' : 'success';
+      const type = success === 0 ? 'error' : failed > 0 || emailErrors.length > 0 ? 'warning' : 'success';
       showToast(message, type);
     } catch (err) {
       const requestError = err.message || 'Could not upload the workbook.';

@@ -2,6 +2,7 @@ import { mapErrorResponse } from '../utils/errors';
 import { withCsrf, methodNeedsCsrf, ensureCsrfToken } from '../utils/csrf';
 import { reportMaintenance } from './maintenanceApi';
 import { API_BASE } from '../config/api';
+import { downloadReport } from './downloadReport';
 
 async function fetchJsonOrThrow(url, options = {}) {
   // Every mutating admin call must echo the CSRF token itself rather than
@@ -82,9 +83,19 @@ export async function loginAdmin(credentials) {
   });
 }
 
+function loginActivityParams(filters) {
+  return new URLSearchParams(Object.entries(filters).filter(([, value]) => value !== ''));
+}
+
 export function getAdminLoginActivity(filters, signal) {
-  const params = new URLSearchParams(Object.entries(filters).filter(([, value]) => value !== ''));
+  const params = loginActivityParams(filters);
   return fetchJsonOrThrow(`${API_BASE}/admin/login-activity?${params}`, { headers: authHeaders(), signal });
+}
+
+export function exportAdminLoginActivity(filters, format) {
+  const params = loginActivityParams(filters);
+  params.delete('page');
+  return downloadReport('/admin/login-activity', params, 'login-activity', format, localStorage.getItem('wim-token'));
 }
 
 export function updateAdminLoginAccess(view, userId, id) {
@@ -132,6 +143,19 @@ export async function createUser(user) {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(user),
+  });
+}
+
+export function getStaffUploadAccounts(params) {
+  const query = new URLSearchParams(params);
+  return fetchJsonOrThrow(`${API_BASE}/admin/upload/staff?${query}`, { headers: authHeaders() });
+}
+
+export function resendStaffCredentials(id) {
+  return fetchJsonOrThrow(`${API_BASE}/admin/upload/resend-credentials`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ id }),
   });
 }
 
@@ -377,8 +401,16 @@ export async function disapproveStaff(id) {
   return fetchJsonOrThrow(`${API_BASE}/admin/staff/${id}/disapprove`, { method: 'PUT', headers: authHeaders() });
 }
 
-export async function deleteUser(id) {
-  return fetchJsonOrThrow(`${API_BASE}/admin/users/${id}`, { method: 'DELETE', headers: authHeaders() });
+export function setUserArchived(id, archived) {
+  return fetchJsonOrThrow(`${API_BASE}/admin/users/${id}/archive`, {
+    method: 'PATCH',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ archived }),
+  });
+}
+
+export function exportUserDirectory(params, format) {
+  return downloadReport('/admin/users/export', params, 'user-directory', format, localStorage.getItem('wim-token'));
 }
 
 export function getUploadTemplateUrl(type = 'teachers') {

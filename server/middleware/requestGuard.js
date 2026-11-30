@@ -28,6 +28,9 @@ const NEVER_BLOCK_PATHS = [
   /^\/api\/documentation(\/|$)/,
 ];
 
+const PASSWORD_INPUT_PATH = /^\/api\/(?:users\/(?:login(?:\/(?:student|teacher|coordinator|supervisor))?|register|reset-password|activation\/set-password|profile\/password)|admin\/(?:login|admins|profile\/password|users\/\d+\/reset-password))\/?$/;
+const PASSWORD_FIELDS = new Set(['password', 'currentPassword', 'newPassword', 'confirmPassword']);
+
 function pathIsExempt(req) {
   const path = req.path || req.originalUrl || '';
   return NEVER_BLOCK_PATHS.some((re) => re.test(path));
@@ -35,10 +38,16 @@ function pathIsExempt(req) {
 
 function requestGuard(req, res, next) {
   // Only inspect methods/parts that can carry attacker-controlled input.
+  const body = typeof req.body === 'object' && req.body ? req.body : {};
+  // These fields are compared or hashed as opaque values. A valid password
+  // can contain characters that resemble query syntax, such as a hash sign.
+  const inspectedBody = PASSWORD_INPUT_PATH.test(req.path)
+    ? Object.fromEntries(Object.entries(body).filter(([key]) => !PASSWORD_FIELDS.has(key)))
+    : body;
   const payload = {
     ...(req.params || {}),
     ...(req.query || {}),
-    ...(typeof req.body === 'object' && req.body ? req.body : {}),
+    ...inspectedBody,
   };
 
   const findings = detectInjection(payload);

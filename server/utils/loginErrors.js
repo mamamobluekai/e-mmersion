@@ -56,7 +56,7 @@ function sendLoginError(res, code, detail, extra) {
     },
     WRONG_PASSWORD: {
       status: 401,
-      message: 'That password is incorrect. Try again, or use "Forgot password" to reset it.',
+      message: 'That password is incorrect. If you received a temporary password, use the newest sign-in email. If you already set your own password, use "Forgot password".',
     },
     WRONG_ROLE_ADMIN: {
       status: 401,
@@ -80,7 +80,7 @@ function sendLoginError(res, code, detail, extra) {
     },
     TEMPORARY_PASSWORD_EXPIRED: {
       status: 403,
-      message: 'Your temporary password has expired. Ask your coordinator to resend your student login credentials.',
+      message: (d) => `Your temporary password has expired. Ask your ${['teacher', 'coordinator'].includes(d?.role) ? 'administrator' : 'coordinator'} to resend your login credentials.`,
     },
     ACCOUNT_LOCKED: {
       status: 429,

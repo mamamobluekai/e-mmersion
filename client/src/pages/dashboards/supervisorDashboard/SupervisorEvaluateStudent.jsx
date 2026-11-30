@@ -16,7 +16,7 @@ import {
   getStudentEvaluation,
   getSupervisorEvaluationStudents,
 } from '../../../api/evaluationApi';
-import { evaluationCategories, restoreEvaluationRatings, STUDENT_RATING_SCALE as RATING_SCALE } from '../../../utils/evaluationCategories';
+import { evaluationCategories, isStudentStarRating, restoreEvaluationRatings, STUDENT_RATING_SCALE as RATING_SCALE } from '../../../utils/evaluationCategories';
 import { StarRating } from '../../../components/shared/StarRating';
 import styles from './SupervisorEvaluateStudent.module.css';
 
@@ -49,15 +49,17 @@ const attendanceLabel = (student) => {
     ? `${student.attendance_days ?? 0} / ${required}`
     : 'Schedule unavailable';
 };
-const isRated = (rating) => rating === 'N/A' || (['number', 'string'].includes(typeof rating) && /^[1-5]$/.test(String(rating)));
 const evaluationStatus = (student) => student.evaluation ? 'Evaluated' : canEvaluate(student) ? 'Ready to evaluate' : 'Attendance pending';
 
-function SupervisorEvaluateStudent() {
+function SupervisorEvaluateStudent({ scope }) {
   const [criteria, setCriteria] = useState([]);
   const [criteriaVersion, setCriteriaVersion] = useState('');
   const [draftCriteria, setDraftCriteria] = useState([]);
   const [criteriaSaving, setCriteriaSaving] = useState(false);
-  const [students, setStudents] = useState([]);
+  const [assignedStudents, setStudents] = useState([]);
+  const batchIds = scope?.batchIds;
+  const students = useMemo(() => batchIds
+    ? assignedStudents.filter(({ batch_id }) => batchIds.has(batch_id)) : assignedStudents, [assignedStudents, batchIds]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -153,15 +155,12 @@ function SupervisorEvaluateStudent() {
       const catRatings = ratings[String(cat.id)] || [];
       const indicators = cat.indicators || [];
       let sum = 0;
-      let naCount = 0;
-
       for (let i = 0; i < indicators.length; i++) {
         const r = catRatings[i];
-        if (r === 'N/A') naCount++;
-        else if (isRated(r)) sum += Number(r);
+        if (isStudentStarRating(r)) sum += Number(r);
       }
 
-      const counted = indicators.length - naCount;
+      const counted = indicators.length;
       const categoryScore = counted > 0 ? sum / counted : 0;
       const categoryPercentage = counted > 0 ? Math.round((categoryScore / 5) * 10000) / 100 : 0;
 
@@ -194,7 +193,7 @@ function SupervisorEvaluateStudent() {
       const catRatings = ratings[String(cat.id)] || [];
       const indicators = cat.indicators || [];
       for (let i = 0; i < indicators.length; i++) {
-        if (!isRated(catRatings[i])) return false;
+        if (!isStudentStarRating(catRatings[i])) return false;
       }
     }
     return true;
@@ -335,7 +334,7 @@ function SupervisorEvaluateStudent() {
       return;
     }
     if (!computedScores.overall_score) {
-      setError('Give at least one indicator a star rating.');
+      setError('The grading criteria must include at least one indicator.');
       return;
     }
     setSaving(true);
@@ -646,9 +645,10 @@ function SupervisorEvaluateStudent() {
                     <section className={styles.categoryCard} key={category.id}>
                       <h3 className={styles.categoryTitle}>{category.name}</h3>
                       <ul className={styles.savedRatings}>
-                        {category.indicators.map((indicator, index) => (
-                          <li key={index}>{indicator} <strong>{Number(category.ratings[index]) ? category.ratings[index] + '/5' : 'N/A'}</strong></li>
-                        ))}
+                        {category.indicators.map((indicator, index) => {
+                          const rating = category.ratings[index];
+                          return <li key={index}>{indicator} <strong>{isStudentStarRating(rating) ? `${rating}/5` : 'Not rated'}</strong></li>;
+                        })}
                       </ul>
                     </section>
                   ))}
@@ -670,7 +670,6 @@ function SupervisorEvaluateStudent() {
                       {opt.value} — {opt.label}
                     </span>
                   ))}
-                  <span className={styles.scaleLegendItem}>N/A · Not applicable</span>
                 </div>
               </div>
 
@@ -695,6 +694,7 @@ function SupervisorEvaluateStudent() {
                               <StarRating
                                 name={ind}
                                 value={catRatings[indIndex] || ''}
+                                allowNA={false}
                                 onChange={(v) =>
                                   handleRatingChange(String(cat.id), indIndex, v)
                                 }
@@ -707,8 +707,7 @@ function SupervisorEvaluateStudent() {
                     <div className={styles.categoryScore}>
                       <span>Category Score</span>
                       <strong>
-                        {(cat.indicators || []).every((_, index) => isRated(catRatings[index]))
-                          && catRatings.some((rating) => rating !== 'N/A')
+                        {cat.indicators?.length > 0 && cat.indicators.every((_, index) => isStudentStarRating(catRatings[index]))
                           ? `${
                               computedScores.category_scores.find((cs) => cs.category_id === cat.id)
                                 ?.category_percentage || 0

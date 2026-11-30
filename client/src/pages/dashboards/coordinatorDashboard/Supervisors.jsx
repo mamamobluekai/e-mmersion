@@ -26,6 +26,7 @@ import {
 import { getAdminSettings, updateAdminSettings } from '../../../api/adminApi';
 import { getInstitutionFeedbackRatings } from '../../../api/evaluationApi';
 import CompanyAddressField from '../../../components/shared/CompanyAddressField';
+import InstitutionCover from '../../../components/shared/InstitutionCover';
 import styles from './Supervisors.module.css';
 
 const INDUSTRIES = [
@@ -551,6 +552,7 @@ export default function Supervisors() {
             return (
               <article className={styles.institutionCard} key={institution.id}
                 ref={linked ? revealInstitution : undefined} aria-current={linked ? 'location' : undefined}>
+                <InstitutionCover url={institution.cover_photo_url} />
                 <div className={styles.cardHeader}>
                   <div className={styles.companyHeading}>
                     <div className={styles.companyTitleRow}>

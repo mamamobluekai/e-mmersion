@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   BadgeCheck,
   Ban,
@@ -16,8 +17,7 @@ import {
   UserCog,
   X,
 } from 'lucide-react';
-import { getUserProfile, updateUserStatus, resendApprovalEmail } from '../../../src/api/adminApi';
-import { useToast } from './toastContext';
+import { getUserProfile } from '../../api/adminApi';
 import styles from './UserProfileModal.module.css';
 
 const ROLE_META = {
@@ -31,9 +31,10 @@ const ROLE_META = {
 const STATUS_META = {
   approved: { label: 'Active', tone: 'approved' },
   active: { label: 'Active', tone: 'approved' },
-  pending: { label: 'Pending', tone: 'pending' },
-  pending_activation: { label: 'Pending Activation', tone: 'pending' },
+  pending: { label: 'Waiting for approval', tone: 'pending' },
+  pending_activation: { label: 'Needs to set password', tone: 'pending' },
   disapproved: { label: 'Inactive', tone: 'disapproved' },
+  archived: { label: 'Archived', tone: 'disapproved' },
 };
 
 // Field labels differ per role, so each role gets its own readable name.
@@ -88,82 +89,46 @@ const formatDate = (value) => {
   return date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 };
 
-export default function UserProfileModal({ user, onClose, onUpdated }) {
-  const { showToast } = useToast();
-  const [profile, setProfile] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [resending, setResending] = useState(false);
+export default function UserProfileModal({ user, revision, covered, readOnly, onClose, onAction }) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState(null);
+  const requestKey = `${user.id}:${revision}:${attempt}`;
+  const current = result?.key === requestKey ? result : null;
+  const loading = !current;
 
   useEffect(() => {
     let mounted = true;
-    const load = async () => {
-      setLoading(true);
-      try {
-        const data = await getUserProfile(user.id);
-        if (mounted) setProfile(data.user);
-      } catch (err) {
-        if (mounted) showToast(err.message, 'error');
-      } finally {
-        if (mounted) setLoading(false);
-      }
-    };
-    load();
+    getUserProfile(user.id).then(
+      ({ user: profile }) => {
+        if (mounted) setResult({ key: requestKey, profile });
+      },
+      () => {
+        if (mounted) setResult({ key: requestKey, error: 'Could not load this profile.' });
+      },
+    );
     return () => { mounted = false; };
-  }, [user, showToast]);
+  }, [user.id, requestKey]);
 
   // Lets Escape close the dialog, matching the other admin modals.
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose?.(); };
+    if (covered) return;
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [covered, onClose]);
 
-  const handleStatus = async (status) => {
-    setSaving(true);
-    try {
-      const data = await updateUserStatus(user.id, status);
-      // Approving mails a one-time set-password link. A failed mail leaves the
-      // account active but unable to sign in, so surface it and offer Resend.
-      const emailFailed = status === 'approved' && data?.emailSent === false;
-      showToast(
-        data?.message || `Account ${status === 'approved' ? 'activated' : 'deactivated'}.`,
-        emailFailed ? 'error' : 'success',
-        emailFailed ? 8000 : undefined,
-      );
-      if (data.user) setProfile((current) => ({ ...current, ...data.user }));
-      onUpdated?.(data.user);
-      // Stay open on a mail failure so the Resend link is right there.
-      if (!emailFailed) onClose?.();
-    } catch (err) {
-      showToast(err.message, 'error');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleResendLink = async () => {
-    setResending(true);
-    try {
-      const data = await resendApprovalEmail(user.id, awaitingActivation);
-      showToast(
-        data?.message || 'Set-your-password link emailed.',
-        data?.emailSent === false ? 'error' : 'success',
-      );
-    } catch (err) {
-      showToast(err.message, 'error');
-    } finally {
-      setResending(false);
-    }
-  };
-
-  const p = profile || {};
+  const p = current?.profile || user;
   const details = p.profile || {};
   const meta = ROLE_META[p.role] || { label: p.role || 'User', icon: BadgeCheck, accent: '#8b1e2d' };
   const RoleIcon = meta.icon;
-  const status = STATUS_META[p.status] || { label: p.status || 'Unknown', tone: 'pending' };
-  const awaitingActivation = p.role === 'student' && p.status === 'pending_activation';
-  const canDeactivate = ['approved', 'active', 'pending_activation'].includes(p.status);
+  const archived = Boolean(p.admin_archived_at);
+  const status = STATUS_META[archived ? 'archived' : p.status] || { label: p.status || 'Unknown', tone: 'pending' };
+  const awaitingActivation = ['student', 'supervisor'].includes(p.role) && p.status === 'pending_activation';
+  const active = ['approved', 'active'].includes(p.status);
+  const isStaff = ['teacher', 'coordinator'].includes(p.role);
+  const canResend = awaitingActivation || (active && !isStaff && p.role !== 'admin');
+  const canManage = Boolean(current?.profile) && !archived && !readOnly;
+  const canDeactivate = active || p.status === 'pending_activation';
 
   const fullName = `${p.first_name || ''} ${p.last_name || ''}`.trim() || p.email || 'User';
   const initials = fullName
@@ -189,51 +154,53 @@ export default function UserProfileModal({ user, onClose, onUpdated }) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="profile-title"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}
+      inert={covered}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div className={styles.modal}>
         <div className={styles.topBar} style={{ '--accent': meta.accent }} aria-hidden="true" />
 
         <div className={styles.header}>
-          {loading ? (
-            <div className={styles.headerSkeleton} />
-          ) : (
-            <>
-              <div className={styles.identity}>
-                {photo ? (
-                  <img className={styles.avatar} src={photo} alt="" />
-                ) : (
-                  <span className={styles.avatar} style={{ '--accent': meta.accent }} aria-hidden="true">
-                    {initials || <RoleIcon size={22} strokeWidth={1.9} />}
-                  </span>
-                )}
-                <div className={styles.identityCopy}>
-                  <p className={styles.eyebrow}>USER PROFILE</p>
-                  <h2 id="profile-title" className={styles.name}>{fullName}</h2>
-                  <div className={styles.badges}>
-                    <span className={styles.roleBadge} style={{ '--accent': meta.accent }}>
-                      <RoleIcon size={13} strokeWidth={2} />
-                      {meta.label}
-                    </span>
-                    <span className={`${styles.statusBadge} ${styles[status.tone]}`}>
-                      {status.tone === 'approved' ? <CircleCheck size={13} strokeWidth={2} /> : <Clock3 size={13} strokeWidth={2} />}
-                      {status.label}
-                    </span>
-                  </div>
-                </div>
+          <div className={styles.identity}>
+            {photo ? (
+              <img className={styles.avatar} src={photo} alt="" />
+            ) : (
+              <span className={styles.avatar} style={{ '--accent': meta.accent }} aria-hidden="true">
+                {initials || <RoleIcon size={22} strokeWidth={1.9} />}
+              </span>
+            )}
+            <div className={styles.identityCopy}>
+              <p className={styles.eyebrow}>USER PROFILE</p>
+              <h2 id="profile-title" className={styles.name}>{fullName}</h2>
+              <div className={styles.badges}>
+                <span className={styles.roleBadge} style={{ '--accent': meta.accent }}>
+                  <RoleIcon size={13} strokeWidth={2} />
+                  {meta.label}
+                </span>
+                <span className={`${styles.statusBadge} ${styles[status.tone]}`}>
+                  {status.tone === 'approved' ? <CircleCheck size={13} strokeWidth={2} /> : <Clock3 size={13} strokeWidth={2} />}
+                  {status.label}
+                </span>
               </div>
+            </div>
+          </div>
 
-              <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="Close">
-                <X size={18} strokeWidth={2} />
-              </button>
-            </>
-          )}
+          <button type="button" className={styles.closeBtn} onClick={onClose} aria-label="Close" autoFocus>
+            <X size={18} strokeWidth={2} />
+          </button>
         </div>
 
         {loading ? (
-          <div className={styles.loading}>
+          <div className={styles.loading} role="status">
             <span className={styles.spinner} aria-hidden="true" />
             Loading profile…
+          </div>
+        ) : current.error ? (
+          <div className={styles.loading}>
+            <span role="alert">{current.error}</span>
+            <button type="button" className={styles.secondaryBtn} onClick={() => setAttempt((value) => value + 1)}>
+              Retry
+            </button>
           </div>
         ) : (
           <div className={styles.body}>
@@ -267,42 +234,32 @@ export default function UserProfileModal({ user, onClose, onUpdated }) {
         )}
 
         <div className={styles.actions}>
-          {canDeactivate ? (
+          {canManage && (
             <button
               type="button"
-              className={styles.dangerBtn}
-              onClick={() => handleStatus('disapproved')}
-              disabled={saving}
+              className={canDeactivate ? styles.dangerBtn : styles.primaryBtn}
+              onClick={() => onAction(p, canDeactivate ? 'disapproved' : 'approved')}
             >
-              <Ban size={16} strokeWidth={2} />
-              {saving ? 'Saving…' : 'Deactivate account'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={styles.primaryBtn}
-              onClick={() => handleStatus('approved')}
-              disabled={saving}
-            >
-              <CircleCheck size={16} strokeWidth={2} />
-              {/* Activation only answers once Gmail has accepted the message, so
-                  say what is happening instead of a vague "Saving". */}
-              {saving ? 'Activating, sending email…' : 'Activate account'}
+              {canDeactivate ? <Ban size={16} strokeWidth={2} /> : <CircleCheck size={16} strokeWidth={2} />}
+              {canDeactivate ? 'Deactivate account' : 'Activate account'}
             </button>
           )}
-          {awaitingActivation || p.status === 'approved' ? (
+          {canManage && canResend && (
             <button
               type="button"
               className={styles.secondaryBtn}
-              onClick={handleResendLink}
-              disabled={saving || resending}
-              title={awaitingActivation ? 'Email new temporary credentials' : 'Email a new set-password link'}
+              onClick={() => onAction(p, awaitingActivation ? 'resend' : 'resend-email')}
             >
               <Send size={16} strokeWidth={2} />
-              {resending ? 'Sending…' : awaitingActivation ? 'Resend credentials' : 'Resend link'}
+              {awaitingActivation ? 'Resend sign-in email' : 'Resend approval email'}
             </button>
-          ) : null}
-          <button type="button" className={styles.secondaryBtn} onClick={onClose} disabled={saving}>
+          )}
+          {canManage && isStaff && p.status === 'pending_activation' && (
+            <Link className={styles.secondaryBtn} to="/dashboard/admin/upload-users" state={{ resendEmail: p.email }}>
+              <Send size={16} aria-hidden="true" /> Find in Upload Users
+            </Link>
+          )}
+          <button type="button" className={styles.secondaryBtn} onClick={onClose}>
             Close
           </button>
         </div>

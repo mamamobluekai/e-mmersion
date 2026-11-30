@@ -334,7 +334,10 @@ const ensureDefaultGradeLevel = async (client, studentId) => {
 
 const getOrCreateSubmission = async (client, student, userId) => {
   const existing = await client.query(
-    `SELECT * FROM student_requirement_submissions WHERE student_id = $1 ORDER BY created_at DESC LIMIT 1`,
+    `SELECT submission.* FROM student_requirement_submissions submission
+     JOIN users account ON account.id = submission.user_id
+     WHERE submission.student_id = $1
+       AND submission.immersion_period_id IS NOT DISTINCT FROM account.immersion_period_id`,
     [student.id]
   );
   if (existing.rows.length) return existing.rows[0];
@@ -342,6 +345,7 @@ const getOrCreateSubmission = async (client, student, userId) => {
   const created = await client.query(
     `INSERT INTO student_requirement_submissions (student_id, user_id, status, progress)
      VALUES ($1, $2, 'Pending', 0)
+     ON CONFLICT (student_id, immersion_period_id) DO UPDATE SET user_id = EXCLUDED.user_id
      RETURNING *`,
     [student.id, userId]
   );
@@ -355,7 +359,10 @@ const calculateProgress = async (client, studentId, { persist = true } = {}) => 
     `SELECT dt.id
        FROM student_documents sd
        JOIN document_types dt ON dt.id = sd.document_type_id
-      WHERE sd.student_id = $1 AND COALESCE(dt.is_active, TRUE)`,
+       JOIN student_requirement_submissions submission ON submission.id = sd.submission_id
+       JOIN users account ON account.id = submission.user_id
+      WHERE sd.student_id = $1 AND COALESCE(dt.is_active, TRUE)
+        AND submission.immersion_period_id IS NOT DISTINCT FROM account.immersion_period_id`,
     [studentId]
   );
   const uploadedTypeIds = new Set(docs.rows.map((row) => row.id));
@@ -383,7 +390,11 @@ const calculateProgress = async (client, studentId, { persist = true } = {}) => 
   const progress = Object.values(sections).filter(Boolean).length * 25;
   if (persist) {
     await client.query(
-      `UPDATE student_requirement_submissions SET progress = $1, updated_at = CURRENT_TIMESTAMP WHERE student_id = $2`,
+      `UPDATE student_requirement_submissions submission SET progress = $1
+       FROM users account
+       WHERE submission.student_id = $2 AND account.id = submission.user_id
+         AND submission.immersion_period_id IS NOT DISTINCT FROM account.immersion_period_id
+         AND submission.progress IS DISTINCT FROM $1`,
       [progress, studentId]
     );
   }
@@ -427,21 +438,23 @@ const serializeRequirements = async (client, studentId, { readOnly = false } = {
                      a.first_name || ' ' || a.last_name,
                      st.first_name || ' ' || st.last_name) AS reviewed_by_name
      FROM student_requirement_submissions s
+     JOIN users account ON account.id = s.user_id
      LEFT JOIN teachers t ON t.user_id = s.reviewed_by
      LEFT JOIN supervisors sv ON sv.user_id = s.reviewed_by
      LEFT JOIN coordinators c ON c.user_id = s.reviewed_by
      LEFT JOIN admins a ON a.user_id = s.reviewed_by
      LEFT JOIN students st ON st.user_id = s.reviewed_by
-     WHERE s.student_id = $1 ORDER BY s.created_at DESC, s.id DESC LIMIT 1`,
+     WHERE s.student_id = $1
+       AND s.immersion_period_id IS NOT DISTINCT FROM account.immersion_period_id`,
     [studentId]
   );
   const documents = await client.query(
     `SELECT sd.*, dt.code, dt.section, dt.name AS requirement_name
      FROM student_documents sd
      LEFT JOIN document_types dt ON dt.id = sd.document_type_id
-     WHERE sd.student_id = $1
+     WHERE sd.submission_id = $1
      ORDER BY sd.uploaded_date DESC, sd.id DESC`,
-    [studentId]
+    [submission.rows[0]?.id || 0]
   );
   const logs = await client.query(
     `SELECT sl.*,

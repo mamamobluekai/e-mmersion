@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { partnerDeploymentApi } from '../../api/partnerDeploymentApi';
 import styles from './PartnerDeployments.module.css';
 
-export default function PlacementTransfers({ role, placement, deploymentId, institutionId, requestId, onClearFilter, showEmpty = false }) {
-  const [requests, setRequests] = useState([]);
+export default function PlacementTransfers({ role, placement, deploymentId, deploymentIds, institutionId, requestId, onClearFilter, showEmpty = false }) {
+  const [allRequests, setRequests] = useState([]);
+  const requests = deploymentIds ? allRequests.filter((request) => deploymentIds.has(request.from_deployment_request_id) ||
+    deploymentIds.has(request.to_deployment_request_id)) : allRequests;
   const [destinations, setDestinations] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');

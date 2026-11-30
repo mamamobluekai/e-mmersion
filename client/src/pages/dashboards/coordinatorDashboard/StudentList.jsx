@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import CoordinatorExportButton from '../../../components/CoordinatorExportButton';
 import exportStyles from '../../../components/CoordinatorExportButton.module.css';
+import { CoordinatorArchiveLink } from './CoordinatorArchive';
 import styles from './StudentApprovals.module.css';
 
 const getStatusLabel = (activityStatus, activityLabel) => {
@@ -162,6 +163,7 @@ function StudentList() {
           <h1>Student List</h1>
         </div>
         <div className={exportStyles.actions}>
+          <CoordinatorArchiveLink />
           <CoordinatorExportButton onExport={(format) => exportStudentList(filters, format)} disabled={loading} />
           <div className={styles.headerIcon} aria-hidden="true">
             <span>👥</span>

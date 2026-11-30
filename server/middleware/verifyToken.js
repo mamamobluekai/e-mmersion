@@ -75,7 +75,7 @@ const authenticate = async (req, res, next) => {
     const sessionCheck = sessionStatus || sessionActivity;
 
     if (
-      ['student', 'supervisor'].includes(current.role) &&
+      (['student', 'supervisor'].includes(current.role) || status === 'pending_activation') &&
       !current.terms_accepted &&
       !isTermsAcceptance &&
       !isLogout && !sessionCheck

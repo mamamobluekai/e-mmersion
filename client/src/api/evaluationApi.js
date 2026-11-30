@@ -1,4 +1,5 @@
 import { API_BASE } from '../config/api';
+import { downloadReport } from './downloadReport';
 
 
 function getToken() {
@@ -23,6 +24,15 @@ async function apiFetch(path, options = {}) {
 
 export async function getEvaluationCriteria() {
   return apiFetch('/evaluation/criteria');
+}
+
+export function getStudentCompletion(signal, filters) {
+  const query = filters ? `?${new URLSearchParams(filters)}` : '';
+  return apiFetch(`/evaluation/completion${query}`, { signal });
+}
+
+export function exportStudentCompletion(filters, format) {
+  return downloadReport('/evaluation/completion', filters, 'student-completion', format, getToken());
 }
 
 export async function saveEvaluationCriteria(criteria, criteriaVersion) {
@@ -69,7 +79,10 @@ export const getImmersionFeedbackCriteria = (signal) => apiFetch(`${feedbackPath
 export const getCoordinatorFeedbackSummary = (batchId, signal) =>
   apiFetch(`${feedbackPath}/summary?batchId=${encodeURIComponent(batchId)}`, { signal });
 export const getInstitutionFeedbackRatings = () => apiFetch(`${feedbackPath}/institutions`);
-export const getMySupervisorFeedback = (signal) => apiFetch(`${feedbackPath}/supervisor`, { signal });
+export function getMySupervisorFeedback(signal, filters) {
+  const query = filters ? `?${new URLSearchParams(filters)}` : '';
+  return apiFetch(`${feedbackPath}/supervisor${query}`, { signal });
+}
 
 export function saveImmersionFeedbackCriteria(criteria, version) {
   return apiFetch(`${feedbackPath}/criteria`, {

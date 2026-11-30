@@ -3,7 +3,24 @@ import { getSupervisorPartnerInstitutions } from '../../../api/supervisorApi';
 import { StudentDocumentation } from '../teacherDashboard/TeacherStudentDocumentation';
 import styles from '../teacherDashboard/TeacherStudentDocumentation.module.css';
 
-export default function SupervisorStudentDocumentation() {
+function BatchDocumentation({ deployments }) {
+  const [selectedId, setSelectedId] = useState(null);
+  const deployment = deployments.find(({ request_id }) => request_id === selectedId) ?? deployments[0];
+  const picker = deployments.length > 1 && <label className={styles.institutionPicker}>
+    Deployment
+    <select value={deployment.request_id} onChange={(event) => setSelectedId(Number(event.target.value))}>
+      {deployments.map(({ request_id, batch_label }) => <option key={request_id} value={request_id}>{batch_label}</option>)}
+    </select>
+  </label>;
+  return <StudentDocumentation key={deployment.request_id} institutionId={deployment.partner_institution_id}
+    batchId={deployment.request_id} scopePicker={picker} readOnly />;
+}
+
+export default function SupervisorStudentDocumentation({ scope }) {
+  return scope ? <BatchDocumentation deployments={scope.deployments} /> : <InstitutionDocumentation />;
+}
+
+function InstitutionDocumentation() {
   const [institutions, setInstitutions] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [loading, setLoading] = useState(true);

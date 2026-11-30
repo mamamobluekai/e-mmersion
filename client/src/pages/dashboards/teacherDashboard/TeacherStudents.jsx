@@ -52,7 +52,7 @@ function StudentProfile({ summary, institutionId, token, onClose }) {
   return <StudentDetailModal student={student} placement={student.placement} onClose={onClose} pendingContent={pendingContent} />;
 }
 
-function InstitutionRoster({ institutionId, token }) {
+function InstitutionRoster({ institutionId, token, placementIds }) {
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState('');
@@ -63,13 +63,13 @@ function InstitutionRoster({ institutionId, token }) {
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
-    getPartnerInstitutionStudents(institutionId, token, controller.signal)
+    getPartnerInstitutionStudents(institutionId, token, controller.signal, placementIds)
       .then((data) => { if (!controller.signal.aborted) setResult({ data, token }); })
       .catch((error) => {
         if (!controller.signal.aborted) setResult({ error: error.response?.data?.error || 'Could not load the student roster.', token });
       });
     return () => controller.abort();
-  }, [institutionId, token, attempt]);
+  }, [institutionId, token, placementIds, attempt]);
 
   const roster = result?.token === token ? result : null;
   const students = roster?.data?.students ?? [];
@@ -190,7 +190,7 @@ export default function TeacherStudents() {
       </header>
       {loading ? <Loading>Loading partner institutions…</Loading>
         : error ? <LoadError message={error} onRetry={reload} />
-        : institutionId ? <InstitutionRoster key={institutionId} institutionId={institutionId} token={token} />
+        : institutionId ? <InstitutionRoster key={institutionId} institutionId={institutionId} token={token} placementIds={institution.batchIds} />
         : <div className={styles.empty}>
           <Users size={30} aria-hidden="true" />
           <h3>{institutions.length ? 'Choose a partner institution' : 'No partner institutions assigned'}</h3>

@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useAdminAuth } from '../context/useAdminAuth';
@@ -16,7 +16,7 @@ import StudentDashboard from '../pages/dashboards/studentDashboard/studentDashbo
 import SupervisorDashboard from '../pages/dashboards/supervisorDashboard/SupervisorDashboard';
 import SetPassword from '../pages/SetPassword/SetPassword';
 import ForgotPassword from '../pages/ForgotPassword/ForgotPassword';
-import { getLoginPage } from '../config/login';
+import { getLoginPage, needsPasswordSetup } from '../config/login';
 
 // One-time Terms and Agreement, shown after every sign-in until the user agrees.
 //
@@ -25,19 +25,22 @@ import { getLoginPage } from '../config/login';
 // persists it server-side and mirrors it into the stored user, which is what
 // makes the prompt appear exactly once per account - a later sign-in reads
 // terms_accepted: true from the login response and goes straight to the
-// dashboard (or to password setup for a student or supervisor still activating).
+// dashboard or to password setup for an account still activating.
 // Cancelling signs the user out, since they cannot use the system until they
 // agree, and it keeps the gate meaningful instead of dismissible.
 function TermsGate({ children }) {
   const { user, logout, updateUser } = useAuth();
+  const navigate = useNavigate();
   const adminAuth = useAdminAuth() || {};
   const { showToast } = useToast();
   const [busy, setBusy] = useState(false);
 
   if (!user) return children;
+  const passwordSetup = needsPasswordSetup(user);
+  const setupState = { loginRole: user.role };
   if (user.terms_accepted) {
-    return ['student', 'supervisor'].includes(user.role) && user.must_change_password
-      ? <Navigate to="/set-password" replace />
+    return passwordSetup
+      ? <Navigate to="/set-password" state={setupState} replace />
       : children;
   }
 
@@ -54,6 +57,7 @@ function TermsGate({ children }) {
     try {
       await acceptTermsAgreement();
       updateUser({ terms_accepted: true });
+      if (passwordSetup) navigate('/set-password', { replace: true, state: setupState });
     } catch (err) {
       showToast(err.message || 'Could not save your acceptance. Please try again.', 'error');
       setBusy(false);

@@ -57,7 +57,7 @@ function buildReminders(requests, assignments, reassignments) {
   return reminders.sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
 }
 
-export default function SupervisorReminders() {
+export default function SupervisorReminders({ deploymentIds }) {
   const [result, setResult] = useState({ loading: true, requests: [], assignments: [], reassignments: [] });
 
   useEffect(() => {
@@ -94,7 +94,11 @@ export default function SupervisorReminders() {
     };
   }, []);
 
-  const reminders = buildReminders(result.requests, result.assignments, result.reassignments);
+  const reminders = buildReminders(
+    result.requests.filter(({ id }) => !deploymentIds || deploymentIds.has(id)),
+    result.assignments.filter(({ deployment_request_id }) => !deploymentIds || deploymentIds.has(deployment_request_id)),
+    result.reassignments.filter(({ to_deployment_request_id }) => !deploymentIds || deploymentIds.has(to_deployment_request_id)),
+  );
 
   return <section className={styles.reminders} aria-labelledby="supervisor-reminders-title">
     <h2 id="supervisor-reminders-title">Reminders</h2>

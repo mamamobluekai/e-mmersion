@@ -1,11 +1,50 @@
 const pool = require('../../db');
 const sessions = require('../../services/deviceSessions.service');
 const { sessionDeadline } = require('../../config/sessionPolicy');
+const { sendSpreadsheetExport } = require('../../services/spreadsheetExport.service');
+const { TZ } = require('../../utils/manilaDate');
 
 const pageSize = 25;
+const exportLimit = 10000;
 const roles = ['admin', 'coordinator', 'teacher', 'supervisor', 'student'];
-const statuses = ['success', 'failed', 'pending', 'logout', 'terminated'];
-const verificationStatuses = ['pending', 'verified', 'failed', 'not_required'];
+const loginLabels = { success: 'Successful', failed: 'Failed', pending: 'Code requested', logout: 'Signed out', terminated: 'Session terminated' };
+const otpLabels = { pending: 'Pending', verified: 'Verified', failed: 'Failed', not_required: 'Not required' };
+const viewLabels = { activity: 'All Activity', suspicious: 'Flagged Activity', sessions: 'Active Sessions', devices: 'Trusted Devices' };
+const dateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, dateStyle: 'short', timeStyle: 'medium' });
+const formatDate = (value) => value ? dateFormat.format(new Date(value)) : '';
+
+function loginActivityReport(view) {
+  const columns = [
+    ['Name', 30, (row) => row.name],
+    ['Email', 38, (row) => row.email],
+    ['Role', 16, (row) => row.role],
+    ['Sign-in Time (PHT)', 23, (row) => formatDate(row.occurred_at || row.last_login_at)],
+    ['IP Address', 25, (row) => row.ip],
+    ['Device and OS', 34, (row) => [row.device, row.os].filter(Boolean).join(' · ')],
+    ['Browser', 16, (row) => row.browser],
+  ];
+  if (view === 'activity' || view === 'suspicious') {
+    columns.push(
+      ['Login Status', 22, (row) => loginLabels[row.login_status] || row.login_status],
+      ['OTP Status', 16, (row) => otpLabels[row.otp_status]],
+      ['Trusted', 10, (row) => row.was_trusted == null ? '' : row.was_trusted ? 'Yes' : 'No'],
+      ['Session', 14, (row) => row.session_status],
+      ['Security Flags', 34, (row) => row.flags?.map((flag) => flag.replaceAll('_', ' ')).join(', ')],
+    );
+  } else if (view === 'sessions') {
+    columns.push(
+      ['Last Active (PHT)', 23, (row) => formatDate(row.last_active_at)],
+      ['Expires (PHT)', 23, (row) => formatDate(row.expires_at)],
+    );
+  } else {
+    columns.push(
+      ['Trust Last Used (PHT)', 23, (row) => formatDate(row.trust_last_used_at)],
+      ['Expires (PHT)', 23, (row) => formatDate(row.trust_expires_at)],
+    );
+  }
+  const filename = view === 'activity' ? 'login-activity' : `login-activity-${view}`;
+  return { sheetName: viewLabels[view], filename, columns };
+}
 const account = `
   LEFT JOIN users u ON u.id = entry.user_id
   LEFT JOIN admins a ON u.role = 'admin' AND a.user_id = u.id
@@ -32,7 +71,7 @@ function endpoint(operation) {
     res.set('Cache-Control', 'private, no-store');
     try {
       await sessions.ensureLoginSchema();
-      return res.json(await operation(req));
+      return await operation(req, res);
     } catch (error) {
       if (!error.statusCode) console.error('Admin login activity:', error.code || error.name);
       return res.status(error.statusCode || 500).json({
@@ -48,16 +87,19 @@ function validDate(value) {
     && new Date(value).toISOString().slice(0, 10) === value);
 }
 
-const listLoginActivity = endpoint(async ({ query }) => {
+const listLoginActivity = endpoint(async ({ query }, res) => {
   const { search = '', role = null, loginStatus = null, otpStatus = null,
-    from = null, to = null, view = 'activity', page = '1' } = query;
+    from = null, to = null, view = 'activity', page = '1', format = null } = query;
   if (typeof search !== 'string' || search.length > 150 || (role !== null && !roles.includes(role))
-      || (loginStatus !== null && !statuses.includes(loginStatus)) || (otpStatus !== null && !verificationStatuses.includes(otpStatus))
+      || (loginStatus !== null && (typeof loginStatus !== 'string' || !Object.hasOwn(loginLabels, loginStatus)))
+      || (otpStatus !== null && (typeof otpStatus !== 'string' || !Object.hasOwn(otpLabels, otpStatus)))
       || !validDate(from) || !validDate(to) || (from && to && from > to)
-      || !['activity', 'suspicious', 'sessions', 'devices'].includes(view)
+      || typeof view !== 'string' || !Object.hasOwn(viewLabels, view)
       || typeof page !== 'string' || !/^[1-9]\d{0,5}$/.test(page)) fail(400, 'Choose valid login activity filters.');
+  if (format !== null && !['xlsx', 'csv'].includes(format)) fail(400, 'Choose Excel or CSV as the export format.');
 
-  const offset = (Number(page) - 1) * pageSize;
+  const limit = format ? exportLimit : pageSize;
+  const offset = format ? 0 : (Number(page) - 1) * pageSize;
   let sql;
   let params;
   const accountFilter = (searchEmail) => `($1 = '' OR strpos(lower(COALESCE(${name}, '')), lower($1)) > 0
@@ -78,7 +120,7 @@ const listLoginActivity = endpoint(async ({ query }) => {
         : 'entry.trust_token_hash IS NOT NULL AND entry.trust_expires_at > now() AND entry.removed_at IS NULL'}
       AND ${accountFilter('u.email')}
       ORDER BY entry.last_login_at DESC, entry.id DESC LIMIT $3 OFFSET $4`;
-    params = [search.trim(), role, pageSize + 1, offset];
+    params = [search.trim(), role, limit + 1, offset];
   } else {
     sql = `SELECT entry.id, ${name} AS name, ${email} AS email, u.role, ${metadata}, entry.occurred_at,
       ${status} AS login_status, entry.otp_status, entry.was_trusted, entry.flags,
@@ -95,14 +137,18 @@ const listLoginActivity = endpoint(async ({ query }) => {
       AND ($6::date IS NULL OR entry.occurred_at < (($6::date + 1)::timestamp AT TIME ZONE 'Asia/Manila'))
       AND (NOT $7::boolean OR ${suspicious})
       ORDER BY entry.occurred_at DESC, entry.id DESC LIMIT $8 OFFSET $9`;
-    params = [search.trim(), role, loginStatus, otpStatus, from, to, view === 'suspicious', pageSize + 1, offset];
+    params = [search.trim(), role, loginStatus, otpStatus, from, to, view === 'suspicious', limit + 1, offset];
   }
   const { rows } = await pool.query(sql, params);
-  return { entries: rows.slice(0, pageSize), hasMore: rows.length > pageSize };
+  if (format) {
+    if (rows.length > exportLimit) fail(422, 'The export exceeds 10,000 records. Narrow your filters and try again.');
+    return sendSpreadsheetExport(res, loginActivityReport(view), rows, format);
+  }
+  return res.json({ entries: rows.slice(0, pageSize), hasMore: rows.length > pageSize });
 });
 
 function manageAccess(action) {
-  return endpoint(async (req) => {
+  return endpoint(async (req, res) => {
     const { userId, id } = req.params;
     if (!/^[1-9]\d{0,9}$/.test(userId) || Number(userId) > 2147483647 || !sessions.isUuid(id)) {
       fail(400, 'Choose a valid account and device or session.');
@@ -124,7 +170,7 @@ function manageAccess(action) {
     });
     if (!result) fail(404, terminate ? 'Active session not found.' : 'Trusted device not found.');
     sessions.disconnectSessions(result.ended);
-    return { success: true };
+    return res.json({ success: true });
   });
 }
 

@@ -662,3 +662,64 @@
     padding: 16px;
   }
 }
+.staffCard {
+  margin-top: 20px;
+  padding: 18px;
+  border: 1px solid var(--about-border);
+  border-radius: 12px;
+  background: #fff;
+}
+.staffCard > h2 { margin: 0 0 14px; font-size: 1.1rem; }
+.staffCard > p { color: var(--about-muted); font-size: .85rem; }
+.staffCard .staffError { color: var(--wim-danger-text, #a32130); }
+.staffFilters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.staffFilters label {
+  display: grid;
+  gap: 5px;
+  font-size: .82rem;
+  font-weight: 650;
+}
+.staffSearch { flex: 1 1 220px; }
+.staffFilters input,
+.staffFilters select {
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--about-border);
+  border-radius: 8px;
+  color: var(--about-ink);
+  background: #fff;
+  font: inherit;
+}
+.staffTableWrap {
+  overflow-x: auto;
+  border: 1px solid var(--about-border);
+  border-radius: 10px;
+}
+.staffTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .85rem;
+  text-align: left;
+}
+.staffTable th,
+.staffTable td { padding: 10px 12px; }
+.staffTable thead { background: var(--about-blush); }
+.staffTable tbody tr { border-top: 1px solid var(--about-border); }
+.staffTable .backBtn { white-space: nowrap; }
+.staffPending,
+.staffActive {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: .75rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.staffPending { color: #854d0e; background: #fef3c7; }
+.staffActive { color: #166534; background: #dcfce7; }

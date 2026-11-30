@@ -47,7 +47,7 @@ function sortByPriority(reports) {
   });
 }
 
-function SupervisorReportsConcerns() {
+function SupervisorReportsConcerns({ scope }) {
   const [reports, setReports] = useState([]);
   const [loadingReports, setLoadingReports] = useState(true);
   const [notice, setNotice] = useState(null);
@@ -95,7 +95,7 @@ function SupervisorReportsConcerns() {
     return () => clearTimeout(timer);
   }, [notice]);
 
-  const institutions = institutionResult.institutions;
+  const institutions = institutionResult.institutions.filter(({ id }) => !scope || scope.institutionIds.has(id));
   const assignedInstitution = institutions.length === 1 ? institutions[0] : null;
   const selectedInstitutionId = assignedInstitution ? String(assignedInstitution.id) : form.institutionId;
 
@@ -114,8 +114,7 @@ function SupervisorReportsConcerns() {
     getSupervisorPartnerInstitutionStudents(selectedInstitutionId).then(
       ({ students: assigned }) => {
         if (!active) return;
-        const unique = new Map((assigned || []).map((student) => [student.student_id, student]));
-        setStudentRoster({ institutionId: selectedInstitutionId, students: [...unique.values()] });
+        setStudentRoster({ institutionId: selectedInstitutionId, students: assigned || [] });
       },
       (error) => {
         if (active) setStudentRoster({ institutionId: selectedInstitutionId, students: [], error: error.message });
@@ -140,9 +139,11 @@ function SupervisorReportsConcerns() {
   }, [formOpen, submitting]);
 
   const roster = studentRoster?.institutionId === selectedInstitutionId ? studentRoster : null;
-  const students = roster?.students || [];
+  const students = [...new Map((roster?.students || []).filter(({ batch_id }) => !scope || scope.batchIds.has(batch_id))
+    .map((student) => [student.student_id, student])).values()];
   const selectedStudent = students.find(({ student_id }) => String(student_id) === form.studentId);
-  const sortedReports = useMemo(() => sortByPriority(reports), [reports]);
+  const sortedReports = useMemo(() => sortByPriority(reports.filter(({ batch_id, batch_source }) =>
+    !scope || (batch_source === 'teacher' ? scope.batchIds : scope.requestIds).has(batch_id))), [reports, scope]);
 
   const openForm = () => {
     setStudentRoster(null);
@@ -164,6 +165,7 @@ function SupervisorReportsConcerns() {
       await createSupervisorReportConcern({
         student_id: selectedStudent.student_id,
         partner_institution_id: Number(selectedInstitutionId),
+        ...(scope && { batch_id: selectedStudent.batch_id }),
         category: form.category,
         priority: form.priority,
         message: form.message.trim(),

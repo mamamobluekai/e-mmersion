@@ -52,9 +52,9 @@ const registerValidation = [
 
 const loginValidation = [
   body('email')
+    .isString().bail()
     .trim()
-    .isEmail().withMessage('Valid email is required')
-    .normalizeEmail(),
+    .isEmail().withMessage('Valid email is required'),
 
   body('password')
     .notEmpty().withMessage('Password is required'),
@@ -62,17 +62,19 @@ const loginValidation = [
 
 const forgotValidation = [
   body('email')
+    .isString().bail()
     .trim()
-    .isEmail().withMessage('Valid email is required')
-    .normalizeEmail(),
+    .isEmail().withMessage('Valid email is required'),
 ];
 
 // Used by the emailed set-password link on an approved account, so the same
   // policy applies as at registration.
-const resetValidation = [
-  body('token')
-    .notEmpty().withMessage('Reset token is required'),
+const resetToken = () => body('token')
+  .isString().bail()
+  .matches(/^[a-f0-9]{64}$/).withMessage('Invalid or expired reset token.');
 
+const resetValidation = [
+  resetToken(),
   body('password').custom(passwordPolicyValidator),
 
   body('confirmPassword')
@@ -83,10 +85,7 @@ const resetValidation = [
     }),
 ];
 
-const verifyTokenValidation = [
-  body('token')
-    .notEmpty().withMessage('Reset token is required'),
-];
+const verifyTokenValidation = [resetToken()];
 
 const handleValidation = (req, res, next) => {
   const errors = validationResult(req);

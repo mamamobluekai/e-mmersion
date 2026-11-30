@@ -33,7 +33,7 @@ const ROLES = [
     label: 'Coordinator',
     icon: ShieldCheck,
     description:
-      'Add work immersion coordinators manually. New accounts stay pending until you approve them.',
+      'Add a work immersion coordinator and email them a temporary password.',
     fields: [
       { key: 'firstName', label: 'First Name', type: 'text', required: true },
       { key: 'lastName', label: 'Last Name', type: 'text', required: true },
@@ -94,9 +94,11 @@ export default function ManualUser() {
         phone: formData.phone ? formData.phone.trim() : undefined,
       };
 
-      await createUser(payload);
-      showToast(`${roleConfig.label} account created. It is pending approval.`, 'success');
-      navigate('/dashboard/admin/users');
+      const result = await createUser(payload);
+      showToast(result.message, result.emailSent ? 'success' : 'warning');
+      navigate('/dashboard/admin/upload-users', {
+        state: result.emailSent ? undefined : { resendEmail: result.user.email, emailError: result.emailError },
+      });
     } catch (err) {
       setError(err.message || 'Failed to create account. Please try again.');
       showToast(err.message || 'Failed to create account.', 'error');
@@ -118,8 +120,7 @@ export default function ManualUser() {
           <h1>Manually Add User</h1>
           <p>
             Create a teacher or coordinator account one at a time.
-            Accounts are created as pending and stay inactive until approved.
-            Approving one emails the user a link to set their own password.
+            We email the user a temporary password. They use it to sign in and choose their own password.
           </p>
         </div>
         <button
@@ -148,6 +149,7 @@ export default function ManualUser() {
                 type="button"
                 className={`${styles.roleButton} ${isActive ? styles.roleButtonActive : ''}`}
                 onClick={() => handleRoleChange(role.key)}
+                disabled={loading}
                 aria-pressed={isActive}
               >
                 <span className={styles.roleIcon}>
@@ -191,6 +193,7 @@ export default function ManualUser() {
                   onChange={(e) => handleInputChange(field.key, e.target.value)}
                   required={field.required}
                   autoComplete="off"
+                  disabled={loading}
                 />
               </div>
             ))}

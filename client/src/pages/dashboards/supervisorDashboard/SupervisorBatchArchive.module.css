@@ -1,0 +1,184 @@
+.page {
+  composes: page from './SupervisorEvaluateStudent.module.css';
+  min-width: 0;
+}
+
+.header {
+  composes: pageHeader from './SupervisorEvaluateStudent.module.css';
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.headerText {
+  composes: pageHeaderText from './SupervisorEvaluateStudent.module.css';
+}
+
+.yearFilter {
+  composes: filterField from './SupervisorEvaluateStudent.module.css';
+  width: min(160px, 100%);
+}
+
+.select {
+  composes: select from './SupervisorEvaluateStudent.module.css';
+}
+
+.primary {
+  composes: btn from './SupervisorEvaluateStudent.module.css';
+  font-family: inherit;
+}
+
+.secondary {
+  composes: btnSecondary from './SupervisorEvaluateStudent.module.css';
+  font-family: inherit;
+}
+
+.secondary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.section {
+  composes: card from './SupervisorEvaluateStudent.module.css';
+}
+
+.sectionHeader {
+  composes: cardHeader from './SupervisorEvaluateStudent.module.css';
+  flex-wrap: wrap;
+}
+
+.sectionBody {
+  composes: cardBody from './SupervisorEvaluateStudent.module.css';
+}
+
+.tableWrap {
+  composes: tableWrap from './SupervisorEvaluateStudent.module.css';
+}
+
+.table {
+  composes: table from './SupervisorEvaluateStudent.module.css';
+}
+
+.name {
+  composes: studentCellName from './SupervisorEvaluateStudent.module.css';
+}
+
+.meta {
+  composes: studentCellMeta from './SupervisorEvaluateStudent.module.css';
+}
+
+.ready {
+  composes: badge badgeApproved from './SupervisorEvaluateStudent.module.css';
+}
+
+.pending {
+  composes: badge badgePending from './SupervisorEvaluateStudent.module.css';
+}
+
+.state {
+  composes: empty from './SupervisorEvaluateStudent.module.css';
+  margin: 0;
+}
+
+.page > .state {
+  margin-bottom: 20px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.selection {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--about-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.selection input {
+  margin: 0;
+  accent-color: var(--about-maroon);
+}
+
+.page :is(button, input):focus-visible {
+  outline: 2px solid var(--about-maroon);
+  outline-offset: 2px;
+}
+
+.blockers,
+.confirmationList {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.blockers {
+  color: var(--about-muted);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.confirmationList,
+.metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+}
+
+.confirmationList {
+  flex-direction: column;
+}
+
+.student,
+.confirmationList li {
+  padding: 14px;
+  border: 1px solid var(--about-border);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.student {
+  margin-bottom: 0.75rem;
+}
+
+.student small {
+  display: block;
+}
+
+.student small,
+.metrics dt {
+  color: var(--about-muted);
+  font-size: 0.78rem;
+}
+
+.detailsDialog {
+  width: min(52rem, calc(100% - 2rem));
+}
+
+.metrics dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+.dailyTableWrap {
+  overflow-x: auto;
+}
+
+.dailyTableWrap th,
+.dailyTableWrap td {
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+}
+
+.error {
+  padding: 10px 14px;
+  border: 1px solid var(--about-border);
+  border-radius: 9px;
+  background: var(--about-blush);
+  color: var(--about-maroon);
+}

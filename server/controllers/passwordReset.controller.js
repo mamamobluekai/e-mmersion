@@ -2,19 +2,32 @@ const crypto = require('crypto');
 const pool = require('../db');
 const mailer = require('../utils/mailer');
 const { hashPassword } = require('../utils/hashPassword');
-const { normalizeEmail } = require('../utils/normalizeEmail');
+const { accountEmailParameters, ACCOUNT_EMAIL_ID } = require('../utils/normalizeEmail');
 const { LINK_TTL_MINUTES, LINK_TTL_LABEL } = require('../utils/linkExpiry');
 const { validatePassword, validateConfirmation } = require('../utils/passwordPolicy');
 const { ensureLoginSchema } = require('../services/deviceSessions.service');
 
 function getClientUrl() {
-  return process.env.CLIENT_URL || 'http://localhost:5173';
+  return (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/+$/, '');
 }
 
 const FORGOT_PASSWORD_TOKEN_BYTES = 32;
-// Same three-day window as the approval link - both are redeemed on the same
-// /set-password?token= page. See utils/linkExpiry.js.
-const FORGOT_PASSWORD_TOKEN_TTL_MINUTES = LINK_TTL_MINUTES;
+const RESET_REQUEST_MESSAGE = 'If an active account matches that email, you’ll receive a password reset link.';
+const INVALID_LINK = 'This reset link is invalid, has expired, or has already been used.';
+const RESETTABLE_STATUS = "lower(trim(u.status)) IN ('approved', 'active')";
+
+async function findUsableResetToken(token) {
+  const { rows: [match] } = await pool.query(
+    `SELECT t.user_id, u.role FROM password_reset_tokens t
+     JOIN users u ON u.id = t.user_id
+     WHERE t.token = $1 AND t.expires_at > LOCALTIMESTAMP AND ${RESETTABLE_STATUS}`,
+    [token],
+  );
+  if (!match) {
+    await pool.query('DELETE FROM password_reset_tokens WHERE token = $1 AND expires_at <= LOCALTIMESTAMP', [token]);
+  }
+  return match;
+}
 
 const forgotPassword = async (req, res) => {
   try {
@@ -24,55 +37,40 @@ const forgotPassword = async (req, res) => {
       return res.status(400).json({ error: 'Email is required.' });
     }
 
-    // Same canonical form login and registration use, so the reset link is
-    // found no matter how the address was typed.
-    const trimmedEmail = normalizeEmail(email);
-
-    const result = await pool.query(
-      `SELECT id, role, status FROM users WHERE email = $1`,
-      [trimmedEmail]
-    );
-
-    // Always respond the same way whether or not the user exists, to avoid
-    // leaking which emails are registered.
-    if (result.rows.length === 0) {
-      return res.json({
-        message: 'If an accepted account exists for that email, a password reset link has been sent.',
-      });
-    }
-
-    const user = result.rows[0];
-
-    // Only accepted (approved/active) accounts can reset their password.
-    if (!['approved', 'active'].includes(String(user.status || '').toLowerCase())) {
-      return res.json({
-        message: 'If an accepted account exists for that email, a password reset link has been sent.',
-      });
-    }
-
     const token = crypto.randomBytes(FORGOT_PASSWORD_TOKEN_BYTES).toString('hex');
-    const expiresAt = new Date(Date.now() + FORGOT_PASSWORD_TOKEN_TTL_MINUTES * 60 * 1000);
-
-    await pool.query(
-      `INSERT INTO password_reset_tokens (user_id, token, expires_at)
-       VALUES ($1, $2, $3)`,
-      [user.id, token, expiresAt]
+    // Lock the matched account while issuing the link, so an email change can
+    // invalidate it and a concurrent reset can consume all outstanding links.
+    const { rows: [recipient] } = await pool.query(
+      `WITH recipient AS MATERIALIZED (
+         SELECT u.id, u.email, u.role FROM users u WHERE u.id = ${ACCOUNT_EMAIL_ID}
+           AND (lower(u.email) = $1 OR u.email = $2) AND ${RESETTABLE_STATUS}
+         FOR NO KEY UPDATE
+       ), issued AS (
+         INSERT INTO password_reset_tokens (user_id, token, expires_at)
+         SELECT id, $3, LOCALTIMESTAMP + make_interval(mins => $4) FROM recipient
+         RETURNING user_id
+       )
+       SELECT recipient.email, recipient.role FROM recipient JOIN issued ON issued.user_id = recipient.id`,
+      [...accountEmailParameters(email), token, LINK_TTL_MINUTES],
     );
+    if (!recipient) return res.json({ message: RESET_REQUEST_MESSAGE });
 
-    const resetLink = `${getClientUrl()}/set-password?token=${token}`;
+    const params = new URLSearchParams({ token, role: recipient.role });
+    const resetLink = `${getClientUrl()}/set-password?${params}`;
 
-    let subject = 'Password Reset Instructions';
-    let html = `
+    const subject = 'Password Reset Instructions';
+    const safeLink = mailer.escapeHtml(resetLink);
+    const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
         <h2 style="color: #2a5298;">Password Reset Request</h2>
         <p>Hello,</p>
         <p>You recently requested to reset your password for the Work Immersion Monitoring System.</p>
         <p>Click the button below to set a new password. This link is valid for ${LINK_TTL_LABEL} and can be used only once.</p>
         <p style="text-align: center; margin: 24px 0;">
-          <a href="${resetLink}" style="background: #3b82f6; color: #fff; text-decoration: none; padding: 12px 24px; border-radius: 8px; display: inline-block;">Set New Password</a>
+          <a href="${safeLink}" style="background: #3b82f6; color: #fff; text-decoration: none; padding: 12px 24px; border-radius: 8px; display: inline-block;">Set New Password</a>
         </p>
         <p style="color: #666; font-size: 12px;">If the button does not work, copy this address into your browser:<br />
-          ${resetLink}</p>
+          ${safeLink}</p>
         <p>If you did not request a password reset, you can safely ignore this email.</p>
         <p style="color: #666; font-size: 12px;">Marinduque National High School - Work Immersion Office</p>
       </div>
@@ -80,24 +78,19 @@ const forgotPassword = async (req, res) => {
 
     // Sent through the shared mailer, which picks the HTTPS provider when one
     // is configured - the host this is deployed on blocks outbound SMTP.
-    const { sent, reason } = await mailer.sendMail({
-      to: trimmedEmail,
-      subject,
-      html,
-      text: `Reset your Work Immersion password: ${resetLink}\n\nThis link is valid for ${LINK_TTL_LABEL} and can be used only once.\n\nIf you did not request a password reset, you can safely ignore this email.`,
-    });
-
-    if (sent) {
-      console.log(`Password reset email sent to ${trimmedEmail}`);
-    } else {
-      // The token is still created so the API stays consistent, but we don't
-      // expose the email delivery failure to the client.
-      console.error(`Failed to send password reset email to ${trimmedEmail}: ${reason}`);
+    try {
+      const { sent, reason } = await mailer.sendMail({
+        to: recipient.email,
+        subject,
+        html,
+        text: `Reset your Work Immersion password: ${resetLink}\n\nThis link is valid for ${LINK_TTL_LABEL} and can be used only once.\n\nIf you did not request a password reset, you can safely ignore this email.`,
+      });
+      if (!sent) console.error('Failed to send password reset email:', reason);
+    } catch (error) {
+      console.error('Failed to send password reset email:', error.message);
     }
 
-    return res.json({
-      message: 'If an accepted account exists for that email, a password reset link has been sent.',
-    });
+    return res.json({ message: RESET_REQUEST_MESSAGE });
   } catch (err) {
     console.error('Forgot password error:', err);
     return res.status(500).json({ error: 'Server error while processing your request.' });
@@ -126,21 +119,8 @@ const resetPassword = async (req, res) => {
       return res.status(400).json({ error: mismatch });
     }
 
-    const tokenResult = await pool.query(
-      `SELECT user_id, expires_at FROM password_reset_tokens WHERE token = $1`,
-      [token]
-    );
-
-    if (tokenResult.rows.length === 0) {
-      return res.status(401).json({ error: 'Invalid or expired reset token.' });
-    }
-
-    const tokenRow = tokenResult.rows[0];
-
-    if (new Date(tokenRow.expires_at) < new Date()) {
-      await pool.query(`DELETE FROM password_reset_tokens WHERE token = $1`, [token]);
-      return res.status(401).json({ error: 'Invalid or expired reset token.' });
-    }
+    const tokenRow = await findUsableResetToken(token);
+    if (!tokenRow) return res.status(401).json({ error: INVALID_LINK });
 
     const hashedPassword = await hashPassword(password);
     await ensureLoginSchema();
@@ -150,24 +130,25 @@ const resetPassword = async (req, res) => {
       await client.query('BEGIN');
       await client.query('SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE', [tokenRow.user_id]);
       const consumed = await client.query(`DELETE FROM password_reset_tokens
-        WHERE token = $1 AND user_id = $2 AND expires_at > now() RETURNING user_id`, [token, tokenRow.user_id]);
+        WHERE token = $1 AND user_id = $2 AND expires_at > clock_timestamp()::timestamp
+        RETURNING user_id`, [token, tokenRow.user_id]);
       if (!consumed.rowCount) {
         await client.query('ROLLBACK');
-        return res.status(401).json({ error: 'Invalid or expired reset token.' });
+        return res.status(401).json({ error: INVALID_LINK });
       }
 
       const updateResult = await client.query(
-        `UPDATE users
+        `UPDATE users u
          SET password = $1,
              temporary_password_expires_at = NULL,
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $2 AND status IN ('approved', 'active')
+         WHERE id = $2 AND ${RESETTABLE_STATUS}
          RETURNING id`,
         [hashedPassword, tokenRow.user_id],
       );
       if (updateResult.rows.length === 0) {
         await client.query('ROLLBACK');
-        return res.status(403).json({ error: 'This account cannot use password reset.' });
+        return res.status(401).json({ error: INVALID_LINK });
       }
 
       await client.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [tokenRow.user_id]);
@@ -194,23 +175,9 @@ const verifyResetToken = async (req, res) => {
       return res.status(400).json({ error: 'Reset token is required.' });
     }
 
-    const tokenResult = await pool.query(
-      `SELECT t.expires_at, u.role FROM password_reset_tokens t JOIN users u ON u.id = t.user_id WHERE t.token = $1`,
-      [token]
-    );
-
-    if (tokenResult.rows.length === 0) {
-      return res.status(401).json({ error: 'Invalid or expired reset token.' });
-    }
-
-    const tokenRow = tokenResult.rows[0];
-
-    if (new Date(tokenRow.expires_at) < new Date()) {
-      await pool.query(`DELETE FROM password_reset_tokens WHERE token = $1`, [token]);
-      return res.status(401).json({ error: 'Invalid or expired reset token.' });
-    }
-
-    return res.json({ valid: true, role: tokenRow.role });
+    const match = await findUsableResetToken(token);
+    if (!match) return res.status(401).json({ error: INVALID_LINK });
+    return res.json({ valid: true, role: match.role });
   } catch (err) {
     console.error('Verify reset token error:', err);
     return res.status(500).json({ error: 'Server error while verifying token.' });

@@ -64,6 +64,7 @@ const getProgress = async (req, res) => {
 // assigned teacher, supervisor, coordinator, and the fellow students who share
 // the finalized agreement. The placement response is scoped to this student.
 const getMyPlacementInfo = async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     const studentRow = await pool.query(
       'SELECT id, archived_at FROM students WHERE user_id = $1',
@@ -89,6 +90,7 @@ const getMyPlacementInfo = async (req, res) => {
               sv.first_name AS supervisor_first_name,
               sv.last_name AS supervisor_last_name,
               COALESCE(pi.name, sv.company_name) AS company_name,
+              pi.cover_photo_url,
               COALESCE(to_jsonb(dr)->'proposal'->>'worksite', pi.address, sv.company_address) AS company_address,
               su.email AS supervisor_email,
               c.first_name AS coordinator_first_name,
@@ -119,7 +121,8 @@ const getMyPlacementInfo = async (req, res) => {
     );
 
     const { rows: [assignment] } = await pool.query(`SELECT a.status, a.submitted_at, a.decided_at,
-      a.rejection_reason, pi.name AS partner_name
+      a.rejection_reason, pi.name AS partner_name,
+      CASE WHEN a.status IN ('pending', 'accepted') THEN pi.cover_photo_url END AS cover_photo_url
       FROM partner_student_assignments a JOIN deployment_requests dr ON dr.id = a.deployment_request_id
       JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
       WHERE a.student_id = $1 AND (a.status IN ('pending', 'rejected') OR (a.status = 'accepted' AND dr.teacher_batch_id IS NULL))
@@ -139,6 +142,7 @@ const getMyPlacementInfo = async (req, res) => {
         deployment_id: batch.deployment_id,
         approval_date: batch.approval_date,
         company_name: batch.company_name,
+        cover_photo_url: batch.cover_photo_url,
         company_address: batch.company_address,
         start_date: start,
         end_date: dates.at(-1) || null,

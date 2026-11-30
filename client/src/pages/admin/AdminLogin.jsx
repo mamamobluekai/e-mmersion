@@ -251,7 +251,7 @@ export default function AdminLogin() {
             <button
               type="button"
               className={styles.forgotBtn}
-              onClick={() => navigate('/forgot-password')}
+              onClick={() => navigate('/forgot-password', { state: { loginRole: 'admin' } })}
             >
               click here
             </button>

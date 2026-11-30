@@ -1,0 +1,161 @@
+.trigger {
+  composes: btnSecondary from '../supervisorDashboard/SupervisorEvaluateStudent.module.css';
+  font-family: inherit;
+}
+
+.secondary {
+  composes: btnSecondary from '../supervisorDashboard/SupervisorEvaluateStudent.module.css';
+  font-family: inherit;
+}
+
+.primary {
+  composes: btn from '../supervisorDashboard/SupervisorEvaluateStudent.module.css';
+  font-family: inherit;
+}
+
+.secondary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dialog {
+  width: min(56rem, calc(100% - 1.5rem));
+}
+
+.actions,
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.filters,
+.list {
+  margin: 12px 0;
+}
+
+.filterField {
+  composes: filterField from '../supervisorDashboard/SupervisorEvaluateStudent.module.css';
+}
+
+.filters select,
+.filters input {
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid var(--about-border);
+  border-radius: 9px;
+  background: #fff;
+  font: inherit;
+}
+
+.list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--about-border);
+  border-radius: 10px;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+
+.item p {
+  margin: 4px 0 0;
+  color: var(--about-muted);
+  font-size: 0.82rem;
+}
+
+.record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.record:has(.selectRecord) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.record[data-selected='true'] {
+  border-color: var(--about-maroon);
+}
+
+.recordHeading,
+.recordActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.completeStatus {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #eaf4ee;
+  color: #23573a;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.recordActions {
+  justify-content: flex-end;
+}
+
+.selectRecord {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.selectRecord:hover {
+  background: #f5f0f1;
+}
+
+.selectRecord input[type='checkbox'] {
+  appearance: auto;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--about-maroon);
+  cursor: pointer;
+}
+
+.selectRecord input:focus-visible {
+  outline: 2px solid var(--about-maroon);
+  outline-offset: 3px;
+}
+
+@media (max-width: 640px) {
+  .record {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 8px;
+  }
+
+  .record:has(.selectRecord) {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .record:has(.selectRecord) .recordActions {
+    grid-column: 2;
+  }
+
+  .selectRecord {
+    align-self: start;
+  }
+
+  .recordActions {
+    justify-content: flex-start;
+  }
+}

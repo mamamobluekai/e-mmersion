@@ -480,7 +480,7 @@ function CertificatePreview({
   );
 }
 
-function SupervisorCertifications() {
+function SupervisorCertifications({ scope }) {
   const [institutions, setInstitutions] = useState([]);
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -541,8 +541,9 @@ function SupervisorCertifications() {
   }, [draft, forceStudent, savingTemplate, actionStudent]);
 
   const studentKey = (student) => `${student.user_id}:${student.deployment_request_id}`;
-  const visibleStudents = students.filter(({ completed }) =>
-    filter === 'all' || (filter === 'completed' ? completed : !completed));
+  const visibleStudents = students.filter(({ completed, deployment_request_id }) =>
+    (!scope || scope.requestIds.has(deployment_request_id)) &&
+    (filter === 'all' || (filter === 'completed' ? completed : !completed)));
   const groups = institutions.map((institution) => ({
     ...institution,
     students: visibleStudents.filter(({ partner_institution_id }) => partner_institution_id === institution.id),

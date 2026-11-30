@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   KeyRound,
   Lock,
@@ -17,29 +17,23 @@ import {
 import { resetPassword, verifyResetToken } from '../../api/authApi';
 import { setActivationPassword } from '../../api/userApi';
 import { useAuth } from '../../context/AuthContext';
-import { getPasswordFormProblem } from '../../utils/passwordPolicy';
-import { API_BASE } from '../../config/api';
-import { getLoginPage } from '../../config/login';
+import { getPasswordFormProblem, MIN_PASSWORD_LENGTH, PASSWORD_RULES } from '../../utils/passwordPolicy';
+import { getLoginPage, needsPasswordSetup } from '../../config/login';
 import styles from './SetPassword.module.css';
-
-// Mirrors the server rule in server/utils/passwordPolicy.js. The displayed
-// checklist and the actual enforcement must agree, so both read the same tests.
-const PASSWORD_RULES = [
-  { key: 'length', label: 'At least 8 characters', test: (v) => v.length >= 8 },
-  { key: 'lowercase', label: 'Contains a lowercase letter', test: (v) => /[a-z]/.test(v) },
-  { key: 'uppercase', label: 'Contains an uppercase letter', test: (v) => /[A-Z]/.test(v) },
-  { key: 'number', label: 'Contains a number', test: (v) => /\d/.test(v) },
-];
 
 export default function SetPassword() {
   const [searchParams] = useSearchParams();
+  const token = searchParams.get('token');
+  const linkRole = searchParams.get('role');
+  return <PasswordForm key={token} token={token} linkRole={linkRole} />;
+}
+
+function PasswordForm({ token, linkRole }) {
+  const returnRole = useLocation().state?.loginRole;
   const navigate = useNavigate();
   const { user, updateUser } = useAuth();
 
-  const token = searchParams.get('token');
-  const email = searchParams.get('email');
-  const activationMode =
-    ['student', 'supervisor'].includes(user?.role) && user.must_change_password;
+  const activationMode = !token && needsPasswordSetup(user);
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -47,62 +41,51 @@ export default function SetPassword() {
   const [showConfirm, setShowConfirm] = useState(false);
 
   const [loading, setLoading] = useState(false);
-  const [tokenState, setTokenState] = useState(
-    activationMode ? 'activation' : token ? 'verifying' : email ? 'email' : 'missing',
-  );
-  const [tokenError, setTokenError] = useState('');
-  const [loginRole, setLoginRole] = useState(null);
-  const [message, setMessage] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [verification, setVerification] = useState(null);
   const [error, setError] = useState('');
-  // Used by the legacy link-based reset flow; activation redirects to the dashboard.
-  const [verified, setVerified] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const tokenState = token ? verification?.state ?? 'verifying'
+    : activationMode ? 'activation' : 'missing';
+  const loginRole = verification?.role ?? (activationMode ? user.role : returnRole ?? linkRole);
 
   useEffect(() => {
-    if (!token || activationMode) return;
+    if (!token) return;
 
     let active = true;
-    setTokenState('verifying');
 
     verifyResetToken(token)
       .then((data) => {
-        if (active) {
-          setLoginRole(data.role);
-          setTokenState('valid');
-        }
+        if (active) setVerification({ state: 'valid', role: data.role });
       })
       .catch((err) => {
         if (!active) return;
-        setTokenState('invalid');
-        setTokenError(err.message);
+        const invalid = [400, 401].includes(err.status);
+        setVerification({ state: invalid ? 'invalid' : 'retry', error: err.message });
       });
 
     return () => {
       active = false;
     };
-  }, [token, activationMode]);
+  }, [token, attempt]);
 
   const results = useMemo(
-    () => PASSWORD_RULES.map((rule) => ({ ...rule, met: rule.test(password) })),
+    () => PASSWORD_RULES.map((rule) => ({ ...rule, met: Boolean(password) && rule.test(password) })),
     [password],
   );
 
   const metCount = results.filter((rule) => rule.met).length;
   const strengthLabel = !password
     ? 'Enter a password'
-    : metCount === 3
-      ? 'Strong password'
-      : metCount === 2
-        ? 'Almost there'
-        : 'Too weak';
+    : metCount === PASSWORD_RULES.length
+      ? 'Meets all requirements'
+      : `${metCount} of ${PASSWORD_RULES.length} requirements met`;
 
   const passwordsMatch =
     confirmPassword.length > 0 && password === confirmPassword;
 
-  const blocked =
-    tokenState === 'verifying' ||
-    tokenState === 'missing' ||
-    tokenState === 'invalid' ||
-    loading;
+  const canSetPassword = tokenState === 'valid' || tokenState === 'activation';
+  const blocked = !canSetPassword || loading;
 
   if (activationMode && !user.terms_accepted) {
     return <Navigate to={`/dashboard/${user.role}`} replace />;
@@ -110,6 +93,7 @@ export default function SetPassword() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (blocked) return;
 
     const problem = getPasswordFormProblem(password, confirmPassword);
     if (problem) {
@@ -117,14 +101,8 @@ export default function SetPassword() {
       return;
     }
 
-    if (!activationMode && !token && !email) {
-      setError('Invalid or missing reset information.');
-      return;
-    }
-
     setLoading(true);
     setError('');
-    setMessage('');
 
     try {
       if (activationMode) {
@@ -136,35 +114,16 @@ export default function SetPassword() {
         });
         navigate(`/dashboard/${user.role}`, { replace: true });
         return;
-      } else if (token) {
-        await resetPassword({ token, password, confirmPassword });
-      } else {
-        const res = await fetch(
-          `${API_BASE}/users/set-password`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ email, password, confirmPassword }),
-          },
-        );
-
-        // Guarded like every other api module: a gateway/proxy error page or an empty
-// body would otherwise throw a SyntaxError here, which replaces the server's
-        // real message and skips the `!res.ok` branch entirely.
-        const data = await res.json().catch(() => ({}));
-
-        if (!res.ok) {
-          throw new Error(data.error || data.message || 'Failed to set password');
-        }
       }
 
-      // No auto-redirect: the screen below replaces the form and stays put until
-      // the recipient goes and signs in themselves.
-      setVerified(true);
-      setMessage('');
+      await resetPassword({ token, password, confirmPassword });
+      setCompleted(true);
     } catch (err) {
-      setError(err.message);
+      if (token && err.status === 401) {
+        setVerification({ state: 'invalid', role: loginRole, error: err.message });
+      } else {
+        setError(err.message);
+      }
     } finally {
       setLoading(false);
     }
@@ -179,19 +138,12 @@ export default function SetPassword() {
               <KeyRound size={24} />
             </div>
 
-            <h1>{verified ? 'Account verified' : 'Set your password'}</h1>
+            <h1>{completed ? 'Password set' : 'Set your password'}</h1>
 
-            {verified ? (
-              <p>Your account is now verified and ready for Work Immersion.</p>
-            ) : activationMode ? (
+            {completed ? null : activationMode ? (
               <p>
                 Your temporary password is verified. Create a permanent password
                 to activate your account.
-              </p>
-            ) : tokenState === 'email' && email ? (
-              <p>
-                Welcome, <strong>{email}</strong>. Create a password to activate
-                your account.
               </p>
             ) : (
               <p>
@@ -200,48 +152,56 @@ export default function SetPassword() {
             )}
           </div>
 
-          {/* Terminal success notice. Message only, by request - no button and no
-              redirect, so nothing on this page competes with the confirmation. */}
-          {verified && (
+          {completed && (
             <div className={styles.verifiedState}>
               <span className={styles.verifiedIcon} aria-hidden="true">
                 <CheckCircle2 size={30} strokeWidth={1.9} />
               </span>
 
-              <h2 className={styles.verifiedTitle}>Congratulations!</h2>
-
               <p className={styles.verifiedText}>
-                Your account is verified. You can now open Work Immersion and sign in
-                with your email address
-                {email ? (
-                  <>
-                    {' '}
-                    (<strong>{email}</strong>)
-                  </>
-                ) : null}{' '}
-                and the password you just set.
+                You can now sign in with your new password.
               </p>
+              <Link to={getLoginPage(loginRole)} state={{ loginRole }} className={styles.btn}>
+                Back to login
+              </Link>
             </div>
           )}
 
-          {!verified && tokenState === 'verifying' && (
-            <div className={styles.loadingState}>
+          {!completed && tokenState === 'verifying' && (
+            <div className={styles.loadingState} role="status">
               <div className={styles.spinner} />
               Verifying your reset link...
             </div>
           )}
 
-          {!verified && tokenState === 'invalid' && (
+          {!completed && tokenState === 'retry' && (
             <>
-              <div className={`${styles.alert} ${styles.errorAlert}`}>
+              <div className={`${styles.alert} ${styles.errorAlert}`} role="alert">
+                <AlertCircle size={17} />
+                <span>{verification.error}</span>
+              </div>
+              <div className={styles.buttonStack}>
+                <button type="button" className={styles.btn} onClick={() => {
+                  setVerification(null);
+                  setAttempt((value) => value + 1);
+                }}>
+                  Retry verification
+                </button>
+              </div>
+            </>
+          )}
+
+          {!completed && tokenState === 'invalid' && (
+            <>
+              <div className={`${styles.alert} ${styles.errorAlert}`} role="alert">
                 <AlertCircle size={17} />
                 <span>
-                  {tokenError || 'This reset link is invalid or has expired.'}
+                  This reset link is invalid, has expired, or has already been used.
                 </span>
               </div>
 
               <div className={styles.buttonStack} style={{ marginTop: 16 }}>
-                <Link to="/forgot-password" className={styles.btn}>
+                <Link to="/forgot-password" state={{ loginRole }} className={styles.btn}>
                   Request a new link
                 </Link>
                 <Link to={getLoginPage(loginRole)} state={{ loginRole }} className={styles.secondaryBtn}>
@@ -252,17 +212,17 @@ export default function SetPassword() {
             </>
           )}
 
-          {!verified && tokenState === 'missing' && (
+          {!completed && tokenState === 'missing' && (
             <>
               <div className={`${styles.alert} ${styles.errorAlert}`}>
                 <AlertCircle size={17} />
                 <span>
-                  This page needs a valid reset link or an activation email.
+                  Open the secure link from your email to set your password.
                 </span>
               </div>
 
               <div className={styles.buttonStack} style={{ marginTop: 16 }}>
-                <Link to="/forgot-password" className={styles.btn}>
+                <Link to="/forgot-password" state={{ loginRole }} className={styles.btn}>
                   Request a reset link
                 </Link>
                 <Link to={getLoginPage(loginRole)} state={{ loginRole }} className={styles.secondaryBtn}>
@@ -273,7 +233,7 @@ export default function SetPassword() {
             </>
           )}
 
-          {!verified && (tokenState === 'valid' || tokenState === 'email' || tokenState === 'activation') && (
+          {!completed && canSetPassword && (
             <>
               {tokenState === 'valid' && (
                 <div className={`${styles.alert} ${styles.successAlert}`}>
@@ -282,15 +242,8 @@ export default function SetPassword() {
                 </div>
               )}
 
-              {message && (
-                <div className={`${styles.alert} ${styles.successAlert}`}>
-                  <CheckCircle2 size={17} />
-                  <span>{message}</span>
-                </div>
-              )}
-
               {error && (
-                <div className={`${styles.alert} ${styles.errorAlert}`}>
+                <div className={`${styles.alert} ${styles.errorAlert}`} role="alert">
                   <AlertCircle size={17} />
                   <span>{error}</span>
                 </div>
@@ -312,6 +265,8 @@ export default function SetPassword() {
                       id="password"
                       type={showPassword ? 'text' : 'password'}
                       placeholder="Enter a new password"
+                      minLength={MIN_PASSWORD_LENGTH}
+                      aria-describedby="password-requirements"
                       value={password}
                       onChange={(e) => {
                         setPassword(e.target.value);
@@ -336,13 +291,13 @@ export default function SetPassword() {
                     </button>
                   </div>
 
-                  <div className={styles.strength}>
+                  <div className={styles.strength} id="password-requirements">
                     <div className={styles.strengthTrack}>
-                      {[1, 2, 3, 4].map((step) => (
+                      {results.map(({ key }, index) => (
                         <span
-                          key={step}
+                          key={key}
                           className={`${styles.strengthBar} ${
-                            metCount >= step
+                            metCount > index
                               ? styles[`strengthBarActive${metCount}`]
                               : ''
                           }`}

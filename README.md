@@ -1,5 +1,46 @@
 # e-mmersion
 
+## Supervisor batch archive deployment
+
+Apply [migration 067](server/db/migrations/067_supervisor_batch_archive.sql) before deploying the supervisor batch archive. It stores supervisor archive, restore, and schedule-reopen events.
+
+```powershell
+node server/scripts/runMigration.js db/migrations/067_supervisor_batch_archive.sql
+```
+
+Apply [migration 068](server/db/migrations/068_teacher_batch_archive.sql) before deploying teacher batch filtering and archives. Teacher archive events are stored independently for each teacher.
+
+```powershell
+node server/scripts/runMigration.js db/migrations/068_teacher_batch_archive.sql
+```
+
+Apply [migration 069](server/db/migrations/069_teacher_finished_student_records.sql) and [migration 070](server/db/migrations/070_period_requirement_submissions.sql) before deploying finished records for teacher intake and requirements review. The migrations preserve teacher checklist decisions and give returning students a separate requirements submission for each immersion period.
+
+```powershell
+node server/scripts/runMigration.js db/migrations/069_teacher_finished_student_records.sql
+node server/scripts/runMigration.js db/migrations/070_period_requirement_submissions.sql
+```
+
+Apply [migration 071](server/db/migrations/071_coordinator_archive.sql) after 070 and before deploying the coordinator archive.
+
+```powershell
+node server/scripts/runMigration.js db/migrations/071_coordinator_archive.sql
+```
+
+Apply [migration 072](server/db/migrations/072_partner_institution_cover.sql) before deploying partner institution cover photos.
+
+```powershell
+node server/scripts/runMigration.js db/migrations/072_partner_institution_cover.sql
+```
+
+## Admin user archive deployment
+
+Apply [migration 073](server/db/migrations/073_admin_user_archive.sql) before deploying the User Management archive and export.
+
+```powershell
+node server/scripts/runMigration.js db/migrations/073_admin_user_archive.sql
+```
+
 ## Admin overview deployment
 
 Apply [migration 057](server/db/migrations/057_admin_overview_metrics.sql) before deploying the updated server. It adds a metrics snapshot to future period archives. Earlier archives can still show the headcounts and attendance saved at the time. Historical requirement approval totals and counts of missing attendance are unavailable when that data was never saved.
@@ -25,6 +66,7 @@ Access tokens expire after 15 minutes. Refresh tokens rotate with a lifetime of 
 ### Deployment
 
 - Apply [migration 053](server/db/migrations/053_login_otp.sql) and [migration 055](server/db/migrations/055_session_expiration.sql) in order after their prerequisites. The server can also apply them on startup when the database role has migration permissions. Migration 053 ends pre-OTP sessions. Migration 055 caps existing sessions at seven days and applies the inactivity rules to their last recorded activity.
+- Apply [migration 066](server/db/migrations/066_revoke_reset_links_on_email_change.sql) before deploying password recovery changes. It invalidates outstanding password links when the account email changes.
 - Retain the existing PostgreSQL configuration and `JWT_SECRET`. Set `LOGIN_OTP_SECRET` to a separate random secret if desired. If it is unset, the OTP HMAC uses `JWT_SECRET` with a dedicated context.
 - Configure one mail provider in [server/.env.example](server/.env.example). Use the Gmail API (`GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, and sender), Resend (`RESEND_API_KEY` and `RESEND_FROM`), or Gmail SMTP (`EMAIL_USER` and `EMAIL_PASS`).
 - Use HTTPS and set `NODE_ENV=production` and `CLIENT_URL` to the deployed frontend origin. The cross-site deployment uses Secure, HttpOnly cookies with `SameSite=None` and requires the browser to allow those cookies.
@@ -48,12 +90,12 @@ Access tokens expire after 15 minutes. Refresh tokens rotate with a lifetime of 
 
 For existing sample accounts without a mailbox, set `NODE_ENV=development` and list their exact registered email addresses in `server/.env`. For example, set `LOGIN_OTP_TEST_ACCOUNTS=admin1@wims.edu.ph,examplpa@gmail.com`. Restart the backend and use a frontend pointed at `http://localhost:5000/api`. These local sign-ins still check the account password and status. Test sessions are logged and expire when the local backend restarts. Production requires OTP for these addresses, so register a real inbox you control before using them there.
 
-Create a disposable PostgreSQL database named `wim_login_otp_test` and load the base schema and temporary-password migration. The integration test applies migrations 051 and 053 if needed. Run these commands from the repository root in PowerShell with `psql` available.
+Create a disposable PostgreSQL database named `wim_login_otp_test` and load the base schema and the temporary-password, password-link, and account archive migrations. The integration tests apply migrations 051 and 053 if needed. Run these commands from the repository root in PowerShell with `psql` available.
 
 ```powershell
 $env:LOGIN_OTP_TEST_DATABASE_URL = 'postgresql://postgres@127.0.0.1:5432/wim_login_otp_test'
-psql $env:LOGIN_OTP_TEST_DATABASE_URL -v ON_ERROR_STOP=1 -f server/db/migrations/000_supabase_full_migration.sql -f server/db/migrations/037_student_temporary_password_expiry.sql
-node --test server/scripts/loginOtp.test.js
+psql $env:LOGIN_OTP_TEST_DATABASE_URL -v ON_ERROR_STOP=1 -f server/db/migrations/000_supabase_full_migration.sql -f server/db/migrations/037_student_temporary_password_expiry.sql -f server/db/migrations/066_revoke_reset_links_on_email_change.sql -f server/db/migrations/073_admin_user_archive.sql
+node --test --test-concurrency=1 server/scripts/loginOtp.test.js server/scripts/passwordReset.test.js
 npm --prefix client run build
 ```
 

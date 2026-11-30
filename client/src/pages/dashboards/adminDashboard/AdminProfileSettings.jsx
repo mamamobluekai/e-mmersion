@@ -27,7 +27,7 @@ import { useToast } from '../../../components/admin/toastContext';
 import ProfileCameraDialog from '../../../components/common/ProfileCameraDialog';
 import { useAuth } from '../../../context/AuthContext';
 import { useTheme } from '../../../context/themeContextValue';
-import { getPasswordFormProblem } from '../../../utils/passwordPolicy';
+import { getPasswordFormProblem, MIN_PASSWORD_LENGTH, PASSWORD_REQUIREMENTS_TEXT } from '../../../utils/passwordPolicy';
 import AccountDevices from '../AccountDevices';
 import styles from './AdminProfileSettings.module.css';
 
@@ -589,7 +589,7 @@ export default function AdminProfileSettings({ section }) {
                   value={pwdForm.newPassword}
                   onChange={handlePwdChange}
                   disabled={passwordSaving}
-                  minLength={8}
+                  minLength={MIN_PASSWORD_LENGTH}
                   required
                 />
               </div>
@@ -607,7 +607,7 @@ export default function AdminProfileSettings({ section }) {
                   value={pwdForm.confirmPassword}
                   onChange={handlePwdChange}
                   disabled={passwordSaving}
-                  minLength={8}
+                  minLength={MIN_PASSWORD_LENGTH}
                   required
                 />
               </div>
@@ -615,7 +615,7 @@ export default function AdminProfileSettings({ section }) {
 
             <div className={styles.passwordHint}>
               <span className={styles.checkCircle}>✓</span>
-              Password must contain at least 8 characters.
+              {PASSWORD_REQUIREMENTS_TEXT}
             </div>
 
             <button

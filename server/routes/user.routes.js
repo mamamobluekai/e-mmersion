@@ -8,13 +8,13 @@ const {
   refreshAccessToken,
   logout,
   getMe,
-  setPassword,
   setActivationPassword,
 } = require('../controllers/user.controller');
 const { forgotPassword, resetPassword, verifyResetToken } = require('../controllers/passwordReset.controller');
+const { redeemTemporarySignInLink } = require('../services/temporarySignInLink.service');
 const authenticate = require('../middleware/verifyToken');
 const loginLimiter = require('../middleware/loginLimter');
-const { authLimiter, credentialLimiter, writeLimiter, otpVerifyLimiter, otpResendLimiter } = require('../middleware/rateLimiters');
+const { authLimiter, signInLinkLimiter, credentialLimiter, writeLimiter, otpVerifyLimiter, otpResendLimiter } = require('../middleware/rateLimiters');
 const { verifyLoginOtp, resendLoginOtp } = require('../controllers/loginOtp.controller');
 const {
   registerValidation,
@@ -66,14 +66,30 @@ for (const role of ['student', 'teacher', 'coordinator', 'supervisor']) {
 router.post('/refresh', refreshAccessToken);
 router.post('/logout', authenticate, logout);
 router.get('/me', authenticate, getMe);
-router.post('/set-password', authLimiter, setPassword);
+router.post('/set-password', (req, res) => {
+  res.status(410).json({ error: 'Use the secure link sent to your email or sign in with your temporary credentials.' });
+});
 router.post('/forgot-password', authLimiter, forgotValidation, handleValidation, forgotPassword);
 router.post('/reset-password', authLimiter, resetValidation, handleValidation, resetPassword);
 router.post('/verify-reset-token', authLimiter, verifyTokenValidation, handleValidation, verifyResetToken);
+router.post('/activation/sign-in-details', signInLinkLimiter, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const details = await redeemTemporarySignInLink(req.body?.token);
+    if (!details) return res.status(400).json({ error: 'This link can no longer fill in your details. Use the email and temporary password from your sign-in email.' });
+    return res.json(details);
+  } catch {
+    return res.status(503).json({ error: 'Could not fill in your sign-in details. You can enter them from the email.' });
+  }
+});
 
 function sessionStatus(req, res) {
   const remainingMs = Math.max(0, new Date(res.locals.sessionDeadline).getTime() - Date.now());
-  res.set('Cache-Control', 'no-store').json({ remainingMs });
+  const { id, status, terms_accepted: termsAccepted } = req.user;
+  res.set('Cache-Control', 'no-store').json({
+    remainingMs,
+    account: { id, status, terms_accepted: Boolean(termsAccepted) },
+  });
 }
 
 router.get('/session', authenticate, sessionStatus);

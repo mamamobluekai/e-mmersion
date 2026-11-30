@@ -1,6 +1,7 @@
 ﻿import { useEffect, useState } from 'react';
 import { Building2, CalendarDays, ChevronDown, Clock3, Mail, MapPin } from 'lucide-react';
 import { getMyPlacementInfo } from '../../../api/studentApi';
+import InstitutionCover from '../../../components/shared/InstitutionCover';
 import PlacementTransfers from '../PlacementTransfers';
 import styles from './PlacementStatus.module.css';
 
@@ -24,6 +25,7 @@ function PlacementOverview({ placement }) {
 
   return (
     <section className={styles.card} aria-labelledby="placement-workplace">
+      <InstitutionCover url={placement.cover_photo_url} />
       <div className={styles.workplaceHeader}>
         <span className={styles.iconTile}><Building2 size={22} aria-hidden="true" /></span>
         <div>
@@ -190,6 +192,7 @@ export default function PlacementStatus() {
       ) : data && (
         <div className={styles.layout}>
           <section className={styles.card}>
+            <InstitutionCover url={assignment?.cover_photo_url} />
             <h2>{waitingTitle}</h2>
             <p>{assignment?.partner_name ?? 'Your workplace and schedule will appear here when your coordinator deploys your batch.'}</p>
             {assignment?.rejection_reason && <p>{assignment.rejection_reason}</p>}

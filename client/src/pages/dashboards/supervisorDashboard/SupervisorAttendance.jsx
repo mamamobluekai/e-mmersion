@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import deploymentStyles from '../PartnerDeployments.module.css';
-import { exportSupervisorAttendance, getSupervisorBatches, getSupervisorBatchAttendance, reviewSupervisorAttendanceAppeal, verifySupervisorAttendance } from '../../../api/supervisorApi';
+import { exportSupervisorAttendance, getSupervisorBatchAttendance, reviewSupervisorAttendanceAppeal, verifySupervisorAttendance } from '../../../api/supervisorApi';
 import ExportButton from '../../../components/CoordinatorExportButton';
 import Feedback from '../../../components/Feedback';
 import AppealDrawer from './AppealDrawer';
@@ -29,12 +29,10 @@ const APPEAL_STATUS_LABELS = {
   rejected: 'Rejected',
 };
 
-function SupervisorAttendance() {
-  const [batches, setBatches] = useState(null);
-  const [selectedId, setSelectedId] = useState(null);
+function SupervisorAttendance({ deployments: batches, batchError, retryBatches }) {
+  const [requestedId, setSelectedId] = useState(null);
+  const selectedId = batches?.find(({ request_id }) => request_id === requestedId)?.request_id ?? batches?.[0]?.request_id;
   const [attendanceResult, setAttendanceResult] = useState(null);
-  const [batchError, setBatchError] = useState('');
-  const [batchRetry, setBatchRetry] = useState(0);
   const [attendanceRetry, setAttendanceRetry] = useState(0);
   const [selectedDate, setSelectedDate] = useState(null);
   const [exportScope, setExportScope] = useState('day');
@@ -98,20 +96,6 @@ function SupervisorAttendance() {
   };
 
   useEffect(() => {
-    const controller = new AbortController();
-    getSupervisorBatches({ includeStudents: false, signal: controller.signal })
-      .then(({ batches: items }) => {
-        if (controller.signal.aborted) return;
-        const list = items || [];
-        setBatches(list);
-        setSelectedId(list[0]?.request_id ?? null);
-        setBatchError('');
-      })
-      .catch((err) => { if (!controller.signal.aborted) setBatchError(err.message); });
-    return () => controller.abort();
-  }, [batchRetry]);
-
-  useEffect(() => {
     if (!selectedId) return;
     const controller = new AbortController();
     getSupervisorBatchAttendance(selectedId, { signal: controller.signal })
@@ -152,10 +136,7 @@ function SupervisorAttendance() {
 
       {batchError && <div className={styles.inlineError}>
         <Feedback type="error" message={batchError} />
-        <button type="button" className={styles.retryButton} onClick={() => {
-          setBatchError('');
-          setBatchRetry((value) => value + 1);
-        }}>Try again</button>
+        <button type="button" className={styles.retryButton} onClick={retryBatches}>Try again</button>
       </div>}
       {batches?.length > 0 && <div className={styles.dayPicker}>
         <label htmlFor="attendance-batch">Deployment</label>

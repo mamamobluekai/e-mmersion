@@ -32,13 +32,15 @@ function dayState(day, date, today) {
   return day.recorded ? 'absent' : 'missed';
 }
 
-export default function SupervisorCalendar({ dashboard }) {
+export default function SupervisorCalendar({ dashboard, useDeploymentDates }) {
   const { today, batches } = dashboard;
   const [batchId, setBatchId] = useState(null);
   const [selectedDate, setSelectedDate] = useState(null);
   const [selectedStatus, setSelectedStatus] = useState(null);
   const batch = batches.find((item) => item.id === batchId) || batches.find((item) => item.days[today]) || batches[0];
-  const selectedKey = selectedDate || today;
+  const scheduledDates = Object.keys(batch?.days ?? {}).sort();
+  const deploymentDate = scheduledDates.find((date) => date >= today) ?? scheduledDates.at(-1);
+  const selectedKey = selectedDate || (useDeploymentDates && deploymentDate) || today;
   const [year, month] = selectedKey.split('-').map(Number);
   const monthIndex = month - 1;
   const first = new Date(year, monthIndex, 1);
@@ -55,7 +57,7 @@ export default function SupervisorCalendar({ dashboard }) {
   function moveMonth(delta) {
     const next = new Date(year, monthIndex + delta, 1);
     const firstKey = dateKey(next.getFullYear(), next.getMonth(), 1);
-    setSelectedDate(Object.keys(batch.days).sort().find((date) => date.startsWith(firstKey.slice(0, 7))) || firstKey);
+    setSelectedDate(scheduledDates.find((date) => date.startsWith(firstKey.slice(0, 7))) || firstKey);
   }
 
   return <section className={`${styles.card} ${styles.cardCompact}`} aria-labelledby="supervisor-calendar-title">
@@ -65,7 +67,10 @@ export default function SupervisorCalendar({ dashboard }) {
     {!batch ? <div className={styles.emptyState}><CalendarDays size={22} /><p>No approved deployments yet.</p></div> : <>
       {batches.length > 1 && <label className={styles.batchPicker}>
         Deployment
-        <select value={batch.id} onChange={(event) => setBatchId(Number(event.target.value))}>
+        <select value={batch.id} onChange={(event) => {
+          setBatchId(Number(event.target.value));
+          setSelectedDate(null);
+        }}>
           {batches.map((item) => <option key={item.id} value={item.id}>{item.partner_name} · {item.label}</option>)}
         </select>
       </label>}
@@ -73,7 +78,7 @@ export default function SupervisorCalendar({ dashboard }) {
         <h3 className={styles.cardTitle}>{monthLabel}</h3>
         <div className={styles.calendarNav}>
           <button type="button" onClick={() => moveMonth(-1)} aria-label="Previous month"><ChevronLeft size={17} /></button>
-          <button type="button" className={styles.todayButton} onClick={() => setSelectedDate(null)}>Today</button>
+          <button type="button" className={styles.todayButton} onClick={() => setSelectedDate(today)}>Today</button>
           <button type="button" onClick={() => moveMonth(1)} aria-label="Next month"><ChevronRight size={17} /></button>
         </div>
       </div>

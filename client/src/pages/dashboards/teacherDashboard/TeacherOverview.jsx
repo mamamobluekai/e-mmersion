@@ -42,6 +42,7 @@ function TeacherDashboard({ user }) {
   const { token } = useAuth();
   const [dashboard, setDashboard] = useState(null);
   const [loadError, setLoadError] = useState(null);
+  const placementIds = selectedInstitution?.batchIds;
 
   useEffect(() => {
     if (institutionsLoading || !selectedInstitutionId || !token) return undefined;
@@ -52,7 +53,7 @@ function TeacherDashboard({ user }) {
       const controller = new AbortController();
       request = controller;
       try {
-        const data = await getTeacherInstitutionOverview(selectedInstitutionId, token, controller.signal);
+        const data = await getTeacherInstitutionOverview(selectedInstitutionId, token, controller.signal, placementIds);
         if (controller.signal.aborted) return;
         setDashboard({ institutionId: selectedInstitutionId, ...data });
         setLoadError(null);
@@ -82,7 +83,7 @@ function TeacherDashboard({ user }) {
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [token, selectedInstitutionId, institutionsLoading, reloadInstitutions]);
+  }, [token, selectedInstitutionId, placementIds, institutionsLoading, reloadInstitutions]);
 
   const currentDashboard = dashboard?.institutionId === selectedInstitutionId ? dashboard : null;
   const error = loadError?.institutionId === selectedInstitutionId ? loadError.message : '';

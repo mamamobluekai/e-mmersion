@@ -32,6 +32,7 @@ import {
 import ConfirmModal from '../../../components/admin/ConfirmModal';
 import CoordinatorExportButton from '../../../components/CoordinatorExportButton';
 import exportStyles from '../../../components/CoordinatorExportButton.module.css';
+import FinishedStudentRecords from './FinishedStudentRecords';
 import styles from '../coordinatorDashboard/StudentApprovals.module.css';
 
 const reportReasons = {
@@ -111,8 +112,11 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
 
   // Dropdown menu state
   const [openDropdownId, setOpenDropdownId] = useState(null);
+  const [archiveRefresh, setArchiveRefresh] = useState(0);
+  const loadRequest = useRef(0);
 
   const load = async () => {
+    const request = ++loadRequest.current;
     setLoading(true);
     setError('');
 
@@ -121,12 +125,13 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
         getPendingStudents(strandFilter, activityFilter),
         getArchivedStudents(),
       ]);
+      if (request !== loadRequest.current) return;
       setStudents(studentsData.students || []);
       setArchivedStudents(archivedData.students || []);
     } catch (err) {
-      setError(err.message);
+      if (request === loadRequest.current) setError(err.message);
     } finally {
-      setLoading(false);
+      if (request === loadRequest.current) setLoading(false);
     }
   };
 
@@ -150,7 +155,7 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
     setSelectedIds([]);
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [strandFilter, activityFilter]);
+  }, [strandFilter, activityFilter, archiveRefresh]);
 
   // Auto-dismiss the floating toast so it pops up and clears itself.
   useEffect(() => {
@@ -409,12 +414,14 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
   };
 
   const handleSelectAll = () => {
-    if (selectedIds.length === filteredStudents.length) {
+    if (selectedIds.length === selectableStudents.length) {
       setSelectedIds([]);
     } else {
-      setSelectedIds(filteredStudents.map((s) => s.id));
+      setSelectedIds(selectableStudents.map((s) => s.id));
     }
   };
+
+  const selectableStudents = filteredStudents.filter((student) => !student.restored_finished_record);
 
   const handleSelectOne = (id) => {
     setSelectedIds((prev) =>
@@ -509,12 +516,11 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
           <h1>Upload Students</h1>
 
           <p>
-            Review accounts awaiting activation, approve student access, and manage uploaded
-            student records. Students already deployed to a batch are moved out
-            of this list and appear under Batches instead.
+            Manage uploaded student accounts and review restored immersion records.
           </p>
         </div>
         <div className={exportStyles.actions}>
+          <FinishedStudentRecords onChanged={() => setArchiveRefresh((version) => version + 1)} />
           <CoordinatorExportButton
             onExport={(format) => exportPendingStudents({ strand: strandFilter, activity: activityFilter }, format)}
             disabled={loading}
@@ -767,10 +773,11 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
                       className={styles.checkbox}
                       type="button"
                       onClick={handleSelectAll}
+                      disabled={!selectableStudents.length}
                       aria-label="Select all"
                     >
-                      {selectedIds.length === filteredStudents.length &&
-                      filteredStudents.length > 0 ? (
+                      {selectedIds.length === selectableStudents.length &&
+                      selectableStudents.length > 0 ? (
                         <CheckSquare size={16} />
                       ) : (
                         <Square size={16} />
@@ -795,7 +802,7 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
                    return (
                      <tr key={student.id}>
                        <td className={styles.checkboxCell}>
-                         <button
+                         {!student.restored_finished_record && <button
                            className={styles.checkbox}
                            type="button"
                            onClick={() => handleSelectOne(student.id)}
@@ -806,7 +813,7 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
                            ) : (
                              <Square size={16} />
                            )}
-                         </button>
+                         </button>}
                        </td>
 
                        <td>
@@ -857,7 +864,7 @@ const [archivedModalOpen, setArchivedModalOpen] = useState(false);
 
                       <td>
                         <div className={styles.actions}>
-                          {deleteConfirmId === student.id ? (
+                          {student.restored_finished_record ? 'Immersion complete' : deleteConfirmId === student.id ? (
                             <div className={styles.deleteConfirm}>
                               <span>Remove this student?</span>
                               <div className={styles.deleteConfirmActions}>

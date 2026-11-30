@@ -4,7 +4,8 @@ import * as L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { io } from 'socket.io-client';
 import { useAuth } from '../../../context/AuthContext';
-import { getBatchCurrentLocations, getMyTeacherBatch } from '../../../api/teacherApi';
+import { getBatchCurrentLocations } from '../../../api/teacherApi';
+import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
 import { buildBatchColorMap } from '../../../utils/batchColors';
 import styles from './LiveMap.module.css';
 import { SOCKET_URL } from '../../../config/api';
@@ -745,8 +746,7 @@ function AirParticleLayer({ conditions, level }) {
   return null;
 }
 
-function TeacherLiveMap({ token }) {
-  const [batches, setBatches] = useState([]);
+function TeacherLiveMap({ token, batches }) {
   const [locations, setLocations] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -889,7 +889,7 @@ function TeacherLiveMap({ token }) {
 
     const request = new AbortController();
     const pending = new Set();
-    let batchIds = [];
+    const batchIds = batches.map(({ id }) => id);
     let socket;
     let timer;
     let poll;
@@ -923,13 +923,8 @@ function TeacherLiveMap({ token }) {
       if (pending.size && !fetching && timer === undefined) timer = setTimeout(loadLocations, 1000);
     }
 
-    async function start() {
+    function start() {
       try {
-        const data = await getMyTeacherBatch(token, request.signal);
-        if (request.signal.aborted) return;
-        const published = (data.batches || []).filter((batch) => batch.partner_institution_id);
-        setBatches(published);
-        batchIds = published.map(({ id }) => id);
         if (!batchIds.length) {
           setLoading(false);
           return;
@@ -968,7 +963,7 @@ function TeacherLiveMap({ token }) {
       socket?.removeAllListeners();
       socket?.disconnect();
     };
-  }, [token, retry]);
+  }, [token, retry, batches]);
 
   const batchSummary = useMemo(
     () =>
@@ -1176,5 +1171,11 @@ function TeacherLiveMap({ token }) {
 
 export default function LiveMap() {
   const { token } = useAuth();
-  return token ? <TeacherLiveMap key={token} token={token} /> : null;
+  const { institution, error, reload } = usePartnerInstitution();
+  const batches = useMemo(() => (institution?.deployments || []).map((deployment) => ({
+    ...deployment, id: deployment.request_id, partner_institution_name: deployment.partner_name,
+  })), [institution]);
+  const scopeKey = batches.map(({ id }) => id).join(',');
+  if (error) return <p role="alert">{error}{' '}<button type="button" onClick={reload}>Retry</button></p>;
+  return token ? <TeacherLiveMap key={`${token}:${scopeKey}`} token={token} batches={batches} /> : null;
 }

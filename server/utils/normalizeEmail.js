@@ -1,20 +1,6 @@
-// One definition of "the canonical form of an email address" for this codebase.
-//
-// This exists because the pieces disagreed. Registration ran the email through
-// express-validator's `normalizeEmail()`, which lowercases the whole address
-// and - for gmail.com only - also strips dots and +tags from the local part.
-// Login, forgot-password lookups and the Excel importers did no such thing, so
-// an account could be stored one way and then be impossible to sign in to:
-//
-//   registered as "John.Doe@Gmail.com"  -> stored as "johndoe@gmail.com"
-//   then signed in as "John.Doe@Gmail.com" -> looked up verbatim -> no match
-//
-// That is why gmail.com-style addresses appeared broken while plain
-// all-lowercase addresses (the school domain) worked fine. Normalising on the
-// way in AND on the way out makes both sides agree.
-//
-// This mirrors express-validator's `normalizeEmail()` so a value already
-// rewritten by the validator stays stable when passed through here.
+const { normalizeEmail: normalizeLegacyEmail } = require('validator');
+
+// Preserve tags outside Gmail because they can identify the stored address.
 function normalizeEmail(value) {
   const email = String(value ?? '').trim();
   if (!email) return '';
@@ -34,4 +20,16 @@ function normalizeEmail(value) {
   return `${local.toLowerCase()}@${domain}`;
 }
 
-module.exports = { normalizeEmail };
+function accountEmailParameters(value) {
+  return [normalizeEmail(value), normalizeLegacyEmail(String(value ?? '').trim()) || null];
+}
+
+// Prefer the current address format. Older records may use mixed case or the
+// address format previously applied by the sign-in validator.
+const ACCOUNT_EMAIL_ID = `COALESCE(
+  (SELECT id FROM users WHERE email = $1),
+  (SELECT CASE WHEN count(*) = 1 THEN min(id) END FROM users WHERE lower(email) = $1),
+  (SELECT id FROM users WHERE email = $2)
+)`;
+
+module.exports = { normalizeEmail, accountEmailParameters, ACCOUNT_EMAIL_ID };

@@ -5,18 +5,21 @@ import styles from './SupervisorStudentFeedback.module.css';
 
 const responseCount = (count) => `${count} ${count === 1 ? 'response' : 'responses'}`;
 
-export default function SupervisorStudentFeedback() {
+export default function SupervisorStudentFeedback({ scope }) {
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState('');
   const [request, setRequest] = useState(0);
+  const filters = scope?.filters;
 
   useEffect(() => {
     const controller = new AbortController();
-    getMySupervisorFeedback(controller.signal).then(setSummary).catch((err) => {
+    getMySupervisorFeedback(controller.signal, filters).then((data) => {
+      if (!controller.signal.aborted) setSummary(data);
+    }).catch((err) => {
       if (!controller.signal.aborted) setError(err.message);
     });
     return () => controller.abort();
-  }, [request]);
+  }, [request, filters]);
 
   return (
     <div className={styles.page}>

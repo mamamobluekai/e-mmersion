@@ -6,7 +6,7 @@ import deploymentStyles from '../PartnerDeployments.module.css';
 import { useAuth } from '../../../context/AuthContext';
 import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
 import { useTeacherAttendanceReport } from '../../../hooks/useTeacherAttendanceReport';
-import { exportTeacherAttendance, getMyTeacherBatch, getTeacherBatchStatus } from '../../../api/teacherApi';
+import { exportTeacherAttendance, getTeacherBatchStatus } from '../../../api/teacherApi';
 import ImmersionScheduleCalendar from './ImmersionScheduleCalendar';
 import TeacherAttendanceRecords from './TeacherAttendanceRecords';
 import AttendanceInsights from './AttendanceInsights';
@@ -81,7 +81,7 @@ function DeploymentAttendance({ batch, institutionName, token }) {
   }, [recordsOpen]);
 
   const windows = status?.schedule;
-  const supervisor = [batch.supervisor?.first_name, batch.supervisor?.last_name].filter(Boolean).join(' ');
+  const supervisor = batch.supervisor_name;
   const statusText = {
     time_in: 'Time-in is open',
     time_out: 'Time-out is open',
@@ -239,27 +239,7 @@ function InstitutionAttendance({ batches, institutionName, token }) {
 
 function TeacherAttendance() {
   const { token } = useAuth();
-  const { institutionId, institutionName, loading, error } = usePartnerInstitution();
-  const [deployments, setDeployments] = useState(null);
-  const current = deployments?.token === token ? deployments : null;
-
-  useEffect(() => {
-    if (!token) return undefined;
-    const request = new AbortController();
-    getMyTeacherBatch(token, request.signal)
-      .then((data) => {
-        if (!request.signal.aborted) setDeployments({ token, batches: data.batches || [] });
-      })
-      .catch((err) => {
-        if (!request.signal.aborted) {
-          setDeployments({ token, error: attendanceError(err, 'Could not load your published deployments.') });
-        }
-      });
-    return () => request.abort();
-  }, [token]);
-
-  const loadError = error || current?.error;
-  const isLoading = loading || Boolean(institutionId && token && !current);
+  const { institution, institutionId, institutionName, loading, error } = usePartnerInstitution();
 
   return (
     <div className={styles.page}>
@@ -271,18 +251,19 @@ function TeacherAttendance() {
         </div>
       </div>
 
-      {institutionId && !error && <PlacementTransfers key={institutionId} role="teacher" institutionId={institutionId} />}
+      {institution && !error && <PlacementTransfers key={institutionId} role="teacher" institutionId={institutionId}
+        deploymentIds={institution.requestIds} />}
 
-      {loadError ? (
-        <p className={styles.error} role="alert">{loadError}</p>
-      ) : isLoading ? (
+      {error ? (
+        <p className={styles.error} role="alert">{error}</p>
+      ) : loading ? (
         <p className={styles.info}>Loading attendance deployments…</p>
       ) : !institutionId ? (
         <p className={styles.info}>You are not assigned to a partner institution yet.</p>
-      ) : current?.batches && (
+      ) : (
         <InstitutionAttendance
           key={institutionId}
-          batches={current.batches.filter((batch) => String(batch.partner_institution_id) === String(institutionId))}
+          batches={institution.deployments.map((deployment) => ({ ...deployment, id: deployment.request_id }))}
           institutionName={institutionName}
           token={token}
         />

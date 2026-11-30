@@ -31,7 +31,7 @@ import ProfileCameraDialog from '../../components/common/ProfileCameraDialog';
 import ProfileChangeRequest from './ProfileChangeRequest';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/themeContextValue';
-import { getPasswordFormProblem } from '../../utils/passwordPolicy';
+import { getPasswordFormProblem, MIN_PASSWORD_LENGTH, PASSWORD_REQUIREMENTS_TEXT } from '../../utils/passwordPolicy';
 import { StudentSettingsBackButton } from './studentDashboard/StudentSettings';
 import { ActivityHistoryLink } from './ActivityHistory';
 import AccountDevices from './AccountDevices';
@@ -643,7 +643,7 @@ export default function UserProfileSettings({ section = null, onNavigate }) {
                   value={pwdForm.newPassword}
                   onChange={handlePwdChange}
                   disabled={passwordSaving}
-                  minLength={8}
+                  minLength={MIN_PASSWORD_LENGTH}
                   required
                 />
               </div>
@@ -661,7 +661,7 @@ export default function UserProfileSettings({ section = null, onNavigate }) {
                   value={pwdForm.confirmPassword}
                   onChange={handlePwdChange}
                   disabled={passwordSaving}
-                  minLength={8}
+                  minLength={MIN_PASSWORD_LENGTH}
                   required
                 />
               </div>
@@ -669,7 +669,7 @@ export default function UserProfileSettings({ section = null, onNavigate }) {
 
             <div className={styles.passwordHint}>
               <span className={styles.checkCircle}>?</span>
-              Password must contain at least 8 characters.
+              {PASSWORD_REQUIREMENTS_TEXT}
             </div>
 
             <button

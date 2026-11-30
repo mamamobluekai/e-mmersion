@@ -3,6 +3,9 @@ const { createHash } = require('node:crypto');
 const { createNotification } = require('../../services/notification.service');
 const { getDeploymentAttendance, listDeploymentAttendance } = require('../../services/deploymentAttendance');
 const { assertBatchAccess } = require('../../utils/batchAccess');
+const { listStudentCompletion } = require('../../services/studentCompletion.service');
+const { sendSpreadsheetExport } = require('../../services/spreadsheetExport.service');
+const { readPlacementIds } = require('../../utils/immersionBatchAccess');
 
 let schemaReady;
 
@@ -90,6 +93,61 @@ async function getCriteria(req, res) {
   }
 }
 
+const completionReport = {
+  sheetName: 'Student Completion',
+  filename: 'student-completion',
+  columns: [
+    ['Student', 32, (row) => row.student_name],
+    ['Student Number', 18, (row) => row.student_number],
+    ['Partner Institution', 32, (row) => row.partner_name],
+    ['Batch', 26, (row) => row.batch_name],
+    ['Deployment', 26, (row) => row.batch_label],
+    ['Requirements Status', 22, (row) => row.requirements.complete ? 'Approved' : row.requirements.displayStatus],
+    ['Requirements Approved', 24, (row) => row.requirements.approved],
+    ['Requirements Total', 20, (row) => row.requirements.total],
+    ['Hours Credited', 18, (row) => row.hours.credited],
+    ['Hours Required', 18, (row) => row.hours.required || null],
+    ['Hours Remaining', 18, (row) => row.hours.required ? row.hours.remaining : null],
+    ['Documentation Reviewed', 25, (row) => row.documentation.completed],
+    ['Documentation Expected', 25, (row) => row.documentation.total],
+    ['Supervisor Evaluation', 22, (row) => row.evaluated ? 'Evaluated' : 'Pending'],
+    ['Overall Status', 18, (row) => row.complete ? 'Complete' : 'Incomplete'],
+  ],
+};
+
+async function getStudentCompletion(req, res) {
+  res.set('Cache-Control', 'private, no-store');
+  const { format, search = '', status = 'all', partnerId, batchId, coordinatorBatchId, immersionPeriodId } = req.query;
+  if (format !== undefined && format !== 'xlsx' && format !== 'csv') {
+    return res.status(400).json({ error: 'Choose Excel or CSV as the export format.' });
+  }
+  if ([partnerId, batchId, coordinatorBatchId].some((id) => id !== undefined && !validId(id)) ||
+      (immersionPeriodId !== undefined && immersionPeriodId !== '0' && !validId(immersionPeriodId)) ||
+      (format && (typeof search !== 'string' || search.length > 150 || !['all', 'complete', 'incomplete'].includes(status)))) {
+    return res.status(400).json({ error: 'Choose valid completion filters.' });
+  }
+  try {
+    await ensureEvaluationTables();
+    const result = await listStudentCompletion(req.user, {
+      partnerId: partnerId === undefined ? null : Number(partnerId),
+      batchId: batchId === undefined ? null : Number(batchId),
+      coordinatorBatchId: coordinatorBatchId === undefined ? null : Number(coordinatorBatchId),
+      periodId: immersionPeriodId === undefined ? null : Number(immersionPeriodId),
+    });
+    if (!format) return res.json(result);
+
+    const term = search.trim().toLowerCase();
+    const matches = result.students.filter((student) =>
+      (status === 'all' || student.complete === (status === 'complete')) &&
+      (student.student_name.toLowerCase().includes(term) ||
+        String(student.student_number ?? '').toLowerCase().includes(term)));
+    return sendSpreadsheetExport(res, completionReport, matches, format);
+  } catch (error) {
+    console.error('Student completion:', error);
+    return res.status(500).json({ error: 'Could not load student completion.' });
+  }
+}
+
 async function saveCriteria(req, res) {
   let client;
   let inTransaction = false;
@@ -153,7 +211,6 @@ async function saveCriteria(req, res) {
 }
 
 function computeScores(criteria, categoryScores) {
-  const ratingValues = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 'N/A': 0 };
   let totalWeighted = 0;
   let totalCounted = 0;
 
@@ -161,16 +218,8 @@ function computeScores(criteria, categoryScores) {
     const catData = categoryScores[String(cat.id)] || {};
     const indicators = cat.indicators || [];
     const ratings = catData.indicators || [];
-    let sum = 0;
-    let naCount = 0;
-
-    for (let i = 0; i < indicators.length; i++) {
-      const r = ratings[i];
-      if (r === 'N/A') naCount++;
-      else sum += Number(ratingValues[r] || 0);
-    }
-
-    const counted = indicators.length - naCount;
+    const sum = ratings.reduce((total, rating) => total + Number(rating), 0);
+    const counted = indicators.length;
     const categoryScore = counted > 0 ? sum / counted : 0;
 
     if (counted > 0) {
@@ -227,20 +276,16 @@ async function submitEvaluation(req, res) {
     if (req.body.criteriaVersion !== criteriaVersion(criteria)) {
       return res.status(409).json({ code: 'CRITERIA_CHANGED', error: 'The grading criteria changed. Reload before submitting.' });
     }
-    const validRating = (rating) => rating === 'N/A' ||
+    const validRating = (rating) =>
       (['number', 'string'].includes(typeof rating) && /^[1-5]$/.test(String(rating)));
-    if (!criteria.length || Object.keys(categoryScores).length !== criteria.length || criteria.some((category) => {
+    if (!criteria.some((category) => category.indicators.length) || Object.keys(categoryScores).length !== criteria.length || criteria.some((category) => {
       const ratings = categoryScores[category.id]?.indicators;
       return !Array.isArray(ratings) || ratings.length !== category.indicators.length || !ratings.every(validRating);
     })) {
-      return res.status(400).json({ error: 'Rate every indicator using 1–5 stars or N/A.' });
+      return res.status(400).json({ error: 'Rate every indicator using 1–5 stars.' });
     }
 
     const { category_scores, overall_score, overall_percentage } = computeScores(criteria, categoryScores);
-    if (!category_scores.some((category) => category.counted > 0)) {
-      return res.status(400).json({ error: 'Give at least one indicator a star rating.' });
-    }
-
     const { rows: [existing] } = await client.query(
       `SELECT id, COALESCE(updated_at::text, created_at::text, id::text) AS evaluation_version
        FROM student_evaluations WHERE student_id = $1 AND evaluator_id = $2 AND batch_id = $3 ORDER BY id DESC LIMIT 1`,
@@ -432,6 +477,7 @@ async function getMyEvaluation(req, res) {
 async function getTeacherBatchEvaluations(req, res) {
   res.set('Cache-Control', 'private, no-store');
   try {
+    const placements = readPlacementIds(req.query.placementIds);
     await ensureEvaluationTables();
     const teacherUserId = req.user.id;
 
@@ -459,8 +505,9 @@ async function getTeacherBatchEvaluations(req, res) {
        WHERE tb.archived_at IS NULL AND (tb.teacher_id = $1 OR EXISTS (
          SELECT 1 FROM partner_deployment_teachers link WHERE link.deployment_request_id = dr.id AND link.teacher_id = $1
        ))
+       AND ($2::int[] IS NULL OR tb.id = ANY($2::int[]))
        ORDER BY pi.name, tb.id DESC`,
-      [teacherId]
+      [teacherId, placements]
     );
 
     const { rows: roster } = await pool.query(`
@@ -505,6 +552,7 @@ async function getTeacherBatchEvaluations(req, res) {
 
     res.json({ groups: grouped, criteria });
   } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
     console.error('getTeacherBatchEvaluations error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
@@ -512,6 +560,7 @@ async function getTeacherBatchEvaluations(req, res) {
 
 module.exports = {
   getCriteria,
+  getStudentCompletion,
   saveCriteria,
   submitEvaluation,
   getStudentEvaluation,

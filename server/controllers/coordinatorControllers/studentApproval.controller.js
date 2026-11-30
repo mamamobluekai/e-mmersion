@@ -3,9 +3,10 @@ const approvalLink = require('../../services/approvalLink.service');
 const studentActivation = require('../../services/studentActivation.service');
 const { sendCoordinatorExport, studentName } = require('../../services/coordinatorExport.service');
 const { NO_PASSWORD_SENTINEL } = require('../../utils/passwordPolicy');
-const { ensureIntakeSchema, teacherReviewScope } = require('../../services/teacherStudentIntake.service');
+const { ensureIntakeSchema, teacherReviewScope, finishedRecordFilter } = require('../../services/teacherStudentIntake.service');
 const { ensureRequirementReviewSchema } = require('./regexes/requirementsHelpers');
 const { ensureDocumentTypesSchema } = require('./regexes/documentTypeSchema');
+const { coordinatorWorkingStudent } = require('../../utils/coordinatorArchiveScope');
 
 const uploaderName = "COALESCE(NULLIF(trim(concat_ws(' ', uploader.first_name, uploader.last_name)), ''), uploader_account.email)";
 
@@ -49,12 +50,16 @@ const getPendingStudents = async (req, res, exportReport = false) => {
     const params = [];
     let paramIdx = 1;
     if (req.user.role === 'teacher') {
-      whereClause += ` AND s.intake_teacher_id = $${paramIdx++}`;
+      const teacher = `$${paramIdx++}`;
+      whereClause += ` AND ${teacherReviewScope('s', teacher, 'u.immersion_period_id')}
+        AND ${finishedRecordFilter('s', 'u', 'submission', teacher)}
+        AND (s.intake_teacher_id = ${teacher} OR finished.restored_at IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM archive_periods WHERE immersion_period_id = u.immersion_period_id)`;
       params.push(req.user.id);
     }
 
     // Exclude archived students from the main approval list
-    whereClause += ` AND s.archived_at IS NULL`;
+    whereClause += ` AND s.archived_at IS NULL AND u.admin_archived_at IS NULL`;
 
     // Students already deployed into a teacher batch are finished with
     // approval, so keep them off this page. They reappear here only if the
@@ -62,6 +67,8 @@ const getPendingStudents = async (req, res, exportReport = false) => {
     whereClause += ` AND NOT EXISTS (
       SELECT 1 FROM teacher_batch_students tbs JOIN teacher_batches b ON b.id = tbs.teacher_batch_id
       WHERE tbs.student_id = s.id AND tbs.deployment_ended_on IS NULL AND b.archived_at IS NULL
+        AND COALESCE(b.immersion_period_id, u.immersion_period_id) IS NOT DISTINCT FROM u.immersion_period_id
+        ${req.user.role === 'teacher' ? 'AND finished.restored_at IS NULL' : ''}
     )`;
 
     if (status && status !== 'all') {
@@ -79,8 +86,15 @@ const getPendingStudents = async (req, res, exportReport = false) => {
     const result = await pool.query(
       `SELECT u.id, u.email, u.role, u.status, u.password, u.created_at, u.last_login, s.first_name, s.last_name, s.student_number,
               s.grade_level, s.section, s.track_strand, s.school, s.preferred_company
+              ${req.user.role === 'teacher' ? ', finished.restored_at IS NOT NULL AS restored_finished_record' : ''}
        FROM users u
        JOIN students s ON u.id = s.user_id
+       LEFT JOIN student_requirement_submissions submission ON submission.student_id = s.id
+         AND submission.immersion_period_id IS NOT DISTINCT FROM u.immersion_period_id
+       ${req.user.role === 'teacher' ? `LEFT JOIN teacher_finished_student_records finished
+         ON finished.teacher_user_id = $1 AND finished.student_id = s.id AND finished.immersion_period_id = u.immersion_period_id
+           AND finished.submission_id = submission.id
+           AND finished.submission_version IS NOT DISTINCT FROM submission.updated_at::text` : ''}
        ${whereClause}
        ORDER BY u.created_at DESC`,
       params
@@ -151,7 +165,11 @@ const getAllStudents = async (req, res, exportReport = false) => {
     let paramIdx = 1;
 
     // Exclude archived students from the main list
-    whereClause += ` AND s.archived_at IS NULL`;
+    whereClause += ` AND s.archived_at IS NULL AND u.admin_archived_at IS NULL`;
+    if (req.user.role === 'coordinator') {
+      whereClause += ` AND ${coordinatorWorkingStudent('s.id', 'u.immersion_period_id', `$${paramIdx++}`, 'srs')}`;
+      params.push(req.user.id);
+    }
 
     if (strand && strand !== 'all') {
       whereClause += ` AND s.track_strand = $${paramIdx}`;
@@ -182,11 +200,16 @@ const getAllStudents = async (req, res, exportReport = false) => {
                 )
               ), false) AS requirements_completed,
               CASE WHEN EXISTS (
-                SELECT 1 FROM teacher_batch_students tbs WHERE tbs.student_id = s.id
+                SELECT 1 FROM teacher_batch_students tbs
+                JOIN teacher_batches placement ON placement.id = tbs.teacher_batch_id
+                WHERE tbs.student_id = s.id
+                  ${req.user.role === 'coordinator' ? `AND (u.immersion_period_id IS NULL
+                    OR COALESCE(placement.immersion_period_id, u.immersion_period_id) = u.immersion_period_id)` : ''}
               ) THEN true ELSE false END AS is_deployed
        FROM users u
        JOIN students s ON u.id = s.user_id
        LEFT JOIN student_requirement_submissions srs ON srs.student_id = s.id
+         AND srs.immersion_period_id IS NOT DISTINCT FROM u.immersion_period_id
        LEFT JOIN users uploader_account ON uploader_account.id = s.uploaded_by_teacher_id
        LEFT JOIN teachers uploader ON uploader.user_id = uploader_account.id
        ${whereClause}
@@ -275,12 +298,6 @@ const getSpecialNeedsStudents = async (req, res, exportReport = false) => {
 // Approval issues a one-time link instead; the student opens it and chooses
 // their own password + confirmation on /set-password?token=..., which the page
 // submits to the token-based reset endpoint.
-//
-// Why a token and not the plain email flow: /api/users/set-password (email only,
-// no token) is reserved for 'pending' activation, and this account is already
-// 'approved' by the time the mail goes out. The token endpoint is the one that
-// can safely set a password for an approved account, because possession of the
-// emailed link is the proof.
 //
 // The link's lifetime is set centrally in utils/linkExpiry.js.
 
@@ -511,7 +528,7 @@ const archiveStudent = async (req, res) => {
     await client.query('BEGIN');
 
     const userResult = await client.query(
-      `SELECT id, email, role FROM users WHERE id = $1 AND role = 'student'`,
+      `SELECT id FROM users WHERE id = $1 AND role = 'student' AND admin_archived_at IS NULL FOR NO KEY UPDATE`,
       [id]
     );
 
@@ -554,7 +571,7 @@ const restoreStudent = async (req, res) => {
     await client.query('BEGIN');
 
     const userResult = await client.query(
-      `SELECT id, email, role FROM users WHERE id = $1 AND role = 'student'`,
+      `SELECT id FROM users WHERE id = $1 AND role = 'student' AND admin_archived_at IS NULL FOR NO KEY UPDATE`,
       [id]
     );
 
@@ -595,7 +612,7 @@ const permanentDeleteStudent = async (req, res) => {
     await client.query('BEGIN');
 
     const userResult = await client.query(
-      `SELECT id, email, role FROM users WHERE id = $1 AND role = 'student'`,
+      `SELECT id FROM users WHERE id = $1 AND role = 'student' AND admin_archived_at IS NULL FOR UPDATE`,
       [id]
     );
 
@@ -645,7 +662,7 @@ const getArchivedStudents = async (req, res) => {
        JOIN students s ON u.id = s.user_id
        LEFT JOIN users uploader_account ON uploader_account.id = s.uploaded_by_teacher_id
        LEFT JOIN teachers uploader ON uploader.user_id = uploader_account.id
-       WHERE u.role = 'student' AND s.archived_at IS NOT NULL
+       WHERE u.role = 'student' AND s.archived_at IS NOT NULL AND u.admin_archived_at IS NULL
          AND ($1::int IS NULL OR s.intake_teacher_id = $1)
        ORDER BY s.archived_at DESC`,
       [req.user.role === 'teacher' ? req.user.id : null],
@@ -775,15 +792,24 @@ const bulkDisapproveStudents = async (req, res) => {
   }
 };
 
+async function lockStudentsOutsideAdminArchive(client, ids) {
+  const { rows } = await client.query(
+    `SELECT id FROM users WHERE id = ANY($1::int[]) AND role = 'student'
+     AND admin_archived_at IS NULL ORDER BY id FOR UPDATE`, [ids],
+  );
+  return rows.map(({ id }) => id);
+}
+
 const bulkArchiveStudents = async (req, res) => {
-  const { student_ids } = req.body;
-  if (!Array.isArray(student_ids) || student_ids.length === 0) {
+  const { student_ids: requestedIds } = req.body;
+  if (!Array.isArray(requestedIds) || requestedIds.length === 0) {
     return res.status(400).json({ error: 'No student IDs provided.' });
   }
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const student_ids = await lockStudentsOutsideAdminArchive(client, requestedIds);
 
     await client.query(
       `UPDATE students SET archived_at = CURRENT_TIMESTAMP
@@ -812,14 +838,15 @@ const bulkArchiveStudents = async (req, res) => {
 };
 
 const bulkRestoreStudents = async (req, res) => {
-  const { student_ids } = req.body;
-  if (!Array.isArray(student_ids) || student_ids.length === 0) {
+  const { student_ids: requestedIds } = req.body;
+  if (!Array.isArray(requestedIds) || requestedIds.length === 0) {
     return res.status(400).json({ error: 'No student IDs provided.' });
   }
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const student_ids = await lockStudentsOutsideAdminArchive(client, requestedIds);
 
     await client.query(
       `UPDATE students SET archived_at = NULL WHERE user_id = ANY($1)`,
@@ -847,14 +874,15 @@ const bulkRestoreStudents = async (req, res) => {
 };
 
 const bulkPermanentDeleteStudents = async (req, res) => {
-  const { student_ids } = req.body;
-  if (!Array.isArray(student_ids) || student_ids.length === 0) {
+  const { student_ids: requestedIds } = req.body;
+  if (!Array.isArray(requestedIds) || requestedIds.length === 0) {
     return res.status(400).json({ error: 'No student IDs provided.' });
   }
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const student_ids = await lockStudentsOutsideAdminArchive(client, requestedIds);
 
     await client.query(
       `DELETE FROM student_documents WHERE student_id IN (SELECT id FROM students WHERE user_id = ANY($1))`,

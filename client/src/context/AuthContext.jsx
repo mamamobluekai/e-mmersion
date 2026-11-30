@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { logoutUser } from '../api/userApi';
 import { useSessionActivity } from '../hooks/useSessionActivity';
 import { authSessionId, sameAuthSession, SESSION_ENDED, SESSION_TOKEN_UPDATED } from '../utils/authRefresh';
@@ -17,6 +17,7 @@ export function AuthProvider({ children }) {
 
   const [token, setToken] = useState(() => localStorage.getItem('wim-token') || '');
   const [csrfToken, setCsrfToken] = useState(() => localStorage.getItem('wim-csrf') || '');
+  const latestAccountUpdate = useRef(0);
 
   useEffect(() => {
     function updateToken(event) {
@@ -68,9 +69,22 @@ export function AuthProvider({ children }) {
     }
   }, [csrfToken]);
 
-  useSessionActivity(user ? authSessionId(token) : null);
+  const syncAccountStatus = useCallback(({ id, status, terms_accepted }, startedAt) => {
+    // A response started before password setup or agreement acceptance may
+    // arrive after that action has already updated the account in this tab.
+    if (startedAt < latestAccountUpdate.current) return;
+    latestAccountUpdate.current = startedAt;
+    const must_change_password = status === 'pending_activation';
+    setUser((current) => {
+      if (!current || current.id !== id) return current;
+      if (current.status === status && current.terms_accepted === terms_accepted && current.must_change_password === must_change_password) return current;
+      return { ...current, status, terms_accepted, must_change_password };
+    });
+  }, []);
+  useSessionActivity(user ? authSessionId(token) : null, syncAccountStatus);
 
-  const login = (authData) => {
+  const login = useCallback((authData) => {
+    latestAccountUpdate.current = performance.now();
     const nextUser = authData?.user || null;
     // The dashboard can make its first requests as soon as the login form navigates.
     if (nextUser && authData.accessToken) {
@@ -84,7 +98,7 @@ export function AuthProvider({ children }) {
     if (typeof nextUser?.skip_splash_screen === 'boolean') {
       localStorage.setItem('wim-skip-splash-screen', String(nextUser.skip_splash_screen));
     }
-  };
+  }, []);
 
   // Clears local state first and revokes the session on the server after, so a
   // failed request (offline, expired token) can never strand the user in a
@@ -108,13 +122,14 @@ export function AuthProvider({ children }) {
     }
   }, [user]);
 
-  const updateUser = (partial) => {
+  const updateUser = useCallback((partial) => {
+    latestAccountUpdate.current = performance.now();
     setUser((prev) => (prev ? { ...prev, ...partial } : null));
-  };
+  }, []);
 
   const value = useMemo(
     () => ({ user, token, login, logout, updateUser, isAuthenticated: Boolean(user) }),
-    [user, token, logout]
+    [user, token, login, logout, updateUser]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

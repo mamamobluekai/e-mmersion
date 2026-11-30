@@ -1,5 +1,7 @@
+import { useLocation } from 'react-router-dom';
 import DashboardSidebar from '../sharedSidebar/DashboardSidebar';
 import TeacherPartnerSwitcher from './TeacherPartnerSwitcher';
+import TeacherSidebarBatchSwitcher from './TeacherSidebarBatchSwitcher';
 import UserProfileSettings from '../UserProfileSettings';
 
 import {
@@ -17,6 +19,7 @@ import {
   Info,
   Upload,
   ClipboardCheck,
+  Archive,
 } from 'lucide-react';
 
 const links = [
@@ -80,6 +83,11 @@ const links = [
     icon: ClipboardPenLine,
     group: 'Post-Work Immersion',
   },
+  {
+    to: '/dashboard/teacher/post-immersion/student-completion',
+    label: 'Student Completion',
+    icon: ClipboardCheck,
+  },
 
   {
     to: '/dashboard/teacher/reports-concerns',
@@ -92,6 +100,11 @@ const links = [
     label: 'Announcements',
     icon: Megaphone,
     group: 'Additional Features',
+  },
+  {
+    to: '/dashboard/teacher/archived-batches',
+    label: 'Archived Batches',
+    icon: Archive,
   },
 
   {
@@ -114,11 +127,14 @@ const links = [
 // which left the teacher drawer permanently off-canvas on phones. Forwarded now so
 // the mobile nav - and the Settings sheet opened from it - can actually be reached.
 function TeacherSidebar({ isOpen, onClose }) {
+  const { pathname } = useLocation();
+  const intake = /\/(?:upload-students|requirements)\/?$/.test(pathname);
   return (
     <DashboardSidebar
       title="Teacher"
       subtitle="Work Immersion"
-      links={links}
+      links={intake ? links.map((link) => link.groupContent ? { ...link, groupContent: null } : link) : links}
+      aboveNav={intake ? null : <TeacherSidebarBatchSwitcher />}
       isOpen={isOpen}
       onClose={onClose}
     />

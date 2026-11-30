@@ -1,7 +1,13 @@
 const pool = require('../../db');
+const cloudinary = require('../../db/cloudinary');
+const { randomUUID } = require('node:crypto');
 
-const institutionFields = 'pi.id, pi.name, pi.industry, pi.address, pi.description, pi.workplace_website, pi.immersion_notes';
+const institutionFields = 'pi.id, pi.name, pi.industry, pi.address, pi.description, pi.workplace_website, pi.immersion_notes, pi.cover_photo_url';
 const supervisorFields = 's.first_name, s.last_name, s.designation, s.department, s.office_hours, s.professional_bio';
+const activeAssignment = `pi.id = $1 AND pi.is_active AND EXISTS (
+  SELECT 1 FROM partner_institution_supervisor_history h
+  WHERE h.institution_id = pi.id AND h.supervisor_user_id = $2 AND h.ended_at IS NULL
+)`;
 
 function readText(value, maxLength, label = 'Text', required = false) {
   if (typeof value !== 'string' || value.includes('\0') || value.trim().length > maxLength) {
@@ -31,7 +37,7 @@ function profileEndpoint(operation) {
     try {
       await operation(req, res);
     } catch (error) {
-      if (error.status === 400) return res.status(400).json({ error: error.message });
+      if ([400, 502].includes(error.status)) return res.status(error.status).json({ error: error.message });
       if (error.code === '23505' && error.constraint === 'idx_partner_institutions_name_ci') {
         return res.status(409).json({ error: 'An institution with this name already exists.' });
       }
@@ -86,10 +92,7 @@ const updateInstitution = profileEndpoint(async (req, res) => {
   if (!changes.length) return res.status(400).json({ error: 'No institution details were provided.' });
 
   const { rows: [institution] } = await pool.query(`WITH target AS MATERIALIZED (
-      SELECT pi.id FROM partner_institutions pi WHERE pi.id = $1 AND pi.is_active AND EXISTS (
-        SELECT 1 FROM partner_institution_supervisor_history h
-        WHERE h.institution_id = pi.id AND h.supervisor_user_id = $2 AND h.ended_at IS NULL
-      ) FOR UPDATE
+      SELECT pi.id FROM partner_institutions pi WHERE ${activeAssignment} FOR UPDATE OF pi
     ), assignment AS MATERIALIZED (
       SELECT h.institution_id FROM target JOIN partner_institution_supervisor_history h ON h.institution_id = target.id
       WHERE h.supervisor_user_id = $2 AND h.ended_at IS NULL FOR SHARE OF h
@@ -109,4 +112,57 @@ const updateInstitution = profileEndpoint(async (req, res) => {
   res.json({ institution });
 });
 
-module.exports = { getProfile, updateSupervisor, updateInstitution };
+async function discardCover(publicId) {
+  try {
+    await cloudinary.uploader.destroy(publicId, { resource_type: 'image', invalidate: true });
+  } catch (error) {
+    console.warn('Could not remove a replaced institution cover:', error.code || error.name);
+  }
+}
+
+const uploadInstitutionCover = profileEndpoint(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0 || id > 2147483647) {
+    return res.status(400).json({ error: 'Invalid partner institution.' });
+  }
+  if (!req.file) return res.status(400).json({ error: 'Choose a cover photo to upload.' });
+  const scope = [id, req.user.id];
+  const current = await pool.query(`SELECT pi.cover_photo_public_id FROM partner_institutions pi WHERE ${activeAssignment}`, scope);
+  if (!current.rowCount) return res.status(404).json({ error: 'This partner institution is no longer assigned to you.' });
+
+  const prefix = `partner_institution_covers/${id}/`;
+  const publicId = prefix + randomUUID();
+  const photo = await new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream({
+      resource_type: 'image',
+      public_id: publicId,
+      overwrite: false,
+      format: 'jpg',
+      transformation: [{ width: 1440, height: 960, crop: 'limit', quality: 'auto' }],
+    }, (error, result) => {
+      if (error || !result?.secure_url) {
+        reject(Object.assign(new Error('Could not upload the cover photo. Try again.'), { status: 502 }));
+      } else resolve(result);
+    });
+    stream.end(req.file.buffer);
+  });
+
+  const { rows: [institution] } = await pool.query(`WITH target AS MATERIALIZED (
+    SELECT pi.id, pi.cover_photo_public_id FROM partner_institutions pi WHERE ${activeAssignment} FOR UPDATE OF pi
+  ), assignment AS MATERIALIZED (
+    SELECT h.institution_id FROM target JOIN partner_institution_supervisor_history h ON h.institution_id = target.id
+    WHERE h.supervisor_user_id = $2 AND h.ended_at IS NULL FOR SHARE OF h
+  )
+  UPDATE partner_institutions pi SET cover_photo_url = $3, cover_photo_public_id = $4, updated_at = CURRENT_TIMESTAMP
+  FROM target JOIN assignment ON assignment.institution_id = target.id WHERE pi.id = target.id
+  RETURNING pi.id, pi.cover_photo_url, target.cover_photo_public_id AS previous_photo`,
+  [...scope, photo.secure_url, publicId]);
+  if (!institution) {
+    await discardCover(publicId);
+    return res.status(404).json({ error: 'This partner institution is no longer assigned to you.' });
+  }
+  if (institution.previous_photo?.startsWith(prefix)) await discardCover(institution.previous_photo);
+  res.json({ institution: { id: institution.id, cover_photo_url: institution.cover_photo_url } });
+});
+
+module.exports = { getProfile, updateSupervisor, updateInstitution, uploadInstitutionCover };

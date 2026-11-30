@@ -1,4 +1,5 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Fragment, useLayoutEffect, useMemo, useRef } from 'react';
+import { Link, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import DashboardLayout from '../sharedSidebar/DashboardLayout';
 import DashboardTopNav from '../sharedSidebar/DashboardTopNav';
 import TeacherSidebar from './TeacherSidebar';
@@ -12,6 +13,7 @@ import TeacherPartnerInstitutions from './TeacherPartnerInstitutions';
 import StudentApprovals from './StudentApprovals';
 import RequirementsReview from '../coordinatorDashboard/RequirementsReview';
 import TeacherStudentEvaluations from './TeacherStudentEvaluations';
+import StudentCompletion from '../StudentCompletion';
 import TeacherStudentDocumentation from './TeacherStudentDocumentation';
 import TeacherReportsConcerns from './TeacherReportsConcerns';
 import TeacherSettings from './TeacherSettings';
@@ -20,40 +22,95 @@ import Announcements from '../Announcements/Announcements';
 import UserProfileSettings from '../UserProfileSettings';
 import ActivityHistory from '../ActivityHistory';
 import { PartnerInstitutionProvider } from '../../../context/PartnerInstitutionProvider';
+import { TeacherBatchProvider } from '../../../context/TeacherBatchProvider';
+import { useTeacherBatch } from '../../../hooks/useTeacherBatch';
 import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
+import SupervisorBatchArchive from '../supervisorDashboard/SupervisorBatchArchive';
+import { getTeacherArchivedBatch, getTeacherArchivedStudent, reviewTeacherBatchArchive } from '../../../api/supervisorApi';
 import About from '../About';
 
 function TeacherMakeupWorkdays() {
-  const { institutionId, loading, error, reload } = usePartnerInstitution();
+  const { institutionId, institution, loading, error, reload } = usePartnerInstitution();
   if (error) return <p role="alert">{error}{' '}<button type="button" onClick={reload}>Retry</button></p>;
   if (loading) return <p role="status">Loading partner institutions…</p>;
   if (!institutionId) return <p>No partner institution is assigned to you.</p>;
-  return <MakeupWorkdays key={institutionId} role="teacher" institutionId={institutionId} />;
+  return <MakeupWorkdays key={institutionId} role="teacher" institutionId={institutionId}
+    scope={{ batchIds: new Set(institution.batchIds) }} />;
+}
+
+function TeacherStudentCompletion() {
+  const { batch } = useTeacherBatch();
+  const { institutionId, error, reload } = usePartnerInstitution();
+  const filters = useMemo(() => ({ ...batch.filters, partnerId: institutionId }), [batch, institutionId]);
+  if (!institutionId) return <p role="alert">{error || 'Choose a partner institution.'}{' '}
+    {error && <button type="button" onClick={reload}>Retry</button>}</p>;
+  return <StudentCompletion key={institutionId} sidebarFilters={filters} />;
+}
+
+function TeacherArchive() {
+  const { archiveBatches, batch, error, reload, changeArchive, selectBatch } = useTeacherBatch();
+  const navigate = useNavigate();
+  const onArchivePage = useRef(false);
+  useLayoutEffect(() => {
+    onArchivePage.current = true;
+    return () => { onArchivePage.current = false; };
+  }, []);
+  return <SupervisorBatchArchive teacher batches={archiveBatches || undefined} initialYear={batch?.year}
+    error={error} retry={reload} loadBatch={getTeacherArchivedBatch} loadStudent={getTeacherArchivedStudent}
+    loadReview={reviewTeacherBatchArchive}
+    changeArchive={async (action, year, keys) => {
+      await changeArchive(action, year, keys);
+      if (action === 'restore' && onArchivePage.current) {
+        selectBatch(keys[0]);
+        navigate('/dashboard/teacher/overview');
+      }
+    }} />;
+}
+
+function BatchContent({ children, general = false }) {
+  const { batch, loading, error, linkError, reload, selectBatch } = useTeacherBatch();
+  if (linkError) return <div role="alert">{linkError}{' '}
+    {batch && <button type="button" onClick={() => selectBatch(batch.key)}>Open available batch</button>}{' '}
+    <Link to="/dashboard/teacher/archived-batches">Archived Batches</Link>
+  </div>;
+  const scopeKey = batch && `${batch.key}:${batch.deployments.map(({ request_id }) => request_id).join(',')}`;
+  if (batch || general) return <Fragment key={scopeKey}>{children}</Fragment>;
+  if (loading) return <p role="status">Loading immersion batches…</p>;
+  if (error) return <p role="alert">{error}{' '}<button type="button" onClick={reload}>Retry</button></p>;
+  return <p>There are no available immersion batches. <Link to="/dashboard/teacher/archived-batches">Archived Batches</Link></p>;
+}
+
+function TeacherRedirect({ to }) {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: to, search }} replace />;
 }
 
 function TeacherDashboard({ user, onLogout }) {
   return (
+    <TeacherBatchProvider key={user?.id}>
     <PartnerInstitutionProvider>
     <DashboardLayout
       topNav={<DashboardTopNav user={user} onLogout={onLogout} title="Teacher Dashboard" />}
       sidebar={<TeacherSidebar />}
     >
       <Routes>
-        <Route index element={<Navigate to="overview" replace />} />
-        <Route path="overview" element={<TeacherOverview user={user} />} />
-         <Route path="students" element={<TeacherStudents />} />
-         <Route path="partner-institutions" element={<TeacherPartnerInstitutions />} />
+        <Route index element={<TeacherRedirect to="overview" />} />
+        <Route path="overview" element={<BatchContent><TeacherOverview user={user} /></BatchContent>} />
+         <Route path="students" element={<BatchContent><TeacherStudents /></BatchContent>} />
+         <Route path="partner-institutions" element={<BatchContent><TeacherPartnerInstitutions /></BatchContent>} />
          <Route path="upload-students" element={<StudentApprovals />} />
-         <Route path="requirements" element={<RequirementsReview />} />
-         <Route path="evaluations" element={<TeacherStudentEvaluations />} />
-         <Route path="attendance" element={<TeacherAttendance />} />
-         <Route path="makeup-workdays" element={<TeacherMakeupWorkdays />} />
-         <Route path="attendance/makeup" element={<Navigate to="/dashboard/teacher/makeup-workdays" replace />} />
-          <Route path="student-documentation" element={<TeacherStudentDocumentation />} />
-         <Route path="reports-concerns" element={<TeacherReportsConcerns />} />
+         <Route path="requirements" element={<RequirementsReview showFinishedRecords />} />
+         <Route path="evaluations" element={<BatchContent><TeacherStudentEvaluations /></BatchContent>} />
+         <Route path="post-immersion/student-completion" element={<BatchContent><TeacherStudentCompletion /></BatchContent>} />
+         <Route path="attendance" element={<BatchContent><TeacherAttendance /></BatchContent>} />
+         <Route path="makeup-workdays" element={<BatchContent><TeacherMakeupWorkdays /></BatchContent>} />
+         <Route path="attendance/makeup" element={<TeacherRedirect to="/dashboard/teacher/makeup-workdays" />} />
+          <Route path="student-documentation" element={<BatchContent><TeacherStudentDocumentation /></BatchContent>} />
+         <Route path="reports-concerns" element={<BatchContent general><TeacherReportsConcerns /></BatchContent>} />
          <Route path="announcements" element={<Announcements user={user} />} />
-         <Route path="live-map" element={<LiveMap />} />
-         <Route path="appeals" element={<Navigate to="/dashboard/teacher/attendance" replace />} />
+         <Route path="live-map" element={<BatchContent><LiveMap /></BatchContent>} />
+         <Route path="archived-batches" element={<TeacherArchive />} />
+         <Route path="appeals" element={<TeacherRedirect to="/dashboard/teacher/attendance" />} />
          <Route path="settings" element={<TeacherSettings />} />
 
          <Route path="group-chat" element={<PartnerChat user={user} />} />
@@ -66,6 +123,7 @@ function TeacherDashboard({ user, onLogout }) {
        </Routes>
     </DashboardLayout>
     </PartnerInstitutionProvider>
+    </TeacherBatchProvider>
   );
 }
 

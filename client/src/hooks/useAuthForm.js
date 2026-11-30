@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { loginUser, registerUser } from '../api/authApi';
 import { getErrorMessage, getLoginErrorTitle } from '../utils/errors';
 import { getPasswordFormProblem } from '../utils/passwordPolicy';
@@ -28,6 +28,12 @@ export function useAuthForm(onAuthSuccess, initialRole) {
   const [loginSuccess, setLoginSuccess] = useState(null);
   const [challenge, setChallenge] = useState(null);
   const [remember, setRemember] = useState(false);
+
+  const fillSignInDetails = useCallback(({ email, password, role: signInRole }) => {
+    setRole(signInRole);
+    setForm((current) => ({ ...current, email, password }));
+    setMessage('Sign-in details filled in. Select Sign in to continue.');
+  }, []);
 
   function finishLogin(data) {
     onAuthSuccess?.(data);
@@ -126,5 +132,5 @@ export function useAuthForm(onAuthSuccess, initialRole) {
   };
 
   return { mode, setMode, role, setRole, form, handleChange, loading, message, setMessage, error, setError,
-    handleSubmit, loginSuccess, challenge, setChallenge, finishLogin, remember, setRemember };
+    handleSubmit, loginSuccess, challenge, setChallenge, finishLogin, remember, setRemember, fillSignInDetails };
 }

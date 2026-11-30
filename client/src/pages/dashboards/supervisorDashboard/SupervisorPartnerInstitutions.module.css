@@ -359,3 +359,8 @@
     display: none;
   }
 }
+.coverEditor { margin-bottom: 12px; }
+.coverActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.coverActions small { color: var(--about-muted); }
+.coverFeedback { margin: 6px 0 0; font-size: 0.84rem; }
+.coverFeedback[role='alert'] { color: var(--wim-danger-text, #a32130); }

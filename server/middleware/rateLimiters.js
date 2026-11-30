@@ -83,6 +83,14 @@ const authLimiter = rateLimit({
   handler: buildHandler('auth'),
 });
 
+const signInLinkLimiter = rateLimit({
+  ...commonOptions,
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  skipSuccessfulRequests: true,
+  handler: buildHandler('sign_in_link'),
+});
+
 // #3 Credential stuffing - per IP+email so rotating accounts from one source is
 // still throttled. Falls back to plain IP when no email is present.
 const credentialLimiter = rateLimit({
@@ -120,6 +128,7 @@ module.exports = {
   globalLimiter,
   apiLimiter,
   authLimiter,
+  signInLinkLimiter,
   credentialLimiter,
   writeLimiter,
   uploadLimiter,

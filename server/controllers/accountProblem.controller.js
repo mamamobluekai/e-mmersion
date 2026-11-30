@@ -173,7 +173,7 @@ const archiveReportedStudent = async (req, res) => {
     }
 
     const studentResult = await client.query(
-      `SELECT u.id, s.archived_at
+      `SELECT u.id, u.admin_archived_at, s.archived_at
        FROM users u
        JOIN students s ON s.user_id = u.id
        WHERE u.id = $1 AND u.role = 'student'
@@ -186,18 +186,16 @@ const archiveReportedStudent = async (req, res) => {
       return res.status(409).json({ error: 'The student account no longer exists.' });
     }
 
-    await client.query(
-      `UPDATE students
-       SET archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP)
-       WHERE user_id = $1`,
-      [report.student_user_id]
-    );
-    await client.query(
-      `UPDATE users
-       SET status = 'archived', updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1 AND role = 'student'`,
-      [report.student_user_id]
-    );
+    if (!studentResult.rows[0].admin_archived_at) {
+      await client.query(
+        `UPDATE students SET archived_at = COALESCE(archived_at, CURRENT_TIMESTAMP) WHERE user_id = $1`,
+        [report.student_user_id],
+      );
+      await client.query(
+        `UPDATE users SET status = 'archived', updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND role = 'student'`,
+        [report.student_user_id],
+      );
+    }
     await client.query(
       `UPDATE student_account_reports
        SET status = 'resolved',

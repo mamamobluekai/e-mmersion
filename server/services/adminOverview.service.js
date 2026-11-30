@@ -100,8 +100,8 @@ const liveMetrics = `
       AND sa.student_id = r.student_id AND sa.date = d.date
     GROUP BY d.period_id
   ),
-  -- Requirements are stored once per student. Attribute them to the account's
-  -- explicit period or to its only roster period if no explicit period exists.
+  -- Attribute period-specific submissions to their original period and use
+  -- the sole known participant period for older unassigned submissions.
   student_periods AS (
     SELECT s.id AS student_id, coalesce(u.immersion_period_id, min(p.period_id)) AS period_id
     FROM participants p JOIN users u ON u.id = p.user_id
@@ -111,14 +111,14 @@ const liveMetrics = `
     HAVING u.immersion_period_id IS NOT NULL OR count(*) = 1
   ),
   requirements AS (
-    SELECT sp.period_id, count(*) AS total,
+    SELECT COALESCE(srs.immersion_period_id, sp.period_id) AS period_id, count(*) AS total,
            count(*) FILTER (WHERE lower(trim(srs.status)) = 'approved') AS approved
     FROM student_periods sp
     JOIN student_requirement_submissions srs ON srs.student_id = sp.student_id
     WHERE srs.submitted_at IS NOT NULL
        OR lower(trim(srs.status)) IN ('approved', 'hold', 'submitted', 'under review',
          'under_review', 'resubmitted', 'rejected', 'needs revision')
-    GROUP BY sp.period_id
+    GROUP BY COALESCE(srs.immersion_period_id, sp.period_id)
   ),
   live_metrics AS (
     SELECT p.id AS period_id, jsonb_build_object(

@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { getMakeupWorkdays, scheduleMakeupWorkdays } from '../../api/attendanceApi';
 import styles from './PartnerDeployments.module.css';
 
-export default function MakeupWorkdays({ role, institutionId }) {
+export default function MakeupWorkdays({ role, institutionId, scope }) {
   const { token } = useAuth();
   const canSchedule = role === 'supervisor';
   const [batchId, setBatchId] = useState('');
@@ -29,9 +29,10 @@ export default function MakeupWorkdays({ role, institutionId }) {
   }, [token, batchId, refresh, institutionId]);
 
   const data = result?.batchId === batchId ? result.data : null;
-  const batches = result?.batches || [];
+  const batches = (result?.batches || []).filter(({ id }) => !scope || scope.batchIds.has(id));
   const batch = data?.batches.find(({ id }) => String(id) === batchId);
   const student = data?.students.find(({ id }) => String(id) === studentId);
+  const workdays = (data?.workdays || []).filter(({ teacher_batch_id }) => !scope || scope.batchIds.has(teacher_batch_id));
 
   async function save(operation, success) {
     if (busy) return;
@@ -128,11 +129,11 @@ export default function MakeupWorkdays({ role, institutionId }) {
     </section>}
 
     {!data && !(result?.batchId === batchId && result.error) && <p role="status">Loading make-up workdays…</p>}
-    {data && !data.batches.length && <p className={styles.notice}>No deployments are assigned to you.</p>}
-    {data && data.batches.length > 0 && <section className={styles.panel}>
+    {data && !batches.length && <p className={styles.notice}>No deployments are assigned to you.</p>}
+    {data && batches.length > 0 && <section className={styles.panel}>
       <h2>Scheduled make-up workdays</h2>
-      {!data.workdays.length && <p>No make-up workdays have been scheduled.</p>}
-      {data.workdays.map((entry) => <article className={`${styles.panel} ${styles.form}`} key={entry.id}>
+      {!workdays.length && <p>No make-up workdays have been scheduled.</p>}
+      {workdays.map((entry) => <article className={`${styles.panel} ${styles.form}`} key={entry.id}>
         <strong>{entry.student_name} · {entry.partner_name}</strong>
         <p>{entry.workdays.join(', ')}</p>
         <p>{entry.reason}</p>

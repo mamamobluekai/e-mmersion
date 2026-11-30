@@ -1,10 +1,12 @@
 const express = require('express');
+const multer = require('multer');
 const router = express.Router();
 
 const supervisor = require('../controllers/supervisorControllers/supervisor.controller');
 const supervisorDashboard = require('../controllers/supervisorControllers/dashboard.controller');
 const workplaceProfile = require('../controllers/supervisorControllers/workplaceProfile.controller');
 const immersionExclusions = require('../controllers/supervisorControllers/immersionExclusions.controller');
+const batchArchiveRoutes = require('./batchArchive.routes');
 const {
   list, studentAssignments, reviewStudentAssignments, options, detail, review,
   proposeAmendment, decideAmendment, listReassignmentRequests, listStudentHoursAdjustments,
@@ -12,14 +14,28 @@ const {
 } = require('../controllers/coordinatorControllers/partnerDeployment.controller');
 const authenticate = require('../middleware/verifyToken');
 const authorize = require('../middleware/authorizeRole');
-const { writeLimiter } = require('../middleware/rateLimiters');
+const { writeLimiter, uploadLimiter } = require('../middleware/rateLimiters');
+const { uploadGuard } = require('../middleware/uploadGuard');
+
+const coverPhoto = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0 },
+}).single('cover');
 
 router.use(authenticate);
 
 router.get('/dashboard', authorize('supervisor'), supervisorDashboard.getSupervisorDashboard);
+router.use('/batch-archive', batchArchiveRoutes('supervisor'));
 router.get('/workplace-profile', authorize('supervisor'), workplaceProfile.getProfile);
 router.put('/workplace-profile', authorize('supervisor'), writeLimiter, workplaceProfile.updateSupervisor);
 router.put('/workplace-profile/institutions/:id', authorize('supervisor'), writeLimiter, workplaceProfile.updateInstitution);
+router.put('/workplace-profile/institutions/:id/cover', authorize('supervisor'), uploadLimiter, (req, res, next) => {
+  coverPhoto(req, res, (error) => {
+    if (!error) return next();
+    if (error.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Choose a cover photo up to 5 MB.' });
+    return res.status(400).json({ error: 'Upload one image as the cover photo.' });
+  });
+}, uploadGuard(['image']), workplaceProfile.uploadInstitutionCover);
 router.get('/partner-deployments', authorize('supervisor'), list);
 router.get('/partner-deployments/student-approvals', authorize('supervisor'), studentAssignments);
 router.get('/partner-deployments/reassignments', authorize('supervisor'), listReassignmentRequests);

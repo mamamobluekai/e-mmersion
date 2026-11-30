@@ -241,6 +241,7 @@ async function deactivateAccount(client, userId) {
 async function sendActivationEmail(supervisor) {
   const result = await studentActivation.sendTemporaryPasswordEmail(
     {
+      id: supervisor.user.id,
       email: supervisor.user.email,
       first_name: supervisor.firstName,
       last_name: supervisor.lastName,
@@ -277,7 +278,7 @@ const listPartnerInstitutions = async (req, res) => {
         ? false
         : null;
     const result = await pool.query(
-      `SELECT i.id, i.name, i.industry, i.description, i.address, i.is_active, i.created_at,
+      `SELECT i.id, i.name, i.industry, i.description, i.address, i.is_active, i.created_at, i.cover_photo_url,
               CASE WHEN cu.id IS NULL THEN NULL ELSE
                 json_build_object(
                   'id', cu.id,
@@ -540,12 +541,13 @@ const restorePartnerSupervisor = async (req, res) => {
       if (current.rowCount) throw new RequestError(409, 'This institution already has a workplace supervisor.');
 
       const { rows: [user] } = await client.query(
-        `SELECT u.id, u.status, u.email, u.phone, s.first_name, s.last_name
+        `SELECT u.id, u.status, u.email, u.phone, u.admin_archived_at, s.first_name, s.last_name
          FROM users u JOIN supervisors s ON s.user_id = u.id
          WHERE u.id = $1 AND u.role = 'supervisor' FOR UPDATE OF u`,
         [userId],
       );
       if (!user) throw new RequestError(404, 'Workplace supervisor account not found.');
+      if (user.admin_archived_at) throw new RequestError(409, 'Ask an administrator to restore this account from User Management.');
       const previous = await client.query(
         `SELECT 1 FROM partner_institution_supervisor_history h JOIN users u ON u.id = h.supervisor_user_id
          WHERE h.institution_id = $1 AND h.supervisor_user_id = $2

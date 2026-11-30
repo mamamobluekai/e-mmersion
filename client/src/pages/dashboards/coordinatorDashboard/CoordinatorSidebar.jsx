@@ -14,6 +14,9 @@ import {
   Layers,
   ListChecks,
   ArrowRightLeft,
+  ChartNoAxesColumnIncreasing,
+  ClipboardCheck,
+  Archive,
 } from 'lucide-react';
 
 const links = [
@@ -21,11 +24,13 @@ const links = [
     to: '/dashboard/coordinator',
     label: 'Overview',
     icon: LayoutDashboard,
+    end: true,
   },
   {
     to: '/dashboard/coordinator/student-list',
     label: 'Student List',
     icon: List,
+    group: 'Pre-Work Immersion',
   },
   {
     to: '/dashboard/coordinator/special-students',
@@ -43,14 +48,15 @@ const links = [
     icon: Building2,
   },
   {
-    to: '/dashboard/coordinator/evaluation-criteria',
-    label: 'Evaluation Criteria',
-    icon: ListChecks,
-  },
-  {
     to: '/dashboard/coordinator/deployment',
     label: 'Deployment Requests',
     icon: Send,
+  },
+  {
+    to: '/dashboard/coordinator/batches',
+    label: 'Batches',
+    icon: Layers,
+    group: 'Work Immersion Proper',
   },
   {
     to: '/dashboard/coordinator/reassignments',
@@ -58,9 +64,26 @@ const links = [
     icon: ArrowRightLeft,
   },
   {
-    to: '/dashboard/coordinator/batches',
-    label: 'Batches',
-    icon: Layers,
+    to: '/dashboard/coordinator/student-progress',
+    label: 'Student Progress',
+    icon: ChartNoAxesColumnIncreasing,
+  },
+  {
+    to: '/dashboard/coordinator/post-immersion/student-completion',
+    label: 'Student Completion',
+    icon: ClipboardCheck,
+    group: 'Post-Work Immersion',
+  },
+  {
+    to: '/dashboard/coordinator/evaluation-criteria',
+    label: 'Evaluation Criteria',
+    icon: ListChecks,
+  },
+  {
+    to: '/dashboard/coordinator/archived-records',
+    label: 'Archived Records',
+    icon: Archive,
+    group: 'Additional Features',
   },
   {
     to: '/dashboard/coordinator/announcements',

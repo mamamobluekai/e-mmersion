@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Building2, ContactRound, Pencil, X } from 'lucide-react';
 import { getWorkplaceProfile, saveWorkplaceProfile } from '../../../api/supervisorApi';
 import CompanyAddressField from '../../../components/shared/CompanyAddressField';
+import InstitutionCoverEditor from './InstitutionCoverEditor';
 import styles from './SupervisorWorkplaceProfile.module.css';
 
 const supervisorFields = [
@@ -94,6 +95,7 @@ function ProfileCard({ title, Icon, rows, record, sections, institutionId }) {
           <Pencil size={16} aria-hidden="true" /> Edit
         </button>
       </header>
+      {institutionId != null && <InstitutionCoverEditor institution={record} />}
       {rows && <dl className={styles.details}>
         {rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || 'Not provided'}</dd></div>)}
       </dl>}

@@ -25,8 +25,62 @@ async function apiFetch(path, options = {}, scope = 'supervisor') {
   return data;
 }
 
-export async function getSupervisorDashboard(signal) {
-  return apiFetch('/dashboard', { signal });
+export async function getSupervisorDashboard(signal, filters) {
+  const query = filters ? `?${new URLSearchParams(filters)}` : '';
+  return apiFetch(`/dashboard${query}`, { signal });
+}
+
+export function getSupervisorBatchArchive(signal) {
+  return apiFetch('/batch-archive', { signal });
+}
+
+export function getSupervisorArchivedBatch(key, signal) {
+  return apiFetch(`/batch-archive/${encodeURIComponent(key)}`, { signal });
+}
+
+export function changeSupervisorBatchArchive(action, year, keys) {
+  return apiFetch('/batch-archive', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, year, keys }),
+  });
+}
+
+export function reviewSupervisorBatchArchive(year, keys, signal) {
+  return reviewBatchArchive('/batch-archive/review', 'supervisor', year, keys, signal);
+}
+
+export function reviewTeacherBatchArchive(year, keys, signal) {
+  return reviewBatchArchive('/teacher/batch-archive/review', 'coordinator', year, keys, signal);
+}
+
+function reviewBatchArchive(path, scope, year, keys, signal) {
+  return apiFetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ year, keys }),
+    signal,
+  }, scope);
+}
+
+export function getTeacherBatchArchive(signal) {
+  return apiFetch('/teacher/batch-archive', { signal }, 'coordinator');
+}
+
+export function getTeacherArchivedBatch(key, signal) {
+  return apiFetch(`/teacher/batch-archive/${encodeURIComponent(key)}`, { signal }, 'coordinator');
+}
+
+export function getTeacherArchivedStudent(batchId, studentId, key) {
+  return apiFetch(`/teacher/batch-archive/${encodeURIComponent(key)}/placements/${batchId}/students/${studentId}`, {}, 'coordinator');
+}
+
+export function changeTeacherBatchArchive(action, year, keys) {
+  return apiFetch('/teacher/batch-archive', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, year, keys }),
+  }, 'coordinator');
 }
 
 export function getWorkplaceProfile(signal) {
@@ -40,6 +94,12 @@ export function saveWorkplaceProfile(details, institutionId) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(details),
   });
+}
+
+export function uploadInstitutionCover(institutionId, file) {
+  const body = new FormData();
+  body.append('cover', file);
+  return apiFetch(`/workplace-profile/institutions/${encodeURIComponent(institutionId)}/cover`, { method: 'PUT', body });
 }
 
 // Partner Institutions

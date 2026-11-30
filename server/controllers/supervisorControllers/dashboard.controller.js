@@ -2,9 +2,14 @@ const pool = require('../../db');
 const { getStudentSchedulesByStudent } = require('../teacherControllers/immersionSchedule.controller');
 const { attendanceCredit } = require('../../services/studentPlacementHours');
 const { nowInManilaDateOnly } = require('../../utils/manilaDate');
+const { positiveId } = require('../../services/partnerDeploymentPolicy');
 
 async function getSupervisorDashboard(req, res) {
   try {
+    const batchId = req.query.batchId === undefined ? null : positiveId(req.query.batchId);
+    const coordinatorBatchId = req.query.coordinatorBatchId === undefined ? null : positiveId(req.query.coordinatorBatchId);
+    const periodId = req.query.immersionPeriodId === undefined ? null :
+      req.query.immersionPeriodId === '0' ? 0 : positiveId(req.query.immersionPeriodId);
     const today = nowInManilaDateOnly();
     const { rows: roster } = await pool.query(`
       SELECT tb.id AS batch_id, tb.batch_label, pi.name AS partner_name,
@@ -18,7 +23,9 @@ async function getSupervisorDashboard(req, res) {
         FROM teacher_batch_students tbs JOIN students s ON s.id = tbs.student_id AND s.archived_at IS NULL
       ) member ON member.teacher_batch_id = tb.id
       WHERE dr.supervisor_id = $1 AND tb.supervisor_id = $1 AND dr.workflow_version = 2 AND dr.status = 'approved'
-      ORDER BY tb.id DESC, member.student_id`, [req.user.id]);
+        AND ($2::int IS NULL OR tb.id = $2) AND ($3::int IS NULL OR dr.coordinator_batch_id = $3)
+        AND ($4::int IS NULL OR COALESCE(dr.immersion_period_id, tb.immersion_period_id, 0) = $4)
+      ORDER BY tb.id DESC, member.student_id`, [req.user.id, batchId, coordinatorBatchId, periodId]);
 
     const batchIds = [...new Set(roster.map((row) => row.batch_id))];
     const studentIds = [...new Set(roster.map((row) => row.student_id).filter(Boolean))];
@@ -82,6 +89,7 @@ async function getSupervisorDashboard(req, res) {
       overview: { activeBatches: activeBatches.size, activeStudents: activeStudents.size, todayAttendance },
     });
   } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: 'Invalid batch.' });
     console.error('getSupervisorDashboard error:', err);
     res.status(500).json({ error: 'Unable to load the supervisor overview.' });
   }

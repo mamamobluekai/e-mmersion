@@ -5,7 +5,7 @@ import { authSessionId } from '../utils/authRefresh';
 const activityEvents = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
 const activityInterval = 15_000;
 
-export function useSessionActivity(sessionId) {
+export function useSessionActivity(sessionId, onAccountStatus) {
   useEffect(() => {
     if (!sessionId) return;
     const controller = new AbortController();
@@ -21,6 +21,7 @@ export function useSessionActivity(sessionId) {
     async function check(activity = false) {
       const token = localStorage.getItem('wim-token');
       if (authSessionId(token) !== sessionId) return;
+      const startedAt = performance.now();
       try {
         const response = await fetch(`${API_BASE}/users/session${activity ? '/activity' : ''}`, {
           method: activity ? 'POST' : 'GET',
@@ -29,7 +30,9 @@ export function useSessionActivity(sessionId) {
           signal: controller.signal,
         });
         if (!response.ok) return schedule(activityInterval);
-        const { remainingMs } = await response.json();
+        const { remainingMs, account } = await response.json();
+        if (controller.signal.aborted || authSessionId(localStorage.getItem('wim-token')) !== sessionId) return;
+        if (account) onAccountStatus(account, startedAt);
         schedule(Number.isFinite(remainingMs) ? remainingMs : activityInterval);
       } catch {
         schedule(activityInterval);
@@ -55,5 +58,5 @@ export function useSessionActivity(sessionId) {
       for (const event of activityEvents) window.removeEventListener(event, recordActivity);
       document.removeEventListener('visibilitychange', validateVisibleSession);
     };
-  }, [sessionId]);
+  }, [sessionId, onAccountStatus]);
 }

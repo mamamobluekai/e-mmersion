@@ -18,6 +18,7 @@ router.get('/immersion-feedback/institutions', authorize('coordinator'), immersi
 router.get('/immersion-feedback/supervisor', authorize('supervisor'), immersionFeedback.getMySupervisorRatings);
 
 router.get('/criteria', requirePostImmersion, evaluation.getCriteria);
+router.get('/completion', authorize('coordinator', 'supervisor', 'teacher'), evaluation.getStudentCompletion);
 
 router.put('/criteria', authorize('supervisor', 'coordinator', 'admin'), evaluation.saveCriteria);
 

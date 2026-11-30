@@ -127,6 +127,9 @@
   align-items: center;
   column-gap: 14px;
   min-width: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   padding: 20px 22px;
   overflow: hidden;
   background: #fff;
@@ -797,6 +800,17 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.roleFilter {
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px solid var(--wim-border, #eadde0);
+  border-radius: 10px;
+  background: var(--wim-bg-surface, #fff);
+  color: var(--wim-text-body, #172033);
+  font: inherit;
+  font-size: 0.85rem;
 }
 
 .statusFilterChip {

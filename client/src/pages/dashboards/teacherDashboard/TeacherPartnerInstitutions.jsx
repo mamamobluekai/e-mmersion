@@ -5,6 +5,7 @@ import { useAuth } from '../../../context/AuthContext';
 import { usePartnerInstitution } from '../../../hooks/usePartnerInstitution';
 import { getTeacherPartnerInstitution } from '../../../api/teacherApi';
 import { getStudentName } from '../../../components/shared/studentFields';
+import InstitutionCover from '../../../components/shared/InstitutionCover';
 import styles from './TeacherPartnerInstitutions.module.css';
 
 const activityDate = new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeZone: 'Asia/Manila' });
@@ -115,6 +116,7 @@ function InstitutionDetails({ data }) {
   const uniqueStudents = [...new Map(selectedStudents.map((student) => [student.student_id, student])).values()];
   return <div className={styles.infoGrid}>
     <section className={styles.card} aria-labelledby="teacher-institution-heading">
+      <InstitutionCover url={institution.cover_photo_url} />
       <div className={styles.cardHeading}>
         <Building2 size={22} aria-hidden="true" />
         <div>
@@ -182,20 +184,20 @@ function InstitutionDetails({ data }) {
   </div>;
 }
 
-function SelectedInstitution({ institutionId, token }) {
+function SelectedInstitution({ institutionId, token, placementIds }) {
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
-    getTeacherPartnerInstitution(institutionId, token, controller.signal)
+    getTeacherPartnerInstitution(institutionId, token, controller.signal, placementIds)
       .then((data) => { if (!controller.signal.aborted) setResult({ data, token }); })
       .catch((error) => {
         if (!controller.signal.aborted) setResult({ error: error.response?.data?.error || 'Could not load this partner institution.', token });
       });
     return () => controller.abort();
-  }, [institutionId, token, attempt]);
+  }, [institutionId, token, placementIds, attempt]);
 
   const current = result?.token === token ? result : null;
   if (!current) return <p className={styles.state} role="status">Loading partner institution…</p>;
@@ -205,7 +207,7 @@ function SelectedInstitution({ institutionId, token }) {
 
 export default function TeacherPartnerInstitutions() {
   const { token } = useAuth();
-  const { institutions, institutionId, selectInstitution, loading, error, reload } = usePartnerInstitution();
+  const { institutions, institution, institutionId, selectInstitution, loading, error, reload } = usePartnerInstitution();
 
   return <section className={styles.page} aria-labelledby="teacher-partners-title">
     <header className={styles.header}>
@@ -223,7 +225,7 @@ export default function TeacherPartnerInstitutions() {
     </header>
     {loading ? <p className={styles.state} role="status">Loading assigned partner institutions…</p>
       : error ? <Retry message={error} onRetry={reload} />
-      : institutionId ? <SelectedInstitution key={institutionId} institutionId={institutionId} token={token} />
+      : institutionId ? <SelectedInstitution key={institutionId} institutionId={institutionId} token={token} placementIds={institution.batchIds} />
       : <p className={styles.state}>{institutions.length ? 'Choose a partner institution.' : 'Your assigned partner institutions will appear here once a deployment is approved and published.'}</p>}
   </section>;
 }

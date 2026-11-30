@@ -8,6 +8,7 @@ This guide explains the purpose of the pages in the Work Immersion Monitoring Sy
 - [Coordinator pages](#coordinator-pages)
 - [Supervisor pages](#supervisor-pages)
 - [Administrator pages](#administrator-pages)
+- [Admin User Management features](#admin-user-management-features)
 - [How the roles work together](#how-the-roles-work-together)
 
 ## Sign-in and account access
@@ -21,7 +22,7 @@ This guide explains the purpose of the pages in the Work Immersion Monitoring Sy
 | Admin sign-in | `/admin/login` | Gives authorized administrators access to the system management dashboard. |
 | Verify your sign-in | Appears after the password step when verification is required | Lets the user enter the six-digit code sent to their email, request another code after the cooldown, and optionally trust the browser for 30 days. **Remember me** on the sign-in form controls session length. |
 | Forgot Password | `/forgot-password` | Accepts an email address and requests a password reset link for an eligible account. |
-| Set Password | `/set-password` | Lets a user open an account setup or password reset link and choose a password. It also handles permanent password setup for accounts with temporary credentials. |
+| Set Password | `/set-password` | Lets users choose a password after first sign-in or from a password reset link. It requires at least 12 characters with an uppercase letter, a lowercase letter, and a number. Both password entries must match. |
 | Terms and Agreement prompt | Appears when the account is required to accept the agreement | Lets the user review and accept the terms before opening the dashboard. |
 | Maintenance screen | Appears when maintenance blocks access | Explains the interruption and displays any available maintenance message or estimated end time. |
 | Report a problem | Available on the shared student, staff, and supervisor sign-in form | Sends a support report to the Admin team, with a description and an optional attachment. |
@@ -60,7 +61,9 @@ Immersion Proper opens once requirements are approved and workdays are available
 
 ## Teacher pages
 
-Base route `/dashboard/teacher`. The dashboard opens at `overview`. The partner switcher controls the institution shown on pages that use the selected partner.
+Base route `/dashboard/teacher`. The dashboard opens at `overview`. Choose a **Work immersion batch** in the sidebar, then choose a partner when that batch has more than one. The batch and partner selectors apply to immersion records. **Upload Students** and **Requirements Review** use the teacher's intake and requirements permissions independently.
+
+Open **Archived Records** on either pre-immersion page. Under **Finished records**, choose a school year and use **Archive finished record**, **Archive selected**, or **Archive all eligible**. Both pages share the archive. In **Requirements Review**, open a saved checklist to see review dates and download available files. **Restore record** returns the record to both pages with its saved approval and review dates. School-wide retired periods remain available for read-only review.
 
 | Sidebar section | Page | Path after the base route | What it is for |
 | --- | --- | --- | --- |
@@ -74,6 +77,7 @@ Base route `/dashboard/teacher`. The dashboard opens at `overview`. The partner 
 | Post-Work Immersion | Student Grades | `evaluations` | Shows evaluations for assigned students, including criterion scores and available ranking summaries. |
 | Post-Work Immersion | Reports & Concerns | `reports-concerns` | Lets teachers read and acknowledge workplace reports or concerns involving the students they supervise. |
 | Additional Features | Announcements | `announcements` | Shows announcements and provides posting and management controls where the teacher has permission. |
+| Additional Features | Archived Batches | `archived-batches` | Lets teachers archive finished batches, review read-only records by school year, and restore a batch to their sidebar. |
 | Additional Features | Settings | `profile` | Opens the teacher's profile settings for account details, security, and preferences. |
 | Additional Features | About | `about` | Explains the system and its purpose. |
 | Supporting page | Group Chat | `group-chat` | Opens the teacher's partner-based immersion conversations. |
@@ -97,15 +101,24 @@ Base route `/dashboard/coordinator`. The Overview opens at the base route.
 | Deployment Requests | `deployment` | Manages proposed placements and schedules, handles supervisor responses and counterproposals, and follows deployments through confirmation and roster management. The older Deployment Monitoring link opens this page. |
 | Choose Students for Deployment | `deployment/:requestId/students` | Opens from a deployment request. Lets coordinators select eligible students, send assignments for supervisor review, and handle roster changes. |
 | Batches | `batches` | Organizes approved deployments by batch and shows each deployment's assigned students and status. |
+| Student Progress | `student-progress` | Reviews credited hours, attendance, and documentation across current placements. |
+| Student Completion | `post-immersion/student-completion` | Checks completion and opens the actions for archiving finished student records. |
+| Archived Records | `archived-records` | Searches saved students and batches by school year and restores records to the coordinator’s working lists. |
 | Announcements | `announcements` | Lets coordinators read and manage announcements within their publishing permissions. |
 | Settings | `profile` | Lets coordinators manage their profile and account preferences. |
 | Account Security | `settings/security` | Lets coordinators change passwords and review login activity, devices, and trust. |
 | Activity History | `settings/history` | Shows the coordinator's own recorded actions. |
 | About | `about` | Explains the system and its purpose. |
 
+From **Student Completion**, open **Archive finished records** to review eligible students before confirmation. From **Batches**, use **Archive batch** to check remaining workdays, pending changes, and the affected roster. In **Archived Records**, open a student’s saved requirements and progress or review a batch roster. If a student belongs to an archived batch, restore the batch first. Students archived individually can then be restored separately. School-wide retired periods are read-only.
+
 ## Supervisor pages
 
 Base route `/dashboard/supervisor`. The dashboard opens at the base route.
+
+The **Work immersion batch** selector in the supervisor sidebar opens the most recently deployed batch assigned to you. A batch whose first deployment starts in 2026 appears as **BATCH 1 - 2026**. New batches appear after the coordinator deploys them. You can switch back to a completed batch to review its attendance, student progress, evaluations, and completion records. Open **Deployment Requests** to review proposals and student assignments awaiting approval, including requests for future batches.
+
+Open **Archived Batches** under **Additional Features** and choose a school year. Under **Available batches**, archive one batch, selected batches, or every eligible batch after their final scheduled workday, including make-up days. Under **Archived records**, review saved records or use **Restore batch** to select the restored batch in the sidebar.
 
 | Page | Path after the base route | What it is for |
 | --- | --- | --- |
@@ -136,9 +149,9 @@ Base route `/dashboard/admin`. Opening the base route takes the administrator to
 | Page | Path after the base route | What it is for |
 | --- | --- | --- |
 | Dashboard | `dashboard` | Shows system-wide user counts and immersion analytics, including participation, attendance, and completion by period. |
-| User Management | `users` | Lets administrators search users by role or status and manage account details, approval, or access when needed. |
+| User Management | `users` | Lets administrators find accounts, manage sign-in access, remove or restore accounts, and export the directory. See [Admin User Management features](#admin-user-management-features). |
 | Coordinator Approvals | `coordinators` | Lists pending coordinators and provides actions to approve or reject their accounts. |
-| Upload Users | `upload-users` | Provides entry points to manual staff registration and spreadsheet import. |
+| Upload Users | `upload-users` | Creates teacher and coordinator accounts manually or from Excel and resends their sign-in emails. |
 | Manually Add User | `manual-users` | Lets administrators create one teacher or coordinator account with the appropriate employee or coordinator details. |
 | Bulk Upload Users | `upload-bulk` | Provides Excel templates and imports teacher or coordinator accounts in batches, with upload results. |
 | Coordinator Management | `coordinator-management` | Lets administrators manage coordinator assignments, including strand and student limits. |
@@ -157,6 +170,48 @@ Base route `/dashboard/admin`. Opening the base route takes the administrator to
 | Account Security | `settings/security` | Opens the security section of the administrator's own profile settings. |
 | Reports | `reports` | Generates attendance, student progress, requirements, evaluation, and user account reports, with a table preview or supported export format. |
 | About | `about` | Explains the system and its purpose. |
+
+## Admin User Management features
+
+Sign in as an administrator and select **User Management** under **Monitor Users** in the sidebar. The page opens at `/dashboard/admin/users`.
+
+### Find an account
+
+| Feature | How to use it |
+| --- | --- |
+| **Account summary** | Select **Users in directory**, **Active**, **Pending**, or **Inactive** to open the corresponding list. The counts include administrators. Archived accounts have their own list. |
+| **Browse all users** | Open **Browse all users** to search across roles. Use **All roles** to narrow this list or the archive to a specific role. |
+| **Users by role** | Choose **Supervisors**, **Coordinators**, **Students**, or **Teachers** to open that role's directory. Each shortcut shows how many accounts belong to the role. |
+| **Search and clear** | Enter part of the person's name, email, or ID, such as a student number or employee ID. Select the **X** in the search box to clear the search. |
+| **Status filters** | Choose **All**, **Active**, **Pending**, or **Inactive**. **Pending** includes accounts marked **Waiting for approval** or **Needs to set password**. Search and filters work together. |
+| **Results and pagination** | The directory shows each user's name, email, role, status, and join date, with the newest accounts first. The result count reflects the current filters. Use **Previous**, **Next**, or the page numbers when there are more than 25 matches. |
+| **Retry** | Select **Retry** if the totals, directory, or profile fails to load. If the directory shows no matches, clear the search or choose **All** to widen the results. |
+
+### View a profile or manage one account
+
+| Feature | How to use it |
+| --- | --- |
+| **View details** | Select the eye icon next to the account. The profile shows the user's photo or initials, name, role, status, email, phone, identifier, join date, last updated date, and any available details for their role. Student details can include school, grade, section, track and strand, personal information, immersion preferences, and guardian or emergency contacts. Teacher and coordinator details can include employee ID, designation, department, and school. Supervisor details can include employee ID, designation, department, company, and company address. |
+| **Activate account** | Select the power icon or **Activate account** in the profile and confirm. The system attempts to send an approval email, with a password setup link if the account needs one. A student or supervisor who uses temporary credentials may move to **Pending Activation** until they complete setup. |
+| **Deactivate account** | Select the power-off icon or **Deactivate account** in the profile and confirm. This signs the user out, blocks sign-in, and revokes outstanding approval links. |
+| **Resend sign-in email** | For a student or supervisor marked **Needs to set password**, select the send icon or **Resend sign-in email**. The email contains a new temporary password valid for 72 hours. For a teacher or coordinator with that status, select **Find in Upload Users** in their profile. |
+| **Resend approval email** | Open an **Active** account's profile and select **Resend approval email**. The system sends another approval notice and issues a fresh setup link if the account still needs one. A fresh link replaces earlier setup links. |
+| **Remove account** | Select the archive icon and confirm **Remove**. The account moves to **Archived accounts**, the user is signed out, and their records are kept. |
+| **Restore account** | Open **Archived accounts**, find the user, and select **Restore**. The account returns to the directory as inactive. Use **Activate account** when the user should be able to sign in again. |
+| **Export Report** | Select **Export Report**, choose **Excel (.xlsx)** or **CSV (.csv)**, then confirm. The main page exports the directory. Inside a role list or **Archived accounts**, the report includes all matches for the current filters, including matches on other pages. |
+
+The page displays a message after an action. An account can change status even if the email fails. Check its current status, then use **Resend sign-in email** or **Resend approval email** as available.
+
+### Manage several accounts at once
+
+1. Open one role's directory and tick the checkboxes beside the accounts you want to manage. The header checkbox selects or deselects rows on the current page. Selections carry across page and filter changes within the open directory.
+2. Review the selected count, including accounts on other pages or outside the current filters. Use **Clear** to remove the entire selection.
+3. Choose **Activate**, **Deactivate**, or **Remove** in the bulk action bar. In **Archived accounts**, use **Restore**. Review the confirmation and keep the directory open while it shows progress.
+4. Expand the results to see the outcome for each account, including request failures, email failures, and accounts still awaiting activation. Failed requests stay selected so you can review or retry them.
+
+### Add accounts
+
+Open **Upload Users** from the admin sidebar. Add a teacher or coordinator manually or import an Excel workbook. In the sign-in email, select **Open sign-in with my details filled in** to fill the email and temporary password once. Users complete the sign-in code, accept the Terms and Agreement, and choose their own password. They can also enter the details from the email manually. In **Staff accounts**, use the role and status filters or search by name, email, or ID. If the email failed or the temporary password expired, select **Resend sign-in email** beside the user's name. Use **User Management** to deactivate accounts.
 
 ## How the roles work together
 

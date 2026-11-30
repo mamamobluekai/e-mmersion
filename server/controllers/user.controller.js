@@ -3,7 +3,7 @@ const mailer = require('../utils/mailer');
 const { escapeHtml } = mailer;
 const { hashPassword, comparePassword } = require('../utils/hashPassword');
 const { validatePassword, validateConfirmation } = require('../utils/passwordPolicy');
-const { normalizeEmail } = require('../utils/normalizeEmail');
+const { normalizeEmail, accountEmailParameters, ACCOUNT_EMAIL_ID } = require('../utils/normalizeEmail');
 const { getRefreshCookieOptions } = require('../utils/refreshCookie');
 const {
   incrementLoginAttempts,
@@ -18,6 +18,7 @@ const tokenStore = require('../utils/tokenStore');
 const deviceSessions = require('../services/deviceSessions.service');
 const loginOtp = require('../services/loginOtp.service');
 const { notifyNewLogin } = require('../services/loginAlerts.service');
+const { supportsTemporaryActivation } = require('../services/studentActivation.service');
 
 // Every login failure reason, its wording and its status code live in
 // utils/loginErrors.js, shared with the admin sign-in so both pages behave the
@@ -421,8 +422,8 @@ const login = async (req, res, endpointRole) => {
     const result = await pool.query(
       `SELECT id, email, password, role, status, terms_accepted, skip_splash_screen,
               temporary_password_expires_at
-       FROM users WHERE email = $1`,
-      [trimmedEmail]
+       FROM users WHERE id = ${ACCOUNT_EMAIL_ID}`,
+      accountEmailParameters(email)
     );
 
     if (result.rows.length === 0) {
@@ -445,7 +446,9 @@ const login = async (req, res, endpointRole) => {
       });
     }
 
-    const match = await comparePassword(password, user.password);
+    const pendingActivation = user.status === 'pending_activation';
+    const submittedPassword = pendingActivation && typeof password === 'string' ? password.trim() : password;
+    const match = await comparePassword(submittedPassword, user.password);
     if (!match) {
       await registerFailedLogin(req, trimmedEmail, 'bad password');
       return sendLoginError(res, 'WRONG_PASSWORD');
@@ -462,7 +465,7 @@ const login = async (req, res, endpointRole) => {
     if (String(user.status || '').toLowerCase() === 'pending_activation') {
       const expiresAt = new Date(user.temporary_password_expires_at).getTime();
       if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-        return sendLoginError(res, 'TEMPORARY_PASSWORD_EXPIRED');
+        return sendLoginError(res, 'TEMPORARY_PASSWORD_EXPIRED', { role: user.role });
       }
       user.must_change_password = true;
     } else {
@@ -543,7 +546,7 @@ const getMe = async (req, res) => {
         ...user,
         terms_accepted: Boolean(user.terms_accepted),
         skip_splash_screen: Boolean(user.skip_splash_screen),
-        must_change_password: ['student', 'supervisor'].includes(user.role) && user.status === 'pending_activation',
+        must_change_password: supportsTemporaryActivation(user.role) && user.status === 'pending_activation',
         ...roleData,
       },
     });
@@ -555,7 +558,7 @@ const getMe = async (req, res) => {
 
 const setActivationPassword = async (req, res) => {
   try {
-    if (!['student', 'supervisor'].includes(req.user.role)) {
+    if (!supportsTemporaryActivation(req.user.role)) {
       return res.status(403).json({ error: 'This account cannot complete temporary-password activation.' });
     }
 
@@ -583,7 +586,7 @@ const setActivationPassword = async (req, res) => {
 
     if (result.rows.length === 0) {
       return res.status(403).json({
-        error: 'Your activation session has expired or your account is no longer awaiting activation. Ask your coordinator to resend the credentials.',
+        error: `Your activation session has expired or your account is no longer awaiting activation. Ask your ${['teacher', 'coordinator'].includes(req.user.role) ? 'administrator' : 'coordinator'} to resend the credentials.`,
       });
     }
 
@@ -599,51 +602,6 @@ const setActivationPassword = async (req, res) => {
   } catch (err) {
     console.error('Temporary password activation error:', err);
     res.status(500).json({ error: 'Server error while activating your account.' });
-  }
-};
-
-// Account activation only. This route is deliberately unauthenticated (a new
-// staff member cannot log in to activate), so it must never be able to touch an
-// account that is already usable. Restricting it to status = 'pending' means
-// knowing an email address alone can no longer overwrite the password of a
-// live, approved account (previously status IN ('pending','approved') allowed
-// exactly that). Changing the password of an active account goes through
-// PATCH /api/users/profile/password or the emailed reset-token flow, both of
-// which prove control of the account first.
-const setPassword = async (req, res) => {
-  try {
-    const { email, password, confirmPassword } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required.' });
-    }
-
-    const problem = validatePassword(password);
-    if (problem) {
-      return res.status(400).json({ error: problem });
-    }
-
-    const mismatch = validateConfirmation(password, confirmPassword);
-    if (mismatch) {
-      return res.status(400).json({ error: mismatch });
-    }
-
-    const result = await pool.query(
-      `UPDATE users
-       SET password = $1, status = 'approved', updated_at = CURRENT_TIMESTAMP
-       WHERE email = $2 AND status = 'pending'
-       RETURNING id, email, role`,
-      [await hashPassword(password), email]
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'User not found or cannot set password.' });
-    }
-
-    res.json({ message: 'Password set successfully. You can now log in.' });
-  } catch (err) {
-    console.error('Set password error:', err);
-    res.status(500).json({ error: 'Server error.' });
   }
 };
 
@@ -705,7 +663,6 @@ module.exports = {
   refreshAccessToken,
   logout,
   getMe,
-  setPassword,
   setActivationPassword,
   setStudentActivationPassword: setActivationPassword,
   checkImmersionPeriodAccess,
@@ -716,5 +673,4 @@ exports.login = login;
 exports.refreshAccessToken = refreshAccessToken;
 exports.logout = logout;
 exports.getMe = getMe;
-exports.setPassword = setPassword;
 exports.checkImmersionPeriodAccess = checkImmersionPeriodAccess;

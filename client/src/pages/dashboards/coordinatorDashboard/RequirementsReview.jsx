@@ -36,7 +36,9 @@ import {
 import ConfirmModal from '../../../components/admin/ConfirmModal';
 import CoordinatorExportButton from '../../../components/CoordinatorExportButton';
 import exportStyles from '../../../components/CoordinatorExportButton.module.css';
+import { CoordinatorArchiveLink } from './CoordinatorArchive';
 import { SERVER_ROOT } from '../../../config/api';
+import FinishedStudentRecords from '../teacherDashboard/FinishedStudentRecords';
 import styles from './RequirementsReview.module.css';
 
 // The review vocabulary a teacher can set. Rows saved with an older value
@@ -193,7 +195,7 @@ const FALLBACK_DOC_TYPES = [
   },
 ];
 
-function RequirementsReview({ readOnly = false }) {
+function RequirementsReview({ readOnly = false, showFinishedRecords = false }) {
   const [submissions, setSubmissions] = useState([]);
   const [statusFilter, setStatusFilter] = useState('all');
   const [strandFilter, setStrandFilter] = useState('');
@@ -221,6 +223,7 @@ function RequirementsReview({ readOnly = false }) {
 
   const [loading, setLoading] = useState(true);
   const [initialLoad, setInitialLoad] = useState(true);
+  const [archiveRefresh, setArchiveRefresh] = useState(0);
 
   // Toast notifications
   const [toasts, setToasts] = useState([]);
@@ -359,7 +362,7 @@ function RequirementsReview({ readOnly = false }) {
       mounted = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter, strandFilter, debouncedSearch, readOnly]);
+  }, [statusFilter, strandFilter, debouncedSearch, readOnly, archiveRefresh]);
 
   const openSubmission = async (sub) => {
     setSelected(sub);
@@ -696,6 +699,7 @@ function RequirementsReview({ readOnly = false }) {
         </div>
         {readOnly ? (
           <div className={exportStyles.actions}>
+            <CoordinatorArchiveLink />
             <CoordinatorExportButton
               onExport={(format) => exportStudentRequirements({ search: debouncedSearch, strand: strandFilter }, format)}
               disabled={loading || search.trim() !== debouncedSearch}
@@ -706,6 +710,8 @@ function RequirementsReview({ readOnly = false }) {
           </div>
         ) : (
           <div className={exportStyles.actions}>
+            {showFinishedRecords && <FinishedStudentRecords requirements
+              onChanged={() => setArchiveRefresh((version) => version + 1)} />}
             <CoordinatorExportButton
               onExport={(format) => exportStudentRequirements({ search: debouncedSearch, strand: strandFilter }, format)}
               disabled={loading || search.trim() !== debouncedSearch}

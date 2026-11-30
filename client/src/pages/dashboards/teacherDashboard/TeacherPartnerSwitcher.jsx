@@ -76,9 +76,6 @@ function TeacherPartnerSwitcher() {
           </option>
         ))}
       </select>
-      <p className={styles.hint}>
-        Live Map shows all partner institutions
-      </p>
     </div>
   );
 }

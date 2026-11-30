@@ -298,6 +298,7 @@
   font-size: 0.87rem;
   font-weight: 700;
   cursor: pointer;
+  text-decoration: none;
   transition: background 150ms ease, border-color 150ms ease, opacity 150ms ease;
 }
 

@@ -63,7 +63,8 @@ function getConcernType(report) {
 function groupByInstitution(reports) {
   const groups = Object.create(null);
   reports.forEach((report) => {
-    const institutionLabel = getInstitutionLabel(report);
+    const institutionLabel = report.batch_id == null ? 'General reports' :
+      report.teacher_batch_id == null ? 'Historical reports' : getInstitutionLabel(report);
     if (!groups[institutionLabel]) groups[institutionLabel] = [];
     groups[institutionLabel].push(report);
   });
@@ -83,7 +84,7 @@ function sortByPriority(reports) {
 
 function TeacherReportsConcerns() {
   const { token } = useAuth();
-  const { institutionId, loading: institutionsLoading, error: institutionError, reload } = usePartnerInstitution();
+  const { institution, institutionId } = usePartnerInstitution();
   const [reports, setReports] = useState([]);
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [loading, setLoading] = useState(true);
@@ -137,9 +138,9 @@ function TeacherReportsConcerns() {
   const institutionReports = useMemo(
     () =>
       reports.filter(
-        (report) => institutionId != null && String(report.partner_institution_id) === String(institutionId)
+        (report) => report.teacher_batch_id == null || institution?.batchIds.includes(report.teacher_batch_id)
       ),
-    [reports, institutionId]
+    [reports, institution]
   );
 
   const filteredReports = sortByPriority(
@@ -149,8 +150,8 @@ function TeacherReportsConcerns() {
   );
 
   const groupedReports = groupByInstitution(filteredReports);
-  const waiting = loading || institutionsLoading;
-  const error = institutionError || loadError;
+  const waiting = loading;
+  const error = loadError;
 
   const toggleGroup = (label) => {
     setCollapsedGroups((prev) => (
@@ -187,7 +188,7 @@ function TeacherReportsConcerns() {
       {notice && !detailReport && <div className={`${styles.notice} ${styles['notice_' + notice.type]}`}
         role={notice.type === 'error' ? 'alert' : 'status'}>{notice.text}</div>}
       {error && <div className={`${styles.notice} ${styles.notice_error}`} role="alert">
-        {error}{' '}<button type="button" onClick={institutionError ? reload : () => {
+        {error}{' '}<button type="button" onClick={() => {
           setLoadError('');
           setLoading(true);
           setAttempt((value) => value + 1);
@@ -212,17 +213,13 @@ function TeacherReportsConcerns() {
         </div>
       </div>
 
-      {!institutionId && !waiting && !error && (
-        <p className={styles.empty}>Select a partner institution in the sidebar to view its concerns.</p>
-      )}
-
       {waiting && !error && <p className={styles.info} role="status">Loading reports and concerns…</p>}
 
-      {!waiting && !error && institutionId && Object.keys(groupedReports).length === 0 && (
+      {!waiting && !error && Object.keys(groupedReports).length === 0 && (
         <p className={styles.empty}>No reports or concerns match these filters.</p>
       )}
 
-      {!waiting && !error && institutionId && Object.entries(groupedReports).map(([institutionLabelKey, institutionGroupReports]) => {
+      {!waiting && !error && Object.entries(groupedReports).map(([institutionLabelKey, institutionGroupReports]) => {
         const isCollapsed = collapsedGroups.includes(institutionLabelKey);
 
         return (

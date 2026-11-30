@@ -20,8 +20,7 @@ export default function ForgotPassword() {
   const loginRole = useLocation().state?.loginRole;
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
-  const [sent, setSent] = useState(false);
-  const [message, setMessage] = useState('');
+  const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
 
   const validate = () => {
@@ -38,6 +37,7 @@ export default function ForgotPassword() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
 
     const validationError = validate();
 
@@ -48,16 +48,9 @@ export default function ForgotPassword() {
 
     setLoading(true);
     setError('');
-    setMessage('');
-
     try {
-      const data = await forgotPassword(email.trim());
-
-      setMessage(
-        data.message ||
-          'If an accepted account exists for that email, a password reset link has been sent.',
-      );
-      setSent(true);
+      await forgotPassword(email.trim());
+      setSubmitted(true);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -66,12 +59,11 @@ export default function ForgotPassword() {
   };
 
   const handleTryAnother = () => {
-    setSent(false);
-    setMessage('');
+    setSubmitted(false);
     setError('');
   };
 
-  if (sent) {
+  if (submitted) {
     return (
       <div className={styles.shell}>
         <div className={styles.container}>
@@ -83,21 +75,19 @@ export default function ForgotPassword() {
             <h1 className={styles.successTitle}>Check your inbox</h1>
 
             <p className={styles.successText}>
-              We sent a password reset link. Follow it to create a new
-              password. The link expires in 3 days.
+              If an active account matches that email, you’ll receive a link
+              with instructions to reset your password.
             </p>
 
             <div className={styles.sentTo}>
-              <span>Sent to</span>
+              <span>Email entered</span>
               {email.trim()}
             </div>
 
-            {message && (
-              <div className={`${styles.alert} ${styles.infoAlert}`}>
-                <ShieldCheck size={17} />
-                <span>{message}</span>
-              </div>
-            )}
+            <div className={`${styles.alert} ${styles.infoAlert}`}>
+              <ShieldCheck size={17} />
+              <span>Check your spam folder. If you’re still using a temporary password, ask the person who set up your account to resend your credentials.</span>
+            </div>
 
             <div className={styles.buttonStack}>
               <button
@@ -138,7 +128,7 @@ export default function ForgotPassword() {
           </div>
 
           {error && (
-            <div className={`${styles.alert} ${styles.errorAlert}`}>
+            <div className={`${styles.alert} ${styles.errorAlert}`} role="alert">
               <AlertCircle size={17} />
               <span>{error}</span>
             </div>

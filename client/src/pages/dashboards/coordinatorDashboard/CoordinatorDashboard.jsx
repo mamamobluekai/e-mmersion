@@ -14,8 +14,11 @@ import CoordinatorOverview from './CoordinatorOverview';
 import About from '../About';
 import SpecialStudents from './SpecialStudents';
 import DeploymentBatches from './DeploymentBatches';
+import CoordinatorArchive from './CoordinatorArchive';
 import ImmersionFeedbackCriteria from './ImmersionFeedbackCriteria';
 import CoordinatorReassignments from './CoordinatorReassignments';
+import DeployedStudentProgress from './DeployedStudentProgress';
+import StudentCompletion from '../StudentCompletion';
 
 function CoordinatorDashboard({ user, onLogout }) {
   return (
@@ -32,13 +35,16 @@ function CoordinatorDashboard({ user, onLogout }) {
          <Route path="requirements" element={<RequirementsReview readOnly />} />
          <Route path="announcements" element={<Announcements user={user} />} />
          <Route path="batches/*" element={<DeploymentBatches />} />
+         <Route path="archived-records" element={<CoordinatorArchive />} />
          <Route path="partner-institutions" element={<Supervisors />} />
          <Route path="evaluation-criteria" element={<ImmersionFeedbackCriteria />} />
          <Route path="supervisors" element={<Navigate to="/dashboard/coordinator/partner-institutions" replace />} />
          <Route path="deployment" element={<PartnerDeployments />} />
          <Route path="reassignments" element={<CoordinatorReassignments />} />
          <Route path="deployment/:requestId/students" element={<ChooseStudentsPage />} />
-         <Route path="deployment/monitoring" element={<Navigate to="/dashboard/coordinator/deployment" replace />} />
+         <Route path="student-progress" element={<DeployedStudentProgress />} />
+         <Route path="post-immersion/student-completion" element={<StudentCompletion coordinatorArchive />} />
+         <Route path="deployment/monitoring" element={<Navigate to="/dashboard/coordinator/student-progress" replace />} />
 
          <Route path="profile" element={<UserProfileSettings />} />
          <Route path="settings/security" element={<UserProfileSettings section="security" />} />

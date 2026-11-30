@@ -758,19 +758,25 @@ export function StudentDocumentation({ institutionId, batchId, scopeLoading, sco
 }
 
 export default function TeacherStudentDocumentation() {
-  const { institutionId, loading, error } = usePartnerInstitution();
+  const { institution, institutionId, loading, error } = usePartnerInstitution();
   const [params, setParams] = useSearchParams();
-  const batchId = params.get('batch') ?? undefined;
+  const requested = params.get('batch');
+  const batchId = institution?.batchIds.find((id) => String(id) === requested) ?? institution?.batchIds[0];
   return (
     <StudentDocumentation
       key={`${institutionId}:${batchId ?? ''}`}
       institutionId={institutionId}
       batchId={batchId}
-      scopePicker={batchId && <button type="button" className={styles.cancelBtn} onClick={() => {
-        const next = new URLSearchParams(params);
-        next.delete('batch');
-        setParams(next);
-      }}>Show all deployments</button>}
+      scopePicker={institution?.deployments.length > 1 && <label>Deployment
+        <select value={batchId} onChange={(event) => {
+          const next = new URLSearchParams(params);
+          next.set('batch', event.target.value);
+          setParams(next);
+        }}>
+          {institution.deployments.map(({ request_id, batch_label }) =>
+            <option key={request_id} value={request_id}>{batch_label}</option>)}
+        </select>
+      </label>}
       scopeLoading={loading}
       scopeError={error}
       canEditCriteria

@@ -24,8 +24,9 @@ function formatDateTime(value) {
   });
 }
 
-function SupervisorGradeAppeals() {
-  const [appeals, setAppeals] = useState([]);
+function SupervisorGradeAppeals({ scope }) {
+  const [assignedAppeals, setAppeals] = useState([]);
+  const appeals = scope ? assignedAppeals.filter(({ batch_id }) => scope.batchIds.has(batch_id)) : assignedAppeals;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');

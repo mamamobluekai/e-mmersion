@@ -10,14 +10,17 @@ const { loginValidation, handleValidation } = require('../validators/auth.valida
 
 const {
   getAllUsers,
+  exportUsers,
+  getStaffUploadAccounts,
   getUserDirectorySummary,
   getCoordinators,
   getUsersByStatus,
   createAdmin,
   createUser,
+  resendStaffCredentials,
   approveStaff,
   disapproveStaff,
-  deleteUser,
+  archiveUser,
   getUserById,
   updateUser,
   updateUserStatus,
@@ -105,6 +108,7 @@ router.get('/student-attendance/:partnerId/day', attendanceDay);
 
 router.get('/users', getAllUsers);
 router.get('/users/summary', getUserDirectorySummary);
+router.get('/users/export', exportUsers);
 router.get('/account-problems', listAccountProblemReports);
 router.get('/account-problems/stats', getAccountProblemReportStats);
 router.patch('/account-problems/:reportId/resolve', resolveAccountProblemReport);
@@ -113,7 +117,7 @@ router.post('/users', createUser);
 router.get('/users/status/:status', getUsersByStatus);
 router.get('/users/:id', getUserById);
 router.put('/users/:id', updateUser);
-router.delete('/users/:id', deleteUser);
+router.patch('/users/:id/archive', archiveUser);
 router.patch('/users/:id/status', updateUserStatus);
 router.post('/users/:id/resend-approval', resendApprovalLink);
 router.patch('/users/:id/reset-password', resetUserPassword);
@@ -160,6 +164,8 @@ router.get('/archives', listArchivePeriods);
 router.get('/archives/:archiveId', getArchivePeriod);
 
 router.get('/upload/template/:type', downloadUploadTemplate);
+router.get('/upload/staff', getStaffUploadAccounts);
+router.post('/upload/resend-credentials', writeLimiter, resendStaffCredentials);
 
 router.post('/upload/teachers', uploadLimiter, upload.single('file'), uploadGuard(['spreadsheet']), uploadTeachersExcel);
 router.post('/upload/coordinators', uploadLimiter, upload.single('file'), uploadGuard(['spreadsheet']), uploadCoordinatorsExcel);

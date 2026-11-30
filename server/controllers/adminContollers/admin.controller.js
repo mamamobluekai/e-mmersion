@@ -13,8 +13,10 @@ const adminService = require('../../services/admin.service');
 const periodArchiveService = require('../../services/periodArchive.service');
 const approvalLink = require('../../services/approvalLink.service');
 const studentActivation = require('../../services/studentActivation.service');
+const { sendSpreadsheetExport } = require('../../services/spreadsheetExport.service');
 const { positiveId } = require('../../services/partnerDeploymentPolicy');
 const { validateStaffAccount, findStaffEmailConflicts, insertPendingStaff } = require('../../services/staffAccount.service');
+const { accountEmailParameters, ACCOUNT_EMAIL_ID } = require('../../utils/normalizeEmail');
 
 // Token issuing, revocation and the approval email all live in one service so
 // every route below behaves the same way. See services/approvalLink.service.js.
@@ -25,25 +27,52 @@ const { ROLE_LABELS } = approvalLink;
 // approvalLink.revokeApprovalTokens() to invalidate outstanding links when an
 // account is deactivated.
 
-const getAllUsers = async (req, res) => {
-  const { search = '', role = '', status = '', statusGroup = '' } = req.query;
+const directoryDate = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Asia/Manila' });
+const directoryReport = {
+  filename: 'user-directory',
+  sheetName: 'Users',
+  columns: [
+    ['Name', 30, (user) => `${user.first_name} ${user.last_name}`.trim()],
+    ['Email', 35, (user) => user.email],
+    ['Role', 18, (user) => ROLE_LABELS[user.role] || user.role],
+    ['ID', 20, (user) => user.identifier],
+    ['Status', 24, (user) => user.admin_archived_at ? 'Archived' : ({ approved: 'Active', active: 'Active', pending: 'Waiting for approval', pending_activation: 'Needs to set password', disapproved: 'Inactive' }[user.status] || user.status)],
+    ['Joined', 16, (user) => user.created_at && directoryDate.format(user.created_at)],
+    ['Date removed', 16, (user) => user.admin_archived_at && directoryDate.format(user.admin_archived_at)],
+  ],
+};
+
+const listUsers = ({ staffUpload = false, exportAll = false } = {}) => async (req, res) => {
+  const { search = '', role = '', status = '', statusGroup = '', archive = '', format = 'xlsx' } = req.query;
   const page = Number(req.query.page ?? 1);
   const limit = Number(req.query.limit ?? 20);
   if (![search, role, status, statusGroup].every((value) => typeof value === 'string') ||
       (statusGroup && !Object.hasOwn(adminService.USER_STATUS_GROUPS, statusGroup)) ||
+      (archive !== '' && (archive !== 'true' || staffUpload || status || statusGroup)) ||
+      (staffUpload && ((role && !['teacher', 'coordinator'].includes(role)) || status ||
+        (statusGroup && !['active', 'pending'].includes(statusGroup)))) ||
       !Number.isInteger(page) || page < 1 || page > 2147483647 ||
       !Number.isInteger(limit) || limit < 1 || limit > 100) {
     return res.status(400).json({ error: 'Invalid user directory filters or page size.' });
   }
+  if (exportAll && !['xlsx', 'csv'].includes(format)) {
+    return res.status(400).json({ error: 'Choose Excel or CSV as the export format.' });
+  }
 
   try {
-    const result = await adminService.getUsers({ search: search.trim(), role, status, statusGroup, page, limit });
+    const result = await adminService.getUsers({ search: search.trim(), role, status, statusGroup,
+      staffUpload, archived: archive === 'true', page, limit, exportAll });
+    if (exportAll) return sendSpreadsheetExport(res, directoryReport, result.users, format);
     res.json(result);
   } catch (err) {
     console.error('Get users error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 };
+
+const getAllUsers = listUsers();
+const getStaffUploadAccounts = listUsers({ staffUpload: true });
+const exportUsers = listUsers({ exportAll: true });
 
 const getUserDirectorySummary = async (req, res) => {
   try {
@@ -84,7 +113,7 @@ const getUsersByStatus = async (req, res) => {
        LEFT JOIN admins a ON u.id = a.user_id AND u.role = 'admin'
        LEFT JOIN supervisors sup ON u.id = sup.user_id AND u.role = 'supervisor'
        LEFT JOIN coordinators c ON u.id = c.user_id AND u.role = 'coordinator'
-       WHERE u.status = $1
+       WHERE u.status = $1 AND u.admin_archived_at IS NULL
        ORDER BY u.created_at DESC`,
       [status]
     );
@@ -240,9 +269,8 @@ const createAdmin = async (req, res) => {
       return res.status(400).json({ error: 'First name, last name, email, and password are required.' });
     }
 
-    if (password.length < 8) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-    }
+    const problem = validatePassword(password);
+    if (problem) return res.status(400).json({ error: problem });
 
     const trimmedEmail = String(email).trim();
     const trimmedEmployeeId = employeeId ? String(employeeId).trim() : null;
@@ -301,47 +329,82 @@ const createAdmin = async (req, res) => {
   }
 };
 
-// Manually create a teacher or coordinator account (pending by default).
 const createUser = async (req, res) => {
-  const { role, password, ...input } = req.body || {};
+  const { role, ...input } = req.body || {};
   if (!['teacher', 'coordinator'].includes(role)) {
     return res.status(400).json({ error: 'Role must be teacher or coordinator. Register workplace supervisors through Partner Institutions.' });
   }
 
   const validation = validateStaffAccount(input, role);
   if (validation.error) return res.status(400).json({ error: validation.error });
-  if (password && (typeof password !== 'string' || password.length < 8)) {
-    return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-  }
-
   try {
-    const passwordHash = password ? await hashPassword(password) : undefined;
+    let result;
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       const { account } = validation;
       const knownEmails = await findStaffEmailConflicts(client, [account.email]);
-      const result = knownEmails.has(account.email)
+      result = knownEmails.has(account.email)
         ? { error: `Duplicate email: ${account.email}` }
-        : await insertPendingStaff(client, role, account, passwordHash);
+        : await insertPendingStaff(client, role, account);
       if (result.error) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: result.error });
       }
       await client.query('COMMIT');
-      return res.status(201).json({
-        message: 'Account created. It stays pending until approval, when the user receives an email.',
-        user: result.user,
-      });
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
     } finally {
       client.release();
     }
+    const { emailSent, emailError } = await studentActivation.sendTemporaryPasswordEmail(result.user, result.temporaryPassword);
+    return res.status(201).json({
+      message: emailSent ? 'Account created. A temporary password was emailed to the user.'
+        : 'Account created. The sign-in email could not be sent. Try resending it from Upload Users.',
+      user: result.user, emailSent, emailError,
+    });
   } catch (error) {
     console.error('Create user error:', error);
     return res.status(500).json({ error: 'Could not create the account.' });
+  }
+};
+
+const resendStaffCredentials = async (req, res) => {
+  const id = req.body?.id;
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+  if (id != null && (!Number.isInteger(id) || id < 1 || id > 2147483647)) {
+    return res.status(400).json({ error: 'Invalid account ID.' });
+  }
+  if (id == null && (email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    return res.status(400).json({ error: 'Enter a valid email address.' });
+  }
+  try {
+    const accountId = id ?? (await pool.query(`SELECT id FROM users
+      WHERE id = ${ACCOUNT_EMAIL_ID} AND role IN ('teacher', 'coordinator')`, accountEmailParameters(email))).rows[0]?.id;
+    const recipient = accountId && await approvalLink.getApprovalRecipient(accountId);
+    const temporary = recipient?.status === 'pending_activation';
+    if (!recipient || !['teacher', 'coordinator'].includes(recipient.role) || !approvalLink.needsPasswordSetup(recipient) ||
+      (!temporary && !adminService.USER_STATUS_GROUPS.active.includes(recipient.status))) {
+      return res.status(404).json({ error: 'A sign-in email is only available for teachers and coordinators who still need to set a password.' });
+    }
+    const delivery = temporary ? await studentActivation.resendTemporaryPassword(recipient, recipient.role)
+      : await approvalLink.resendApprovalLink(recipient);
+    if (delivery.eligible === false) return res.status(409).json({ error: 'This account can no longer receive a temporary password.' });
+    if (delivery.superseded) return res.status(409).json({ error: 'The sign-in details changed during this request. Use the newest sign-in email or try again.' });
+    const { emailSent, emailError } = delivery;
+    await writeAuditLog(req, 'approval_email_resend', `Resent sign-in email for user ${recipient.id}`, '', emailSent ? 'success' : 'failed');
+    return res.json({
+      message: emailSent ? temporary
+        ? `Sign-in email sent. Use the password in the newest email within ${studentActivation.TEMPORARY_PASSWORD_TTL_HOURS} hours.`
+        : 'An email with a link to set the password was sent.'
+        : temporary ? 'The email could not be sent. The previous temporary password is unchanged.'
+          : 'The email failed to send. Try again after checking the mail settings.',
+      emailSent, emailError,
+    });
+  } catch (error) {
+    console.error('Resend staff credentials:', error.code || error.name);
+    return res.status(500).json({ error: 'Could not resend the sign-in email.' });
   }
 };
 
@@ -439,62 +502,28 @@ const disapproveStaff = async (req, res) => {
   }
 };
 
-const deleteUser = async (req, res) => {
+const archiveUser = async (req, res) => {
+  const id = Number(req.params.id);
+  const { archived } = req.body || {};
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) {
+    return res.status(400).json({ error: 'Invalid user ID.' });
+  }
+  if (typeof archived !== 'boolean') {
+    return res.status(400).json({ error: 'Choose Remove or Restore.' });
+  }
+  if (archived && id === Number(req.user.id)) {
+    return res.status(400).json({ error: 'You cannot remove your own account.' });
+  }
   try {
-    const { id } = req.params;
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      const partnerAssignments = await client.query(
-        `SELECT 1
-         FROM partner_institution_supervisor_history
-         WHERE supervisor_user_id = $1
-         LIMIT 1`,
-        [id],
-      );
-      if (partnerAssignments.rows.length > 0) {
-        await client.query('ROLLBACK');
-        return res.status(409).json({
-          error: 'This supervisor has partner institution assignment history. Deactivate or replace the supervisor through Partner Institutions instead of deleting the account.',
-        });
-      }
-      
-      // Delete from tables that reference students
-      await client.query('DELETE FROM teacher_batch_students WHERE student_id = $1', [id]);
-      await client.query('DELETE FROM deployment_request_students WHERE student_id = $1', [id]);
-      await client.query('DELETE FROM student_documents WHERE student_id IN (SELECT id FROM students WHERE user_id = $1)', [id]);
-      
-      // Delete from teacher batches and deployment requests
-      await client.query('DELETE FROM teacher_batches WHERE coordinator_id IN (SELECT id FROM coordinators WHERE user_id = $1) OR teacher_id IN (SELECT id FROM teachers WHERE user_id = $1)', [id]);
-      await client.query('DELETE FROM student_requirement_submissions WHERE student_id IN (SELECT id FROM students WHERE user_id = $1) OR reviewed_by = $1', [id]);
-      await client.query('DELETE FROM submission_logs WHERE actor_id = $1', [id]);
-      await client.query('DELETE FROM deployment_requests WHERE coordinator_id IN (SELECT id FROM coordinators WHERE user_id = $1) OR supervisor_id IN (SELECT id FROM supervisors WHERE user_id = $1)', [id]);
-      
-      // Delete from role-specific tables
-      await client.query('DELETE FROM students WHERE user_id = $1', [id]);
-      await client.query('DELETE FROM teachers WHERE user_id = $1', [id]);
-      await client.query('DELETE FROM admins WHERE user_id = $1', [id]);
-      await client.query('DELETE FROM supervisors WHERE user_id = $1', [id]);
-      await client.query('DELETE FROM coordinators WHERE user_id = $1', [id]);
-      
-      // Finally delete from users table
-      const result = await client.query('DELETE FROM users WHERE id = $1 RETURNING id', [id]);
-      if (result.rows.length === 0) {
-        await client.query('ROLLBACK');
-        return res.status(404).json({ error: 'User not found.' });
-      }
-      await client.query('COMMIT');
-      await writeAuditLog(req, 'account_deletion', `Deleted user ${id}`);
-      res.json({ message: 'User deleted.' });
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
+    const changed = await adminService.changeDirectoryUserArchive(id, archived);
+    if (changed === null) return res.status(404).json({ error: 'User not found.' });
+    if (changed) {
+      await writeAuditLog(req, archived ? 'account_archive' : 'account_restore', `${archived ? 'Archived' : 'Restored'} user ${id}`);
     }
+    const message = archived ? 'Account moved to the archive.' : 'Account restored to the directory as inactive.';
+    res.json({ message, changed });
   } catch (err) {
-    console.error('Delete user error:', err);
+    console.error('Account archive error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 };
@@ -532,6 +561,10 @@ const resetUserPassword = async (req, res) => {
   try {
     const { id } = req.params;
     const { password } = req.body || {};
+    if (password) {
+      const problem = validatePassword(password);
+      if (problem) return res.status(400).json({ error: problem });
+    }
     const result = await adminService.resetUserPassword(Number(id), password);
     if (!result) {
       return res.status(404).json({ error: 'User not found.' });
@@ -560,60 +593,58 @@ const resetUserPassword = async (req, res) => {
 // Deactivating revokes any outstanding link for the same reason as
 // disapproveStaff - resetPassword would otherwise re-approve the account.
 const updateUserStatus = async (req, res) => {
+  const id = Number(req.params.id);
+  const { status } = req.body || {};
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) {
+    return res.status(400).json({ error: 'Invalid user ID.' });
+  }
+  if (!['approved', 'disapproved'].includes(status)) {
+    return res.status(400).json({ error: 'Choose Activate or Deactivate.' });
+  }
+  if (status === 'disapproved' && id === Number(req.user.id)) {
+    return res.status(400).json({ error: 'You cannot deactivate your own account.' });
+  }
+
   try {
-    const { id } = req.params;
-    const { status } = req.body || {};
-    if (!status) {
-      return res.status(400).json({ error: 'Status is required.' });
+    const transition = await adminService.changeDirectoryUserStatus(id, status);
+    if (!transition) return res.status(404).json({ error: 'User not found.' });
+    if (transition.archived) return res.status(409).json({ error: 'Restore this account from the archive before changing its access.' });
+    const { user, changed } = transition;
+
+    if (!changed) {
+      const message = user.status === 'pending_activation' ? 'Account is already awaiting activation.'
+        : status === 'approved' ? 'Account is already active.' : 'Account is already inactive.';
+      return res.json({ message, user, changed });
     }
-    const currentUser = await adminService.getUserById(Number(id));
-    if (!currentUser) return res.status(404).json({ error: 'User not found.' });
-    if (status === 'approved' && currentUser.role === 'student') {
-      const activationMarker = await pool.query(
-        `SELECT temporary_password_expires_at
-         FROM users
-         WHERE id = $1 AND role = 'student'`,
-        [id],
-      );
-      if (activationMarker.rows[0]?.temporary_password_expires_at) {
-        const pendingActivation = await pool.query(
-          `UPDATE users
-           SET status = 'pending_activation', updated_at = CURRENT_TIMESTAMP
-           WHERE id = $1 AND role = 'student' AND temporary_password_expires_at IS NOT NULL
-           RETURNING id`,
-          [id],
-        );
-        if (pendingActivation.rows.length === 0) {
-          return res.status(409).json({ error: 'Student activation state changed. Refresh and try again.' });
-        }
-        const activation = await studentActivation.resendTemporaryPassword(currentUser);
-        if (!activation.eligible) {
-          return res.status(409).json({ error: 'Student account is no longer awaiting activation.' });
-        }
-        await writeAuditLog(
-          req,
-          'account_activation',
-          `Reissued temporary student credentials to ${currentUser.email}`,
-          '',
-          activation.emailSent ? 'success' : 'failed',
-        );
-        return res.json({
-          message: activation.emailSent
-            ? `Student must complete activation. New temporary credentials were emailed and are valid for ${studentActivation.TEMPORARY_PASSWORD_TTL_HOURS} hours.`
-            : `Student must complete activation. The temporary password was rotated, but the email failed. ${activation.emailError || 'Resend credentials after checking mail settings.'}`,
-          emailSent: activation.emailSent,
-          emailError: activation.emailError,
-          user: { id: currentUser.id, status: 'pending_activation' },
-        });
+    const action = status === 'approved' ? 'account_activation' : 'account_rejection';
+    await writeAuditLog(req, action, `Set user ${id} status to ${user.status}`);
+
+    if (status === 'approved' && ['teacher', 'coordinator'].includes(user.role)) {
+      if (user.status === 'pending_activation') {
+        return res.json({ message: 'The user still needs to set a password. Resend their sign-in email from Upload Users.', user, changed });
       }
+      const recipient = await approvalLink.getApprovalRecipient(id);
+      const message = approvalLink.needsPasswordSetup(recipient)
+        ? 'Account enabled. Send the password setup email from Upload Users.'
+        : 'Account activated.';
+      return res.json({ message, user, changed });
     }
 
-    const user = await adminService.updateUser(Number(id), { status });
-    if (!user) {
-      return res.status(404).json({ error: 'User not found.' });
+    if (user.status === 'pending_activation') {
+      const names = await loadRoleNames(id, user.role);
+      const activation = await studentActivation.resendTemporaryPassword({ ...user, ...names }, user.role);
+      if (!activation.eligible) {
+        return res.status(409).json({ error: 'Account is no longer awaiting activation. Refresh and try again.' });
+      }
+      return res.json({
+        message: activation.emailSent
+          ? `Account holder must complete activation. New temporary credentials were emailed and are valid for ${studentActivation.TEMPORARY_PASSWORD_TTL_HOURS} hours.`
+          : `Account holder must complete activation. The email failed to send. ${activation.emailError || 'Use Resend credentials to try again.'}`,
+        emailSent: activation.emailSent,
+        emailError: activation.emailError,
+        user,
+      });
     }
-    const action = status === 'approved' ? 'account_activation' : status === 'disapproved' ? 'account_rejection' : 'account_status_change';
-    await writeAuditLog(req, action, `Set user ${id} status to ${status}`);
 
     let emailSent = null;
     let emailError = null;
@@ -630,8 +661,6 @@ const updateUserStatus = async (req, res) => {
         recipient.last_name = recipient.last_name || user.last_name || '';
       }
       ({ emailSent, emailError } = await approvalLink.issueAndEmailApprovalLink(recipient));
-    } else if (status === 'disapproved') {
-      await approvalLink.revokeApprovalTokens(user.id);
     }
 
     const roleLabel = ROLE_LABELS[user.role] || 'Account';
@@ -641,7 +670,7 @@ const updateUserStatus = async (req, res) => {
           ? emailSent
             ? `${roleLabel} approved. Approval email sent.`
             : `${roleLabel} approved, but the email failed to send. ${emailError || 'Use Resend link to try again.'}`
-          : `User status updated to ${status}.`,
+          : 'Account deactivated.',
       emailSent,
       emailError,
       user,
@@ -662,19 +691,22 @@ const resendApprovalLink = async (req, res) => {
       return res.status(404).json({ error: 'User not found.' });
     }
 
-    const awaitingStudentActivation = recipient.role === 'student' && recipient.status === 'pending_activation';
-    if (req.body?.temporaryCredentials === true && !awaitingStudentActivation) {
-      return res.status(409).json({ error: 'Student account is no longer awaiting activation.' });
+    if (['teacher', 'coordinator'].includes(recipient.role)) {
+      return res.status(409).json({ error: 'Resend staff sign-in emails from Upload Users.' });
     }
-    if (awaitingStudentActivation) {
-      const activation = await studentActivation.resendTemporaryPassword(recipient);
+    const awaitingActivation = studentActivation.supportsTemporaryActivation(recipient.role) && recipient.status === 'pending_activation';
+    if (req.body?.temporaryCredentials === true && !awaitingActivation) {
+      return res.status(409).json({ error: 'Account is no longer awaiting activation.' });
+    }
+    if (awaitingActivation) {
+      const activation = await studentActivation.resendTemporaryPassword(recipient, recipient.role);
       if (!activation.eligible) {
-        return res.status(409).json({ error: 'Student account is no longer awaiting activation.' });
+        return res.status(409).json({ error: 'Account is no longer awaiting activation.' });
       }
       await writeAuditLog(
         req,
         'approval_email_resend',
-        `Resent temporary student credentials to ${recipient.email}`,
+        `Resent temporary credentials to ${recipient.email}`,
         '',
         activation.emailSent ? 'success' : 'failed',
       );
@@ -687,18 +719,21 @@ const resendApprovalLink = async (req, res) => {
       });
     }
 
-    const { emailSent, emailError } = await approvalLink.resendApprovalLink(recipient);
+    if (!adminService.USER_STATUS_GROUPS.active.includes(recipient.status)) {
+      return res.status(409).json({ error: 'Activate this account before resending the approval email.' });
+    }
+    const { emailSent, emailError, linkSent } = await approvalLink.resendApprovalLink(recipient);
     await writeAuditLog(
       req,
       'approval_email_resend',
-      `Resent set-password link to ${recipient.email}`,
+      `Resent approval email to ${recipient.email}`,
       '',
       emailSent ? 'success' : 'failed',
     );
 
     res.json({
       message: emailSent
-        ? 'Set-your-password link emailed.'
+        ? linkSent ? 'Set-your-password link emailed.' : 'Approval email sent.'
         : `The email failed to send. ${emailError || 'Check the mail settings and try again.'}`,
       emailSent,
       emailError,
@@ -1322,14 +1357,17 @@ const getArchivePeriod = async (req, res) => {
 
 module.exports = {
   getAllUsers,
+  exportUsers,
+  getStaffUploadAccounts,
   getUserDirectorySummary,
   getCoordinators,
   getUsersByStatus,
   createAdmin,
   createUser,
+  resendStaffCredentials,
   approveStaff,
   disapproveStaff,
-  deleteUser,
+  archiveUser,
   getUserById,
   updateUser,
   updateUserStatus,

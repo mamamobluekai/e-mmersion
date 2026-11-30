@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const { test } = require('node:test');
-const { readFileSync } = require('node:fs');
+const { readFileSync, writeFileSync, rmSync } = require('node:fs');
 const { join } = require('node:path');
 const { Writable } = require('node:stream');
 
@@ -23,11 +23,14 @@ const { loadExcludedDates } = require('../utils/immersionDays');
 const { initializeSocket, getIO } = require('../sockets');
 const { getPreImmersion } = require('../services/studentJourney.service');
 const { archivePeriod } = require('../services/periodArchive.service');
+const { changeSupervisorArchive } = require('../services/supervisorBatchArchive.service');
+const { changeFinishedRecords, listFinishedRecords } = require('../services/teacherFinishedRecords.service');
 const { getPeriodAnalytics } = require('../services/adminOverview.service');
 const { io: connectSocket } = require('../../client/node_modules/socket.io-client');
 const xlsx = require('xlsx');
 const mailer = require('../utils/mailer');
 const { getActiveDocumentTypes } = require('../controllers/coordinatorControllers/regexes/requirementsHelpers');
+const { globalLimiter, writeLimiter } = require('../middleware/rateLimiters');
 
 test('bilateral deployment agreement, roster, attendance, and role scope', async () => {
   const app = require('../app');
@@ -40,6 +43,8 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
   const cookie = health.headers.getSetCookie().find((value) => value.startsWith('csrfToken=')).split(';')[0];
   const csrf = cookie.slice('csrfToken='.length);
   const tag = randomUUID();
+  const finishedFileName = `finished-record-${tag}.txt`;
+  const finishedFilePath = join(__dirname, '../uploads/requirements', finishedFileName);
   const today = nowInManilaDateOnly();
   const seventh = dateAfter(today, 7);
   const prefix = '/partner-deployments';
@@ -53,6 +58,9 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
   async function user(role, alias, period) {
     const account = await query(`INSERT INTO users (email,password,role,status,terms_accepted,immersion_period_id)
       VALUES ($1,'test-only',$2,'approved',true,$3) RETURNING id, email, role`, [`${alias}-${tag}@example.test`, role, period]);
+    return withSession(account);
+  }
+  async function withSession(account) {
     const deviceId = randomUUID();
     const sid = randomUUID();
     await query("INSERT INTO account_devices (id, user_id, registration_hash, info) VALUES ($1::uuid, $2, $1::uuid::text, '{}')",
@@ -244,6 +252,54 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     assert.equal((await call(outsider, profiles, 'GET', undefined, 200, 'supervisor')).institution, null);
     const workplaceDetails = { workplace_website: 'https://example.test', immersion_notes: 'Bring your work log.' };
     const workplacePath = `${profiles}/institutions/${partner.id}`;
+    const coverPath = workplacePath + '/cover';
+    const coverStorage = require('../db/cloudinary').uploader;
+    const originalCoverUpload = coverStorage.upload_stream;
+    const originalCoverDestroy = coverStorage.destroy;
+    const coverIds = [];
+    const discardedCovers = [];
+    let rejectCover = false;
+    coverStorage.upload_stream = ({ public_id }, callback) => new Writable({
+      write(chunk, encoding, done) { done(); },
+      final(done) {
+        coverIds.push(public_id);
+        callback(rejectCover ? new Error('Image rejected') : null, { secure_url: `https://res.cloudinary.com/fixture/image/upload/${public_id}.jpg` });
+        done();
+      },
+    });
+    coverStorage.destroy = async (id) => { discardedCovers.push(id); };
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS2kAAAAASUVORK5CYII=', 'base64');
+    async function sendCover(actor, expected, bytes = image) {
+      const body = new FormData();
+      body.append('cover', new Blob([bytes], { type: 'image/png' }), 'cover.png');
+      const response = await fetch(`${base}/supervisor${coverPath}`, { method: 'PUT', body,
+        headers: { Authorization: `Bearer ${generateAccessToken(actor)}`, Cookie: cookie, 'X-CSRF-Token': csrf } });
+      const data = await response.json();
+      assert.equal(response.status, expected, JSON.stringify(data));
+      return data;
+    }
+    try {
+      assert.equal(initialProfiles.institution.cover_photo_url, null);
+      await sendCover(school, 403);
+      await sendCover(outsider, 404);
+      await sendCover(host, 400, Buffer.from('not an image'));
+      await sendCover(host, 413, Buffer.alloc(5 * 1024 * 1024 + 1));
+      assert.deepEqual(coverIds, []);
+      const firstCover = (await sendCover(host, 200)).institution;
+      assert.equal((await call(host, profiles)).institution.cover_photo_url, firstCover.cover_photo_url);
+      assert.equal((await call(school, '/partner-institutions')).institutions.find(({ id }) => id === partner.id).cover_photo_url,
+        firstCover.cover_photo_url);
+      rejectCover = true;
+      await sendCover(host, 502);
+      assert.equal((await call(host, profiles)).institution.cover_photo_url, firstCover.cover_photo_url);
+      rejectCover = false;
+      const replacement = (await sendCover(host, 200)).institution;
+      assert.notEqual(replacement.cover_photo_url, firstCover.cover_photo_url);
+      assert.deepEqual(discardedCovers, [coverIds[0]]);
+    } finally {
+      coverStorage.upload_stream = originalCoverUpload;
+      coverStorage.destroy = originalCoverDestroy;
+    }
     await call(outsider, workplacePath, 'PUT', workplaceDetails, 404, 'supervisor');
     await call(host, workplacePath, 'PUT', { ...workplaceDetails, workplace_website: 'ftp://example.test' }, 400, 'supervisor');
     await call(host, workplacePath, 'PUT', { name: empty.name.toUpperCase() }, 409, 'supervisor');
@@ -424,7 +480,9 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     result = await read(school, draft);
     assert.equal(result.request.teacher_batch_id, null);
     assert.equal(includesPartner(await stagePartners('approved')), false);
-    assert.equal((await call(studentsById.get(eligible[0]), '/placement/me')).assignment.status, 'pending');
+    const pendingPlacement = await call(studentsById.get(eligible[0]), '/placement/me');
+    assert.equal(pendingPlacement.assignment.status, 'pending');
+    assert.equal(pendingPlacement.assignment.cover_photo_url, persistedProfiles.institution.cover_photo_url);
     await amend(outsider, draft, 'review-students', { revision: 8, decisions: [{ student_id: eligible[0], status: 'accepted' }] }, 404);
     await amend(host, draft, 'review-students', { revision: 8, decisions: [{ student_id: eligible[0], status: 'accepted' }] });
     result = await read(school, draft);
@@ -462,10 +520,12 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     assert.equal((await call(teacherAccount, '/teacher-batches/me', 'GET', undefined, 200, 'coordinator')).batches[0].id, batch);
     const teacherInstitutions = (await call(teacherAccount, '/teacher-partner-institutions/me', 'GET', undefined, 200, 'coordinator')).institutions;
     assert.equal(teacherInstitutions.find(({ id }) => id === partner.id).supervisor_name, 'Supervisor Test');
+    assert.equal(teacherInstitutions.find(({ id }) => id === partner.id).cover_photo_url, persistedProfiles.institution.cover_photo_url);
     await query("UPDATE supervisors SET designation = 'Training Officer', department = 'Operations' WHERE user_id = $1", [host.id]);
     await query("UPDATE users SET phone = '+63 912 345 6789' WHERE id = $1", [host.id]);
     const teacherPartnerDetails = await teacherPartner(teacherAccount);
     assert.equal(teacherPartnerDetails.institution.name, tag);
+    assert.equal(teacherPartnerDetails.institution.cover_photo_url, persistedProfiles.institution.cover_photo_url);
     assert.deepEqual(teacherPartnerDetails.students.map(({ student_id, batch_id }) => [student_id, batch_id]), [[eligible[0], batch]]);
     assert.deepEqual(teacherPartnerDetails.deployments.map(({ batch_id, supervisor_id, start_date, student_count }) =>
       [batch_id, supervisor_id, start_date, student_count]), [[batch, host.id, weekdays[0], 1]]);
@@ -695,6 +755,7 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     await require('../middleware/rateLimiters').globalLimiter.resetKey('127.0.0.1');
     const { institutions: reportInstitutions } = await read(host, '/partner-institutions');
     assert.deepEqual(reportInstitutions.map(({ id }) => id), [partner.id]);
+    assert.equal(reportInstitutions[0].cover_photo_url, persistedProfiles.institution.cover_photo_url);
     const institutionRoster = `/partner-institutions/${partner.id}/students`;
     assert.deepEqual((await read(host, institutionRoster)).students.map(({ student_id }) => student_id), [eligible[0]]);
     assert.deepEqual((await read(outsider, institutionRoster)).students, []);
@@ -768,10 +829,13 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     await call(outsideTeacherAccount, '/teacher-batches/' + batch + '/students', 'GET', undefined, 403, 'coordinator');
     const placement = (await call(student, '/placement/me')).placement;
     assert.ok(placement.approval_date);
+    assert.equal(placement.cover_photo_url, persistedProfiles.institution.cover_photo_url);
     assert.deepEqual(placement.attendance_dates, weekdays.slice(0, 10));
     assert.equal(placement.instructions, 'Report to reception');
     assert.equal(placement.teachers.length, 2);
-    assert.equal((await call(studentsById.get(eligible[1]), '/placement/me')).placement, null);
+    const unrelatedPlacement = await call(studentsById.get(eligible[1]), '/placement/me');
+    assert.equal(unrelatedPlacement.placement, null);
+    assert.equal(unrelatedPlacement.assignment?.cover_photo_url ?? null, null);
     assert.deepEqual((await getStudentSchedules(eligible[0]))[0].attendance_dates.split(','), weekdays.slice(0, 10));
     const alternatePartner = await query("INSERT INTO partner_institutions (name,address) VALUES ($1,'Main office') RETURNING id", [`${tag} Alternate`]);
     const nextPartner = await query("INSERT INTO partner_institutions (name,address) VALUES ($1,'Main office') RETURNING id", [`${tag} Next`]);
@@ -909,6 +973,13 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     await query('UPDATE partner_institutions SET is_active = true WHERE id = $1', [nextPartner.id]);
     const { batch: secondBatch } = await call(school, prefix + '/batches', 'POST', secondSelection);
     assert.equal(secondBatch.name, 'BATCH - 2');
+    const { batches: hostDeployments } = await call(host, '/batches?include_students=false');
+    const { batches: nextHostDeployments } = await call(nextHost, '/batches?include_students=false');
+    assert.ok(hostDeployments.some(({ coordinator_batch_id, batch_number }) =>
+      coordinator_batch_id === firstBatch.id && batch_number === 1));
+    assert.ok(nextHostDeployments.some(({ coordinator_batch_id, batch_number, partner_request_id }) =>
+      coordinator_batch_id === secondBatch.id && batch_number === 2 && partner_request_id === reviewed.request.id));
+    assert.ok(hostDeployments.every(({ coordinator_batch_id }) => coordinator_batch_id !== secondBatch.id));
     // Migration 047 grouped earlier deployments without a batch creation key.
     const backfilledBatch = await query(`INSERT INTO coordinator_deployment_batches (coordinator_id, batch_number)
       VALUES ($1, 3) RETURNING id`, [school.id]);
@@ -942,6 +1013,19 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       assert.deepEqual(new Set(sharedPartnerDetails.supervisors.map(({ id }) => id)), new Set([host.id, outsider.id]));
       assert.deepEqual(new Set(sharedPartnerDetails.deployments.map(({ supervisor_id }) => supervisor_id)), new Set([host.id, outsider.id]));
       const otherBatch = sharedPartnerDetails.deployments.find(({ supervisor_id }) => supervisor_id === outsider.id).batch_id;
+      const filteredRoster = await call(secondTeacherAccount, `${institutionRoster}?view=roster&placementIds=${otherBatch}`,
+        'GET', undefined, 200, 'coordinator');
+      assert.deepEqual(filteredRoster.students.map(({ student_id }) => student_id), [eligible[2]]);
+      await call(teacherAccount, `${overviewPath}?placementIds=${otherBatch}`, 'GET', undefined, 403, 'coordinator');
+      const filteredOverview = await call(secondTeacherAccount, `${overviewPath}?placementIds=${otherBatch}`,
+        'GET', undefined, 200, 'coordinator');
+      assert.equal(filteredOverview.student_count, 1);
+      const filteredPartner = await call(secondTeacherAccount, `${teacherPartnerPath}?placementIds=${otherBatch}`,
+        'GET', undefined, 200, 'coordinator');
+      assert.deepEqual(filteredPartner.deployments.map(({ batch_id }) => batch_id), [otherBatch]);
+      const filteredGrades = await call(secondTeacherAccount, `/teacher/my-batch?placementIds=${otherBatch}`,
+        'GET', undefined, 200, 'evaluation');
+      assert.deepEqual(filteredGrades.groups.map(({ batch_id }) => batch_id), [otherBatch]);
       assert.deepEqual((await documentation(secondTeacherAccount, `${documentationSummary}?batchId=${otherBatch}`)).students
         .map(({ student_id }) => student_id), [eligible[2]]);
       await documentation(teacherAccount, `${documentationSummary}?batchId=${otherBatch}`, 'GET', undefined, 403);
@@ -1032,7 +1116,7 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     });
     await evaluationApi(host, '/criteria', 'PUT', { criteria: criteriaDraft, criteriaVersion: originalCriteria.criteria_version }, 409);
     const scores = {
-      [cooperation.id]: { indicators: [5, 'N/A'] },
+      [cooperation.id]: { indicators: [5, 4] },
       [workQuality.id]: { indicators: [3] },
     };
     const evaluationPayload = { batchId: batch, studentId: eligible[0], partnerInstitutionId: partner.id,
@@ -1060,6 +1144,119 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     await query(`INSERT INTO student_attendance (student_id, teacher_batch_id, date, status, check_in_time, check_out_time)
       SELECT $1, $2, day, 'checked_out', day + time '08:00', day + time '17:00' FROM unnest($3::date[]) day`,
     [eligible[0], batch, historicalDays]);
+    const monitor = prefix + '/monitoring';
+    const monitoringDetail = `${monitor}/${batch}/students/${eligible[0]}`;
+    const monitoringRoster = await call(school, `${monitor}?batchId=${batch}&search=student%200`);
+    assert.equal(monitoringRoster.total, 1);
+    assert.ok(monitoringRoster.deployments.some(({ batch_id }) => batch_id === batch));
+    const [monitoredStudent] = monitoringRoster.students;
+    assert.equal(monitoredStudent.student_id, eligible[0]);
+    assert.equal(monitoredStudent.partner_name, tag);
+    assert.equal(monitoredStudent.user_id, undefined);
+    assert.equal(monitoredStudent.attendance.completed, 10);
+    assert.equal(monitoredStudent.days, undefined);
+    assert.equal((await call(school, `${monitor}?batchId=${batch}&search=student%200&page=2`)).students.length, 0);
+    const forPartner = await call(school, `${monitor}?partnerId=${nextPartner.id}`);
+    assert.deepEqual(new Set(forPartner.students.map(({ student_id }) => student_id)), new Set([eligible[1], eligible[3]]));
+    assert.ok(forPartner.students.every(({ partner_id }) => partner_id === nextPartner.id));
+    assert.equal((await call(school, `${monitor}?partnerId=${nextPartner.id}&batchId=${batch}`)).total, 0);
+    await call(school, `${monitor}?partnerId=invalid`, 'GET', undefined, 400);
+
+    async function readSpreadsheet(actor, path, filename, params, format) {
+      const exportQuery = new URLSearchParams({ ...params, format });
+      const response = await fetch(`${base}${path}?${exportQuery}`, {
+        headers: { Authorization: `Bearer ${generateAccessToken(actor)}` },
+      });
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type'), format === 'xlsx' ? /spreadsheetml\.sheet/ : /^text\/csv/);
+      assert.match(response.headers.get('content-disposition'), new RegExp(`${filename}-.*\\.${format}`));
+      assert.equal(response.headers.get('cache-control'), 'private, no-store');
+      const workbook = xlsx.read(Buffer.from(await response.arrayBuffer()));
+      return xlsx.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
+    }
+    const progressExport = (actor, params, format) =>
+      readSpreadsheet(actor, `/coordinator${monitor}/export`, 'deployed-student-progress', params, format);
+    const [studentExport, ...otherStudents] = await progressExport(school, {
+      partnerId: partner.id, batchId: batch, search: 'student 0', page: 2,
+    }, 'xlsx');
+    assert.deepEqual(otherStudents, []);
+    assert.equal(studentExport.Student, monitoredStudent.student_name);
+    assert.equal(studentExport['Partner Institution'], tag);
+    assert.equal(studentExport['Hours Credited'], monitoredStudent.hours.credited);
+    assert.equal(studentExport['Placement Status'], monitoredStudent.placement_status);
+    assert.equal(studentExport['Attendance Days Completed'], 10);
+    const partnerExport = await progressExport(school, { partnerId: nextPartner.id }, 'csv');
+    assert.equal(partnerExport.length, forPartner.total);
+    assert.ok(partnerExport.every((row) => row['Partner Institution'] === forPartner.students[0].partner_name));
+    assert.deepEqual(await progressExport(outsideSchool, { partnerId: nextPartner.id }, 'csv'), []);
+    await call(host, `${monitor}/export?format=xlsx`, 'GET', undefined, 403, 'coordinator');
+    await call(school, `${monitor}/export?format=pdf`, 'GET', undefined, 400);
+
+    assert.deepEqual((await call(outsideSchool, monitor)).students, []);
+    await call(outsideSchool, monitoringDetail, 'GET', undefined, 404);
+    await call(host, monitor, 'GET', undefined, 403, 'coordinator');
+    const { student: monitoredDetail } = await call(school, monitoringDetail);
+    const { student: supervisorDetail } = await call(host, `/students/${eligible[0]}/progress?batch_id=${batch}`);
+    assert.deepEqual(monitoredDetail.hours, supervisorDetail.hours);
+    assert.deepEqual(monitoredDetail.days, supervisorDetail.days);
+    assert.deepEqual(monitoredDetail.days.map(({ date }) => date), historicalDays);
+    assert.deepEqual(monitoredDetail.documentation, supervisorDetail.documentation);
+    assert.ok(monitoredDetail.requirements.checklist.length > 0);
+    await require('../middleware/rateLimiters').globalLimiter.resetKey('127.0.0.1');
+    const completionPath = '/completion';
+    const completionList = (actor, query = '') => call(actor, completionPath + query, 'GET', undefined, 200, 'evaluation');
+    const completionFor = async (actor) => (await completionList(actor))
+      .students.find(({ student_id }) => student_id === eligible[0]);
+    const completionExport = (actor, status, format, filters = {}) => readSpreadsheet(actor, '/evaluation/completion',
+      'student-completion', { search: ' Student 0 ', status, page: 2, ...filters }, format);
+    const beforeEvaluation = await completionFor(school);
+    assert.equal(beforeEvaluation.requirements.complete, true);
+    assert.equal(beforeEvaluation.hoursComplete, true);
+    assert.deepEqual(beforeEvaluation.documentation, monitoredDetail.documentation);
+    assert.equal(beforeEvaluation.evaluated, false);
+    assert.equal(beforeEvaluation.complete, false);
+    assert.equal(beforeEvaluation.partner_id, partner.id);
+    assert.equal(beforeEvaluation.batch_name, replacementBatch.name);
+    assert.equal(beforeEvaluation.coordinator_batch_id, replacementBatch.id);
+    const groupedRoster = await completionList(school, `?coordinatorBatchId=${secondBatch.id}`);
+    assert.deepEqual(new Set(groupedRoster.students.map(({ student_id }) => student_id)), new Set(eligible.slice(1)));
+    const partnerRoster = await completionList(school, `?coordinatorBatchId=${secondBatch.id}&partnerId=${nextPartner.id}`);
+    assert.deepEqual(new Set(partnerRoster.students.map(({ student_id }) => student_id)), new Set([eligible[1], eligible[3]]));
+    assert.equal((await completionList(school, `?batchId=${batch}&partnerId=${partner.id}`)).students[0].student_id, eligible[0]);
+    assert.deepEqual((await completionList(school, `?coordinatorBatchId=${secondBatch.id}&partnerId=${partner.id}`)).students, []);
+    const secondPlacement = (await read(school, next)).request.teacher_batch_id;
+    await query(`INSERT INTO teacher_batch_students (teacher_batch_id, student_id, deployment_started_on, assigned_at)
+      VALUES ($1, $2, $3, now() + interval '1 minute')`, [secondPlacement, eligible[0], today]);
+    try {
+      assert.equal((await completionFor(school)).batch_id, secondPlacement);
+      const earlierPlacement = await completionList(school, `?coordinatorBatchId=${replacementBatch.id}`);
+      assert.equal(earlierPlacement.students.find(({ student_id }) => student_id === eligible[0])?.batch_id, batch);
+    } finally {
+      await query('DELETE FROM teacher_batch_students WHERE teacher_batch_id = $1 AND student_id = $2',
+        [secondPlacement, eligible[0]]);
+    }
+    const csvFilters = { partnerId: partner.id, coordinatorBatchId: replacementBatch.id };
+    const [incompleteExport, ...extraIncomplete] = await completionExport(school, 'incomplete', 'csv', csvFilters);
+    assert.deepEqual(extraIncomplete, []);
+    assert.equal(incompleteExport.Student, beforeEvaluation.student_name);
+    assert.equal(incompleteExport.Batch, replacementBatch.name);
+    assert.equal(incompleteExport['Partner Institution'], tag);
+    assert.equal(incompleteExport['Documentation Reviewed'], beforeEvaluation.documentation.completed);
+    assert.equal(incompleteExport['Documentation Expected'], beforeEvaluation.documentation.total);
+    assert.equal(incompleteExport['Supervisor Evaluation'], 'Pending');
+    assert.equal(incompleteExport['Overall Status'], 'Incomplete');
+    assert.deepEqual(await completionExport(school, 'complete', 'xlsx'), []);
+    assert.deepEqual(await completionExport(school, 'incomplete', 'csv', { ...csvFilters, partnerId: nextPartner.id }), []);
+    for (const actor of [outsideSchool, outsideTeacherAccount, outsider]) {
+      assert.equal(await completionFor(actor), undefined);
+    }
+    await call(student, completionPath, 'GET', undefined, 403, 'evaluation');
+    await call(student, `${completionPath}?format=csv`, 'GET', undefined, 403, 'evaluation');
+    await call(school, `${completionPath}?format=xlsx&status=unknown`, 'GET', undefined, 400, 'evaluation');
+    await call(school, `${completionPath}?format=pdf`, 'GET', undefined, 400, 'evaluation');
+    await call(school, `${completionPath}?format=csv&partnerId=invalid`, 'GET', undefined, 400, 'evaluation');
+    await call(school, `${completionPath}?coordinatorBatchId=0`, 'GET', undefined, 400, 'evaluation');
+
     assert.equal((await evaluationApi(host, '/my-students')).students.find(({ student_id }) => student_id === eligible[0]).attendance_days, 10);
     await evaluationApi(host, '/submit', 'POST', { ...evaluationPayload, criteriaVersion: undefined }, 409);
     await evaluationApi(host, '/submit', 'POST', { ...evaluationPayload, categoryScores: {} }, 400);
@@ -1067,12 +1264,208 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       ...evaluationPayload, categoryScores: { ...scores, [workQuality.id]: { indicators: [6] } },
     }, 400);
     await evaluationApi(host, '/submit', 'POST', {
-      ...evaluationPayload, categoryScores: { [cooperation.id]: { indicators: ['N/A', 'N/A'] }, [workQuality.id]: { indicators: ['N/A'] } },
+      ...evaluationPayload, categoryScores: { ...scores, [cooperation.id]: { indicators: [5, 'N/A'] } },
     }, 400);
     const { evaluation: createdEvaluation } = await evaluationApi(host, '/submit', 'POST', evaluationPayload, 201);
     assert.equal(Number(createdEvaluation.overall_percentage), 80);
-    assert.deepEqual(createdEvaluation.category_scores[0].ratings, [5, 'N/A']);
+    assert.deepEqual(createdEvaluation.category_scores[0].ratings, [5, 4]);
     assert.deepEqual(createdEvaluation.category_scores[0].indicator_labels, cooperation.indicators);
+    for (const actor of [school, host, teacherAccount, secondTeacherAccount]) {
+      const completed = await completionFor(actor);
+      assert.equal(completed.evaluated, true);
+      assert.equal(completed.complete, true);
+      assert.equal(completed.user_id, undefined);
+      const [exported, ...extraComplete] = await completionExport(actor, 'complete', 'xlsx', { partnerId: partner.id, batchId: batch });
+      assert.deepEqual(extraComplete, []);
+      assert.equal(exported.Student, completed.student_name);
+      assert.equal(exported['Hours Credited'], completed.hours.credited);
+      assert.equal(exported['Requirements Status'], 'Approved');
+      assert.equal(exported['Documentation Reviewed'], completed.documentation.completed);
+      assert.equal(exported['Documentation Expected'], completed.documentation.total);
+      assert.equal(exported['Supervisor Evaluation'], 'Evaluated');
+      assert.equal(exported['Overall Status'], 'Complete');
+    }
+    assert.deepEqual(await completionExport(outsideSchool, 'complete', 'xlsx'), []);
+    const finishedRecordsPath = '/teacher/finished-records';
+    const finishedKey = `${eligible[0]}:${period.id}`;
+    const finishedAction = { action: 'archive', keys: [finishedKey], year: 'test' };
+    const finishedDetailsPath = `${finishedRecordsPath}/${encodeURIComponent(finishedKey)}`;
+    const ownerSubmissionList = () => call(teacherAccount, '/submissions?status=Approved', 'GET', undefined, 200, 'coordinator');
+    const ownerIntake = () => call(teacherAccount, '/students/pending', 'GET', undefined, 200, 'coordinator');
+    await query('UPDATE students SET intake_teacher_id = $2, uploaded_by_teacher_id = $2 WHERE id = $1', [eligible[0], teacherAccount.id]);
+    await query('UPDATE student_requirement_submissions SET reviewed_at = now() WHERE student_id = $1', [eligible[0]]);
+    const fileType = (await getActiveDocumentTypes(pool)).find(({ input_type }) => input_type === 'file');
+    const document = await query(`INSERT INTO student_documents
+      (submission_id, student_id, document_type_id, original_name, file_path)
+      SELECT id, student_id, $2, $3, $4 FROM student_requirement_submissions WHERE student_id = $1 RETURNING id`,
+    [eligible[0], fileType.id, finishedFileName, `/uploads/requirements/${finishedFileName}`]);
+    writeFileSync(finishedFilePath, 'archived requirement fixture');
+    const finishedDownloadPath = `${finishedDetailsPath}/files/${document.id}`;
+    // Verify the coordinator's working views against the same archive record.
+    await globalLimiter.resetKey('127.0.0.1');
+    await writeLimiter.resetKey('127.0.0.1');
+    const coordinatorArchivePath = '/immersion-archive';
+    const coordinatorStudentAction = { ...finishedAction, kind: 'student' };
+    const coordinatorStudentHistory = `${coordinatorArchivePath}/students/${encodeURIComponent(finishedKey)}`;
+    const coordinatorFilePath = `${coordinatorStudentHistory}/files/${document.id}`;
+    const coordinatorArchive = () => call(school, coordinatorArchivePath);
+    const coordinatorArchiveChange = (selection, expected = 200) => call(school, coordinatorArchivePath, 'POST', selection, expected);
+    const coordinatorStudentVisible = async () => (await call(school, '/students/all')).students.some(({ id }) => id === student.id);
+    assert.ok((await coordinatorArchive()).students.some(({ key }) => key === finishedKey));
+    assert.ok(!(await call(outsideSchool, coordinatorArchivePath)).students.some(({ key }) => key === finishedKey));
+    await call(teacherAccount, coordinatorArchivePath, 'GET', undefined, 403, 'coordinator');
+    await coordinatorArchiveChange({ ...coordinatorStudentAction, keys: [finishedKey, `${eligible[1]}:${period.id}`] }, 409);
+    assert.ok(await coordinatorStudentVisible());
+    await coordinatorArchiveChange(coordinatorStudentAction);
+    assert.equal(await coordinatorStudentVisible(), false);
+    assert.ok(!(await call(school, '/submissions')).submissions.some(({ student_id }) => student_id === eligible[0]));
+    await call(school, `/requirements/${eligible[0]}`, 'GET', undefined, 404);
+    await call(school, monitoringDetail, 'GET', undefined, 404);
+    assert.equal(await completionFor(school), undefined);
+    assert.equal((await completionFor(teacherAccount)).complete, true);
+    assert.equal((await completionFor(host)).complete, true);
+    const coordinatorSaved = await call(school, coordinatorStudentHistory);
+    assert.ok(coordinatorSaved.checklist.some(({ status }) => status === 'APPROVED'));
+    assert.ok(coordinatorSaved.progress.days.length > 0);
+    const coordinatorFile = await fetch(`${base}/coordinator${coordinatorFilePath}`,
+      { headers: { Authorization: `Bearer ${generateAccessToken(school)}` } });
+    assert.equal(coordinatorFile.status, 200);
+    assert.equal(await coordinatorFile.text(), 'archived requirement fixture');
+    await call(outsideSchool, coordinatorStudentHistory, 'GET', undefined, 404);
+    await call(outsideSchool, coordinatorFilePath, 'GET', undefined, 404);
+    await call(outsideSchool, coordinatorArchivePath, 'POST', { ...coordinatorStudentAction, action: 'restore' }, 404);
+    await call(outsideSchool, coordinatorArchivePath, 'POST', coordinatorStudentAction, 409);
+
+    const coordinatorBatchKey = `${replacementBatch.id}:${period.id}`;
+    const coordinatorBatchAction = { action: 'archive', kind: 'batch', year: 'test', keys: [coordinatorBatchKey], members: [finishedKey] };
+    assert.equal((await coordinatorArchive()).batches.find(({ key }) => key === coordinatorBatchKey).eligible, false);
+    await coordinatorArchiveChange(coordinatorBatchAction, 409);
+    const archiveScheduleFixture = await query('SELECT confirmed_schedule FROM deployment_requests WHERE id = $1', [regrouped.id]);
+    const closedDays = historicalDays.map((date) => dateAfter(date, -1));
+    try {
+      await query('UPDATE deployment_requests SET confirmed_schedule = $2 WHERE id = $1', [regrouped.id,
+        { ...archiveScheduleFixture.confirmed_schedule, start: closedDays[0], end: closedDays.at(-1), dates: closedDays }]);
+      await query('UPDATE teacher_batch_students SET deployment_started_on = $3 WHERE teacher_batch_id = $1 AND student_id = $2',
+        [batch, eligible[0], closedDays[0]]);
+      await query(`INSERT INTO student_attendance (student_id, teacher_batch_id, date, status, check_in_time, check_out_time)
+        VALUES ($1, $2, $3, 'checked_out', $3::date + time '08:00', $3::date + time '17:00')`,
+      [eligible[0], batch, closedDays[0]]);
+      const readyBatch = (await coordinatorArchive()).batches.find(({ key }) => key === coordinatorBatchKey);
+      assert.equal(readyBatch.eligible, true, JSON.stringify(readyBatch.blockers));
+      assert.deepEqual(readyBatch.affectedStudents.map(({ key }) => key), [finishedKey]);
+      await coordinatorArchiveChange({ ...coordinatorBatchAction, members: [] }, 409);
+      await coordinatorArchiveChange(coordinatorBatchAction);
+      assert.ok(!(await call(school, prefix + '/batches')).batches.some(({ id }) => id === replacementBatch.id));
+      assert.ok((await coordinatorArchive()).archivedBatches.some(({ key }) => key === coordinatorBatchKey));
+      assert.ok((await coordinatorArchive()).archivedStudents.some(({ key, batchKey }) => key === finishedKey && batchKey === coordinatorBatchKey));
+      await coordinatorArchiveChange({ ...coordinatorStudentAction, action: 'restore' }, 409);
+      await coordinatorArchiveChange({ ...coordinatorBatchAction, action: 'restore' });
+      assert.ok((await call(school, prefix + '/batches')).batches.some(({ id }) => id === replacementBatch.id));
+      assert.equal(await coordinatorStudentVisible(), false);
+      await coordinatorArchiveChange({ ...coordinatorStudentAction, action: 'restore' });
+      assert.ok(await coordinatorStudentVisible());
+      assert.equal((await call(school, `/requirements/${eligible[0]}`)).submission.reviewed_at, coordinatorSaved.reviewedAt);
+      await coordinatorArchiveChange(coordinatorBatchAction);
+      assert.equal(await coordinatorStudentVisible(), false);
+      await coordinatorArchiveChange({ ...coordinatorBatchAction, action: 'restore' });
+      assert.ok(await coordinatorStudentVisible());
+    } finally {
+      await query('UPDATE deployment_requests SET confirmed_schedule = $2 WHERE id = $1', [regrouped.id, archiveScheduleFixture.confirmed_schedule]);
+      await query('UPDATE teacher_batch_students SET deployment_started_on = $3 WHERE teacher_batch_id = $1 AND student_id = $2',
+        [batch, eligible[0], historicalDays[0]]);
+      await query('DELETE FROM student_attendance WHERE student_id = $1 AND teacher_batch_id = $2 AND date = $3',
+        [eligible[0], batch, closedDays[0]]);
+    }
+    await globalLimiter.resetKey('127.0.0.1');
+    await writeLimiter.resetKey('127.0.0.1');
+    const { finished } = await call(teacherAccount, finishedRecordsPath, 'GET', undefined, 200, 'coordinator');
+    assert.ok(finished.some(({ key }) => key === finishedKey));
+    assert.ok(!finished.some(({ key }) => key === `${eligible[1]}:${period.id}`));
+    await assert.rejects(changeFinishedRecords(teacherAccount.id, { ...finishedAction,
+      keys: [finishedKey, `${eligible[1]}:${period.id}`] }), { status: 409 });
+    assert.ok((await ownerSubmissionList()).submissions.some(({ student_id }) => student_id === eligible[0]));
+    const statusBeforeArchive = await query(`SELECT account.status, requirements.status AS requirements_status, requirements.reviewed_at
+      FROM students student JOIN users account ON account.id = student.user_id
+      JOIN student_requirement_submissions requirements ON requirements.student_id = student.id WHERE student.id = $1`, [eligible[0]]);
+    await call(teacherAccount, finishedRecordsPath, 'POST', finishedAction, 200, 'coordinator');
+    const archivedRecord = await call(teacherAccount, finishedDetailsPath, 'GET', undefined, 200, 'coordinator');
+    assert.ok(archivedRecord.archivedAt);
+    assert.ok(archivedRecord.reviewedAt);
+    assert.ok(archivedRecord.uploadedAt);
+    assert.ok(archivedRecord.checklist.every(({ status }) => status === 'APPROVED'));
+    assert.ok(archivedRecord.checklist.flatMap(({ documents }) => documents).some(({ available }) => available));
+    const fileResponse = await fetch(`${base}/coordinator${finishedDownloadPath}`, {
+      headers: { Authorization: `Bearer ${generateAccessToken(teacherAccount)}`, Cookie: cookie },
+    });
+    assert.equal(fileResponse.status, 200);
+    assert.equal(await fileResponse.text(), 'archived requirement fixture');
+    assert.ok(!(await ownerSubmissionList()).submissions.some(({ student_id }) => student_id === eligible[0]));
+    assert.ok(!(await ownerIntake()).students.some(({ id }) => id === student.id));
+    await call(teacherAccount, `/requirements/${eligible[0]}`, 'GET', undefined, 404, 'coordinator');
+    await call(outsideTeacherAccount, finishedDetailsPath, 'GET', undefined, 404, 'coordinator');
+    await call(outsideTeacherAccount, finishedDownloadPath, 'GET', undefined, 404, 'coordinator');
+    await call(outsideTeacherAccount, finishedRecordsPath, 'POST', finishedAction, 409, 'coordinator');
+    await call(outsideTeacherAccount, finishedRecordsPath, 'POST', { ...finishedAction, action: 'restore' }, 409, 'coordinator');
+    assert.deepEqual((await listFinishedRecords(secondTeacherAccount.id)).archived, []);
+    await call(teacherAccount, finishedRecordsPath, 'POST', { ...finishedAction, action: 'restore' }, 200, 'coordinator');
+    const restoredSubmission = (await ownerSubmissionList()).submissions.find(({ student_id }) => student_id === eligible[0]);
+    assert.equal(restoredSubmission?.status, archivedRecord.status);
+    assert.equal(restoredSubmission.reviewed_at, archivedRecord.reviewedAt);
+    assert.ok((await ownerIntake()).students.some(({ id, restored_finished_record }) => id === student.id && restored_finished_record));
+    await changeFinishedRecords(teacherAccount.id, finishedAction);
+    const returningPeriod = await query(`INSERT INTO immersion_periods
+      (period_name, academic_year, semester, start_date, end_date, is_active)
+      VALUES ('Returning students', 'Next school year', 'test', $1, $2, false) RETURNING id`,
+    [dateAfter(today, 100), dateAfter(today, 180)]);
+    await coordinatorArchiveChange(coordinatorStudentAction);
+    try {
+      await query('UPDATE users SET immersion_period_id = $2 WHERE id = $1', [student.id, returningPeriod.id]);
+      assert.ok(!(await ownerSubmissionList()).submissions.some(({ student_id }) => student_id === eligible[0]));
+      assert.ok((await ownerIntake()).students.some(({ id }) => id === student.id));
+      const newRequirements = await call(student, '/requirements/me');
+      assert.equal(newRequirements.submission.status, 'Pending');
+      assert.equal(newRequirements.submission.immersion_period_id, returningPeriod.id);
+      assert.deepEqual(newRequirements.documents, []);
+      assert.ok(await coordinatorStudentVisible());
+      assert.ok((await coordinatorArchive()).archivedStudents.some(({ key }) => key === finishedKey));
+      const working = await call(teacherAccount, '/submissions?status=all', 'GET', undefined, 200, 'coordinator');
+      assert.equal(working.submissions.find(({ student_id }) => student_id === eligible[0]).id, newRequirements.submission.id);
+      await assert.rejects(changeFinishedRecords(teacherAccount.id, { ...finishedAction,
+        keys: [`${eligible[0]}:${returningPeriod.id}`] }), { status: 409 });
+      assert.ok((await listFinishedRecords(teacherAccount.id)).archived.some(({ key }) => key === finishedKey));
+      await changeFinishedRecords(teacherAccount.id, { ...finishedAction, action: 'restore' });
+      assert.ok((await listFinishedRecords(teacherAccount.id)).finished.some(({ key }) => key === finishedKey));
+      assert.equal((await call(teacherAccount, finishedDetailsPath, 'GET', undefined, 200, 'coordinator')).reviewedAt, archivedRecord.reviewedAt);
+    } finally {
+      await query('UPDATE users SET immersion_period_id = $2 WHERE id = $1', [student.id, period.id]);
+      await coordinatorArchiveChange({ ...coordinatorStudentAction, action: 'restore' });
+    }
+    assert.ok((await ownerSubmissionList()).submissions.some(({ student_id }) => student_id === eligible[0]));
+    assert.ok((await ownerIntake()).students.some(({ id, restored_finished_record }) => id === student.id && restored_finished_record));
+    assert.deepEqual(await query(`SELECT account.status, requirements.status AS requirements_status, requirements.reviewed_at
+      FROM students student JOIN users account ON account.id = student.user_id
+      JOIN student_requirement_submissions requirements ON requirements.student_id = student.id
+        AND requirements.immersion_period_id = account.immersion_period_id WHERE student.id = $1`, [eligible[0]]), statusBeforeArchive);
+    await changeFinishedRecords(teacherAccount.id, finishedAction);
+    const { status: requirementStatus } = await query('SELECT status FROM student_requirement_submissions WHERE student_id = $1 AND immersion_period_id = $2', [eligible[0], period.id]);
+    await query("UPDATE student_requirement_submissions SET status = 'Hold' WHERE student_id = $1 AND immersion_period_id = $2", [eligible[0], period.id]);
+    const onHold = await completionFor(school);
+    assert.equal(onHold.requirements.complete, false);
+    assert.equal(onHold.hoursComplete, true);
+    assert.equal(onHold.evaluated, true);
+    assert.equal(onHold.complete, false);
+    await query('UPDATE student_requirement_submissions SET status = $2 WHERE student_id = $1 AND immersion_period_id = $3', [eligible[0], requirementStatus, period.id]);
+
+    const lastWorkday = historicalDays.at(-1);
+    await query("UPDATE student_attendance SET status = 'absent' WHERE student_id = $1 AND teacher_batch_id = $2 AND date = $3",
+      [eligible[0], batch, lastWorkday]);
+    const missingHours = await completionFor(school);
+    assert.equal(missingHours.requirements.complete, true);
+    assert.equal(missingHours.hoursComplete, false);
+    assert.equal(missingHours.evaluated, true);
+    assert.equal(missingHours.complete, false);
+    await query("UPDATE student_attendance SET status = 'checked_out' WHERE student_id = $1 AND teacher_batch_id = $2 AND date = $3",
+      [eligible[0], batch, lastWorkday]);
     const evaluationUrl = `/student/${eligible[0]}?batchId=${batch}`;
     const openedEvaluation = (await evaluationApi(host, evaluationUrl)).evaluation;
     assert.equal(openedEvaluation.comments, 'Shows steady progress.');
@@ -1201,10 +1594,12 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
         SELECT $1, $2, day, 'present', day + time '08:00', day + time '17:00' FROM unnest($3::date[]) day`,
       [eligible[0], batch, historicalDays]);
       await query(`INSERT INTO student_daily_documentation (student_id, teacher_batch_id, date, day_number, reasoning, status)
-        SELECT $1, $2, day, ord, 'Reviewed daily journal', 'graded'
+        SELECT $1, $2, day, ord, 'Reviewed daily documentation', 'graded'
         FROM unnest($3::date[]) WITH ORDINALITY dates(day, ord)`, [eligible[0], batch, historicalDays]);
 
       assert.equal((await call(student, '/journey')).stages.post, 'completed');
+      assert.deepEqual((await completionFor(school)).documentation,
+        { completed: historicalDays.length, total: historicalDays.length });
       const { id: pastCertificateId } = await query(`INSERT INTO certificates
         (student_id, full_name, certificate_number, completion_date, requirements_status, documentation_status,
          attendance_days, issued_by, cloudinary_public_id, cloudinary_url, teacher_batch_id)
@@ -1397,20 +1792,25 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       assert.equal(legacyOwnership.intake_teacher_id, teacherAccount.id);
       assert.equal(legacyOwnership.uploaded_by_teacher_id, null);
 
-      // Populate a submitted student record, then review it through the teacher API.
+      // Give the uploaded student an activated test session, then submit through the student API.
       await query(`UPDATE students SET birthdate='2007-02-01', age=18, home_address='Sample address',
         career_goal='Sample goal', industry_reason='Sample reason', guardian_name='Sample guardian',
         guardian_relationship='Parent', guardian_contact='09123456789', guardian_email='guardian@example.test',
         guardian_address='Sample address', emergency_contact='Sample contact', emergency_contact_number='09123456789'
         WHERE id = $1`, [row.id]);
-      const submission = await query(`INSERT INTO student_requirement_submissions
-        (student_id,user_id,status,progress,submitted_at) VALUES ($1,$2,'Pending',100,now()) RETURNING id`, [row.id, row.user_id]);
+      const uploadedAccount = await query(`UPDATE users SET status = 'approved', terms_accepted = TRUE
+        WHERE id = $1 RETURNING id, email, role`, [row.user_id]);
+      const uploadedStudent = await withSession(uploadedAccount);
+      const { submission } = await call(uploadedStudent, '/requirements/me');
       const types = await getActiveDocumentTypes(pool);
       const fileTypes = types.filter(({ input_type }) => input_type === 'file');
       for (const type of fileTypes) {
         await query(`INSERT INTO student_documents (student_id,submission_id,document_type_id,original_name,mime_type,cloudinary_url)
           VALUES ($1,$2,$3,$4,'image/png','https://example.test/fixture.png')`, [row.id, submission.id, type.id, `${type.code}.png`]);
       }
+      const submitted = await call(uploadedStudent, '/requirements/me/submit', 'POST', {});
+      assert.ok(submitted.submission.submitted_at);
+      assert.ok((await listFinishedRecords(teacherAccount.id)).archived.some(({ key }) => key === finishedKey));
       const listPath = '/submissions?search=' + encodeURIComponent(email);
       const detailPath = `/requirements/${row.id}`;
       const decisionPath = `/submissions/${submission.id}/review`;
@@ -1455,18 +1855,182 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     }
 
     await assert.rejects(archivePeriod(period.id, school.id), { status: 409 });
+    const supervisorArchive = '/batch-archive';
+    const archiveKey = `${period.id}:coordinatorBatchId:${replacementBatch.id}`;
+    const archiveAction = { action: 'archive', year: 'test', keys: [archiveKey] };
+    const originalArchiveEnd = (await read(school, draft)).request.confirmed_schedule.end;
+    const updateArchiveEnd = (date) => query(`UPDATE deployment_requests
+      SET confirmed_schedule = jsonb_set(confirmed_schedule, '{end}', to_jsonb($2::text))
+      WHERE id = $1`, [result.request.id, date]);
+    await updateArchiveEnd(today);
+    await call(host, supervisorArchive, 'POST', archiveAction, 409);
+    await updateArchiveEnd(dateAfter(today, -1));
+    const makeup = await query(`INSERT INTO student_makeup_workdays
+      (teacher_batch_id, student_id, workdays, hours_remaining, reason, scheduled_by)
+      VALUES ($1, $2, ARRAY[$3::date], 8, 'Archive eligibility test', $4) RETURNING id`,
+    [batch, eligible[0], weekdays.at(-1), host.id]);
+    const archiveMember = await query(`SELECT deployment_ended_on FROM teacher_batch_students
+      WHERE teacher_batch_id = $1 AND student_id = $2`, [batch, eligible[0]]);
+    // Give the batch-archive fixtures their own request budget on the test server.
+    await globalLimiter.resetKey('127.0.0.1');
+    await writeLimiter.resetKey('127.0.0.1');
+    const setPlacementEnd = (date) => query(`UPDATE teacher_batch_students SET deployment_ended_on = $3
+      WHERE teacher_batch_id = $1 AND student_id = $2`, [batch, eligible[0], date]);
+    try {
+      await call(host, supervisorArchive, 'POST', archiveAction, 409);
+      await setPlacementEnd(weekdays.at(-1));
+      const { batches: listed } = await call(host, supervisorArchive);
+      assert.equal(listed.find(({ key }) => key === archiveKey).eligible, true);
+    } finally {
+      await setPlacementEnd(archiveMember.deployment_ended_on);
+      await query('DELETE FROM student_makeup_workdays WHERE id = $1', [makeup.id]);
+    }
+    const { schedule_amendment: previousAmendment } = (await read(school, draft)).request;
+    await query("UPDATE deployment_requests SET schedule_amendment = '{}'::jsonb WHERE id = $1", [result.request.id]);
+    try {
+      await call(host, supervisorArchive, 'POST', archiveAction, 409);
+    } finally {
+      await query('UPDATE deployment_requests SET schedule_amendment = $2 WHERE id = $1', [result.request.id, previousAmendment]);
+    }
+    await call(outsider, supervisorArchive, 'POST', archiveAction, 404);
+    await call(host, supervisorArchive, 'POST', { ...archiveAction, year: 'Other school year' }, 404);
+    const detailsUrl = `${supervisorArchive}/${encodeURIComponent(archiveKey)}`;
+    await call(outsider, detailsUrl, 'GET', undefined, 404);
+    await call(school, detailsUrl, 'GET', undefined, 403, 'supervisor');
+    const { confirmed_schedule: archiveSchedule } = (await read(school, draft)).request;
+    await query(`UPDATE deployment_requests SET confirmed_schedule = confirmed_schedule || $2::jsonb WHERE id = $1`,
+      [result.request.id, { student_ids: eligible }]);
+    try {
+      const { batches: listed } = await call(host, supervisorArchive);
+      const visibleSchedule = listed.find(({ key }) => key === archiveKey).deployments[0].confirmed_schedule;
+      assert.equal(visibleSchedule.student_ids, undefined);
+      assert.equal(visibleSchedule.start, archiveSchedule.start);
+    } finally {
+      await query('UPDATE deployment_requests SET confirmed_schedule = $2 WHERE id = $1', [result.request.id, archiveSchedule]);
+    }
+    const archiveDetails = await call(host, detailsUrl);
+    assert.equal(archiveDetails.batch.eligible, true);
+    assert.ok(archiveDetails.deployments.some(({ students }) => students.some(({ student_id }) => student_id === eligible[0])));
+    const teacherArchive = '/teacher/batch-archive';
+    const teacherArchiveDetail = `${teacherArchive}/${encodeURIComponent(archiveKey)}`;
+    const teacherArchiveCall = (actor, path, method = 'GET', body, status = 200) =>
+      call(actor, path, method, body, status, 'coordinator');
+    const teacherBatchDetails = await teacherArchiveCall(secondTeacherAccount, teacherArchiveDetail);
+    assert.equal(teacherBatchDetails.batch.eligible, true);
+    const teacherReview = `${teacherArchive}/review`;
+    const teacherSelection = { keys: [archiveKey], year: archiveAction.year };
+    const { warnings: [warning] } = await teacherArchiveCall(secondTeacherAccount, teacherReview, 'POST', teacherSelection);
+    assert.equal(warning.key, archiveKey);
+    assert.ok(Number.isInteger(warning.incompleteDocumentation));
+    assert.deepEqual(Object.keys(warning).sort(),
+      ['incompleteDocumentation', 'incompleteHours', 'key', 'missingEvaluations', 'pendingAppeals']);
+    await teacherArchiveCall(outsideTeacherAccount, teacherReview, 'POST', teacherSelection, 404);
+    await teacherArchiveCall(secondTeacherAccount, teacherReview, 'POST', { ...teacherSelection, year: 'Wrong year' }, 404);
+    assert.equal((await teacherArchiveCall(secondTeacherAccount,
+      `${teacherArchiveDetail}/placements/${batch}/students/${eligible[0]}`)).student.student_id, eligible[0]);
+    await teacherArchiveCall(outsideTeacherAccount, teacherArchiveDetail, 'GET', undefined, 404);
+    await assert.rejects(changeSupervisorArchive(outsideTeacherAccount.id, archiveAction, 'teacher'), { status: 404 });
+    const intakeBeforeArchive = await teacherArchiveCall(teacherAccount, '/students/pending');
+    const requirementsBeforeArchive = await teacherArchiveCall(teacherAccount, '/submissions');
+    const teacherArchived = await teacherArchiveCall(teacherAccount, teacherArchive, 'POST', archiveAction);
+    assert.ok(teacherArchived.batches.find(({ key }) => key === archiveKey).archivedAt);
+    assert.equal((await teacherArchiveCall(secondTeacherAccount, teacherArchiveDetail)).batch.archivedAt, null);
+    assert.equal((await call(host, detailsUrl)).batch.archivedAt, null);
+    assert.deepEqual(await teacherArchiveCall(teacherAccount, '/students/pending'), intakeBeforeArchive);
+    assert.deepEqual(await teacherArchiveCall(teacherAccount, '/submissions'), requirementsBeforeArchive);
+
+    // Each role can restore the shared batch while it stays archived for the other.
+    const archived = await call(host, supervisorArchive, 'POST', archiveAction);
+    const supervisorArchivedAt = archived.batches.find(({ key }) => key === archiveKey).archivedAt;
+    assert.ok(supervisorArchivedAt);
+    const teacherRestored = await changeSupervisorArchive(teacherAccount.id, { ...archiveAction, action: 'restore' }, 'teacher');
+    assert.equal(teacherRestored.batches.find(({ key }) => key === archiveKey).archivedAt, null);
+    assert.equal(teacherRestored.batches.find(({ key }) => key === archiveKey).year, archiveAction.year);
+    assert.equal((await call(host, detailsUrl)).batch.archivedAt, supervisorArchivedAt);
+    const teacherRearchived = await changeSupervisorArchive(teacherAccount.id, archiveAction, 'teacher');
+    const teacherArchivedAt = teacherRearchived.batches.find(({ key }) => key === archiveKey).archivedAt;
+    assert.ok(teacherArchivedAt);
+    const restored = await call(host, supervisorArchive, 'POST', { ...archiveAction, action: 'restore' });
+    assert.equal(restored.batches.find(({ key }) => key === archiveKey).archivedAt, null);
+    assert.equal(restored.batches.find(({ key }) => key === archiveKey).year, archiveAction.year);
+    const teacherAfterSupervisorRestore = await teacherArchiveCall(teacherAccount, teacherArchiveDetail);
+    assert.equal(teacherAfterSupervisorRestore.batch.archivedAt, teacherArchivedAt.toISOString());
+    const { request: otherPlacement } = await read(school, next);
+    const otherKey = `${period.id}:coordinatorBatchId:${secondBatch.id}`;
+    const pastPeriod = await query(`INSERT INTO immersion_periods (period_name, academic_year, semester, start_date, end_date, status, is_active)
+      VALUES ('Previous year', 'Previous school year', 'test', $1, $2, 'completed', false) RETURNING id`,
+    [dateAfter(today, -120), dateAfter(today, -60)]);
+    try {
+      await query('UPDATE teacher_batches SET supervisor_id = $2 WHERE id = $1', [otherPlacement.teacher_batch_id, host.id]);
+      await query(`UPDATE deployment_requests SET supervisor_id = $2,
+        confirmed_schedule = jsonb_set(confirmed_schedule, '{end}', to_jsonb($3::text)) WHERE id = $1`,
+      [otherPlacement.id, host.id, dateAfter(today, -1)]);
+      const bulk = { ...archiveAction, keys: [archiveKey, otherKey] };
+      const bulkResult = await call(host, supervisorArchive, 'POST', bulk);
+      assert.ok(bulk.keys.every((key) => bulkResult.batches.find((batch) => batch.key === key).archivedAt));
+      await call(host, supervisorArchive, 'POST', { ...bulk, action: 'restore' });
+      await query('UPDATE deployment_requests SET immersion_period_id = $2 WHERE id = $1', [otherPlacement.id, pastPeriod.id]);
+      await query('UPDATE teacher_batches SET immersion_period_id = $2 WHERE id = $1', [otherPlacement.teacher_batch_id, pastPeriod.id]);
+      const historicKey = `${pastPeriod.id}:coordinatorBatchId:${secondBatch.id}`;
+      await call(host, supervisorArchive, 'POST', { ...bulk, keys: [archiveKey, historicKey] }, 404);
+      assert.equal((await call(host, detailsUrl)).batch.archivedAt, null);
+      const priorYear = { action: 'archive', year: 'Previous school year', keys: [historicKey] };
+      await call(host, supervisorArchive, 'POST', priorYear);
+      const priorRestore = await call(host, supervisorArchive, 'POST', { ...priorYear, action: 'restore' });
+      const historicBatch = priorRestore.batches.find(({ key }) => key === historicKey);
+      assert.equal(historicBatch.archivedAt, null);
+      assert.equal(historicBatch.year, priorYear.year);
+      assert.equal(historicBatch.filters.immersionPeriodId, pastPeriod.id);
+    } finally {
+      await query('UPDATE teacher_batches SET supervisor_id = $2, immersion_period_id = $3 WHERE id = $1',
+        [otherPlacement.teacher_batch_id, nextHost.id, period.id]);
+      await query('UPDATE deployment_requests SET supervisor_id = $2, immersion_period_id = $3, confirmed_schedule = $4 WHERE id = $1',
+        [otherPlacement.id, nextHost.id, period.id, otherPlacement.confirmed_schedule]);
+    }
+    await call(host, supervisorArchive, 'POST', archiveAction);
+    await updateArchiveEnd(dateAfter(today, 1));
+    const reopened = await call(host, supervisorArchive);
+    assert.equal(reopened.batches.find(({ key }) => key === archiveKey).archivedAt, null);
+    assert.equal((await teacherArchiveCall(teacherAccount, teacherArchiveDetail)).batch.archivedAt, null);
+    assert.equal((await query(`SELECT action FROM supervisor_batch_archive_events
+      WHERE supervisor_id = $1 AND batch_key = $2 ORDER BY id DESC LIMIT 1`, [host.id, archiveKey])).action, 'reopen');
+    await updateArchiveEnd(dateAfter(today, -1));
+    await call(host, supervisorArchive, 'POST', archiveAction);
+    await updateArchiveEnd(originalArchiveEnd);
+
     for (const open of [draft, next, counterBoth, `${prefix}/${previousRequest.id}`]) {
       const { request } = await read(school, open);
       await amend(school, open, 'cancel', { revision: request.revision, reason: 'Close test deployment' });
     }
     await query('UPDATE immersion_periods SET start_date = $2, end_date = $3 WHERE id = $1',
       [period.id, dateAfter(today, -90), dateAfter(today, -1)]);
+    await query('UPDATE users SET immersion_period_id = $2 WHERE id = $1', [student.id, returningPeriod.id]);
     const beforeArchive = (await getPeriodAnalytics()).periods.find(({ id }) => id === period.id);
     assert.ok(beforeArchive.students > 0);
     assert.ok(beforeArchive.attendanceRecords > 0);
     assert.ok(beforeArchive.requirementSubmissions > 0);
-
     const archive = await archivePeriod(period.id, school.id);
+    assert.equal((await call(school, coordinatorStudentHistory)).retired, true);
+    assert.ok((await coordinatorArchive()).archivedBatches.some(({ key, retired }) => key === coordinatorBatchKey && retired));
+    await call(school, coordinatorFilePath, 'GET', undefined, 404);
+    await coordinatorArchiveChange({ ...coordinatorStudentAction, action: 'restore' }, 409);
+    const retiredStudentRecord = await call(teacherAccount, finishedDetailsPath, 'GET', undefined, 200, 'coordinator');
+    assert.equal(retiredStudentRecord.retired, true);
+    assert.ok(retiredStudentRecord.checklist.every(({ documents }) => documents.every(({ available }) => !available)));
+    await call(teacherAccount, finishedDownloadPath, 'GET', undefined, 404, 'coordinator');
+    const returningRequirements = await call(student, '/requirements/me');
+    assert.equal(returningRequirements.submission.immersion_period_id, returningPeriod.id);
+    assert.equal(returningRequirements.submission.status, 'Pending');
+    await assert.rejects(changeFinishedRecords(teacherAccount.id, { ...finishedAction, action: 'restore' }), { status: 409 });
+    const retired = await call(host, detailsUrl);
+    assert.equal(retired.batch.retired, true);
+    assert.ok(retired.deployments.some(({ students }) => students.some(({ student_id }) => student_id === eligible[0])));
+    const retiredForCoTeacher = await teacherArchiveCall(secondTeacherAccount, teacherArchiveDetail);
+    assert.equal(retiredForCoTeacher.batch.retired, true);
+    assert.ok(retiredForCoTeacher.deployments.some(({ students }) => students.some(({ student_id }) => student_id === eligible[0])));
+    await assert.rejects(changeSupervisorArchive(secondTeacherAccount.id, { ...archiveAction, action: 'restore' }, 'teacher'), { status: 409 });
+    await teacherArchiveCall(outsideTeacherAccount, teacherArchiveDetail, 'GET', undefined, 404);
+    await call(host, supervisorArchive, 'POST', { ...archiveAction, action: 'restore' }, 409);
 
     const afterArchive = (await getPeriodAnalytics()).periods.find(({ id }) => id === period.id);
     assert.deepEqual(afterArchive, { ...beforeArchive, status: 'archived' });
@@ -1485,7 +2049,11 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     assert.deepEqual(archivedRoster[reviewed.request.id].map(({ student_id }) => student_id), [eligible[1], eligible[3]]);
     assert.ok(archivedRoster[alternate.id][0].deployment_ended_on);
     assert.equal(archivedRoster[alternate.id][0].email, undefined);
+    assert.deepEqual((await call(school, monitor)).students, []);
+    await call(school, monitoringDetail, 'GET', undefined, 404);
+    assert.equal(await completionFor(school), undefined);
   } finally {
+    rmSync(finishedFilePath, { force: true });
     await getIO().close();
     await pool.end();
   }

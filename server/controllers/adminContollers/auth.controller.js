@@ -3,7 +3,7 @@ const { hashPassword, comparePassword } = require('../../utils/hashPassword');
 const { getLockoutState } = require('../../utils/loginAttempts');
 const { sendLoginError, recordFailure } = require('../../utils/loginErrors');
 const { writeAuditLog } = require('./admin.controller');
-const { normalizeEmail } = require('../../utils/normalizeEmail');
+const { normalizeEmail, accountEmailParameters, ACCOUNT_EMAIL_ID } = require('../../utils/normalizeEmail');
 const { getUnreadNotificationCount, ensureAdminTables, ensureCoordinatorRegistrationNotifications } = require('../../services/admin.service');
 const { logSecurityEvent, SECURITY_EVENTS, SEVERITY } = require('../../utils/securityLogger');
 const tokenStore = require('../../utils/tokenStore');
@@ -37,8 +37,9 @@ const login = async (req, res) => {
     }
 
     const result = await pool.query(
-      `SELECT id, email, password, role, status, terms_accepted, skip_splash_screen FROM users WHERE email = $1`,
-      [trimmedEmail]
+      `SELECT id, email, password, role, status, terms_accepted, skip_splash_screen
+       FROM users WHERE id = ${ACCOUNT_EMAIL_ID}`,
+      accountEmailParameters(email)
     );
 
     if (result.rows.length === 0) {

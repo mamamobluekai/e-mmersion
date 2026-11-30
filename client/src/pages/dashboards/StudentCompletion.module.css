@@ -1,0 +1,61 @@
+.controls {
+  justify-content: flex-start;
+}
+
+.statusFilters {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filterButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--about-border);
+  border-radius: 9px;
+  background: #fff;
+  color: var(--about-ink);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filterButton span {
+  min-width: 1.5em;
+  padding: 2px 5px;
+  border-radius: 12px;
+  background: var(--about-blush);
+  text-align: center;
+  color: var(--about-maroon);
+}
+
+.filterButton:hover {
+  border-color: var(--about-maroon);
+}
+
+.filterButton[aria-pressed="true"] {
+  border-color: var(--about-maroon);
+  background: var(--about-maroon);
+  color: #fff;
+}
+
+.badge {
+  display: inline-block;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: #fdf0d8;
+  color: #784b16;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.badge[data-complete="true"] {
+  background: #e7f5eb;
+  color: #166534;
+}

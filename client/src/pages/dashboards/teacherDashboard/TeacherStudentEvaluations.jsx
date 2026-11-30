@@ -38,7 +38,8 @@ function gradeFor(percentage) {
 // Student grades for the partner institution selected in the sidebar, with a ranking of the
 // institution by evaluation score.
 function TeacherStudentEvaluations() {
-  const { institutionId, loading: institutionsLoading, error: institutionError, reload } = usePartnerInstitution();
+  const { institution, institutionId, loading: institutionsLoading, error: institutionError, reload } = usePartnerInstitution();
+  const placementIds = institution?.batchIds;
   const [groups, setGroups] = useState([]);
   const [criteria, setCriteria] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -50,37 +51,39 @@ function TeacherStudentEvaluations() {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
+    if (!placementIds?.length) return;
+    const request = new AbortController();
     async function load() {
       setLoading(true);
       setError('');
       setSelected(null);
       try {
-        const data = await getTeacherBatchEvaluations();
-        if (!cancelled) {
+        const data = await getTeacherBatchEvaluations(placementIds, request.signal);
+        if (!request.signal.aborted) {
           setGroups(data.groups || []);
           setCriteria(data.criteria || []);
         }
       } catch (e) {
-        if (!cancelled) setError(e.message);
+        if (!request.signal.aborted) setError(e.response?.data?.error || e.message);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!request.signal.aborted) setLoading(false);
       }
     }
     load();
-    return () => { cancelled = true; };
-  }, [attempt]);
+    return () => request.abort();
+  }, [attempt, placementIds]);
 
   // Only the selected institution is shown; the sidebar switcher controls it.
   const group = useMemo(() => {
-    const placements = groups.filter((entry) => Number(entry.partner_institution_id) === Number(institutionId));
+    const placements = groups.filter((entry) => Number(entry.partner_institution_id) === Number(institutionId) &&
+      placementIds?.includes(entry.batch_id));
     if (!placements.length) return null;
     return {
       batch_label: placements[0].partner_institution_name || placements[0].batch_label,
       supervisor_name: [...new Set(placements.map((entry) => entry.supervisor_name))].join(', '),
       students: placements.flatMap((entry) => entry.students.map((student) => ({ ...student, batch_id: entry.batch_id, batch_label: entry.batch_label }))),
     };
-  }, [groups, institutionId]);
+  }, [groups, institutionId, placementIds]);
 
   const ranked = useMemo(() => {
     const rows = (group?.students || []).map((s) => {

@@ -1,6 +1,7 @@
-﻿import { useEffect, useState } from 'react';
+﻿import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuthForm } from '../../hooks/useAuthForm';
+import { getTemporarySignInDetails } from '../../api/authApi';
 import SplashScreen from './SplashScreen';
 import LoginOtpForm from './LoginOtpForm';
 import '../../pages/LoginAndRegister/LoginAndFRegister.css';
@@ -45,9 +46,8 @@ const ROLE_COPY = {
 };
 function AuthForm({ onAuthSuccess, initialRole = 'student', allowRoleSwitch = false }) {
   const navigate = useNavigate();
-  const { state } = useLocation();
+  const { state, hash } = useLocation();
   const securityRole = state?.securityRole;
-  const startingRole = allowRoleSwitch && state?.loginRole === 'coordinator' ? 'coordinator' : initialRole;
 
   const {
     mode,
@@ -55,9 +55,10 @@ function AuthForm({ onAuthSuccess, initialRole = 'student', allowRoleSwitch = fa
     setRole,
     form,
     handleChange,
-    loading,
+    loading: formLoading,
     message,
     error,
+    setError,
     handleSubmit,
     loginSuccess,
     challenge,
@@ -65,9 +66,43 @@ function AuthForm({ onAuthSuccess, initialRole = 'student', allowRoleSwitch = fa
     finishLogin,
     remember,
     setRemember,
+    fillSignInDetails,
   } = useAuthForm((data) => {
     onAuthSuccess?.(data);
-  }, startingRole);
+  }, initialRole);
+
+  const prefillToken = new URLSearchParams(hash.slice(1)).get('sign-in');
+  const prefillRequest = useRef(null);
+  const [completedPrefill, setCompletedPrefill] = useState(null);
+  const loading = formLoading || Boolean(prefillToken && prefillToken !== completedPrefill);
+
+  useEffect(() => {
+    if (!prefillToken) return;
+    if (window.location.hash === hash) {
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+    }
+
+    if (prefillRequest.current?.token !== prefillToken) {
+      prefillRequest.current = { token: prefillToken, promise: getTemporarySignInDetails(prefillToken) };
+    }
+    let active = true;
+    prefillRequest.current.promise.then((details) => {
+      if (!active) return;
+      if (details.role === initialRole || (allowRoleSwitch && STAFF_ROLES.some(({ id }) => id === details.role))) {
+        fillSignInDetails(details);
+      } else {
+        setError('Open the sign-in link from your email to use the correct sign-in page.');
+      }
+    }).catch((err) => {
+      if (active) setError(err.message);
+    }).finally(() => {
+      if (active) {
+        prefillRequest.current = null;
+        setCompletedPrefill(prefillToken);
+      }
+    });
+    return () => { active = false; };
+  }, [prefillToken, hash, allowRoleSwitch, initialRole, fillSignInDetails, setError]);
 
   useEffect(() => {
     if (loginSuccess) {
@@ -186,7 +221,10 @@ useEffect(() => {
             ) : null}
 
             <form
-              onSubmit={handleSubmit}
+              onSubmit={(event) => {
+                if (loading) event.preventDefault();
+                else void handleSubmit(event);
+              }}
               noValidate
             >
               {mode === 'login' && allowRoleSwitch ? (
@@ -416,6 +454,7 @@ useEffect(() => {
                       placeholder="student1@wims.edu.ph"
                       value={form.email}
                       onChange={handleChange}
+                      disabled={loading}
                       autoComplete="username"
                       required
                     />
@@ -435,6 +474,7 @@ useEffect(() => {
                       placeholder="Enter your password"
                       value={form.password}
                       onChange={handleChange}
+                      disabled={loading}
                       autoComplete="current-password"
                       required
                     />

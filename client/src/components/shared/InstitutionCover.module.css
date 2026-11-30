@@ -1,0 +1,10 @@
+.cover {
+  display: block;
+  width: 100%;
+  height: clamp(104px, 15vw, 156px);
+  object-fit: cover;
+  object-position: center;
+  border-radius: 9px;
+  margin-bottom: 12px;
+  background: #f5eef0;
+}

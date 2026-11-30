@@ -70,7 +70,9 @@ const getCoordinatorDashboard = async (req, res) => {
           COUNT(*) FILTER (WHERE LOWER(status) = 'rejected')::int AS rejected,
           COUNT(*) FILTER (WHERE LOWER(status) = 'needs revision')::int AS needs_revision,
           COUNT(*) FILTER (WHERE progress = 100)::int AS completed
-        FROM student_requirement_submissions
+        FROM student_requirement_submissions submission
+        WHERE EXISTS (SELECT 1 FROM users account WHERE account.id = submission.user_id
+          AND account.immersion_period_id IS NOT DISTINCT FROM submission.immersion_period_id)
       `),
       pool.query(`
         SELECT

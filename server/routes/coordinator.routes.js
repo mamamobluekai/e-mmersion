@@ -67,6 +67,7 @@ const {
   resubmit, decideCounterproposal, proposeAmendment, decideAmendment, cancel, proposalCandidates, candidates, updateRoster,
   assignmentCandidates, studentAssignments, submitStudentAssignments, reviewStudentAssignments,
   createDeploymentBatch, listDeploymentBatches, deploymentBatchRoster,
+  monitorDeployedStudents, monitorDeploymentStudent, exportDeployedStudents,
   requestReassignment, reviewReassignment, listReassignmentRequests,
   adjustStudentHours, listStudentHoursAdjustments,
 } = require('../controllers/coordinatorControllers/partnerDeployment.controller');
@@ -139,6 +140,9 @@ router.delete('/document-types/:id', intakeStaff, deleteDocumentType);
 router.put('/document-types/:id/restore', intakeStaff, restoreDocumentType);
 router.delete('/document-types/:id/permanent', intakeStaff, permanentDeleteDocumentType);
 
+router.use('/teacher/batch-archive', require('./batchArchive.routes')('teacher'));
+router.use('/teacher/finished-records', require('./teacherFinishedRecords.routes'));
+router.use('/immersion-archive', require('./coordinatorArchive.routes'));
 router.get('/teacher-batches/me', authorize('teacher'), getMyTeacherBatches);
 router.get('/teacher-partner-institutions/me', authorize('teacher'), getMyTeacherPartnerInstitutions);
 router.get('/teacher-partner-institutions/:institutionId', authorize('teacher'), getTeacherPartnerInstitution);
@@ -166,6 +170,9 @@ router.get('/partner-deployments/partners', schoolRoles, partners);
 router.get('/partner-deployments/partners/:partnerId', schoolRoles, partnerDetail);
 router.get('/partner-deployments/proposal-candidates', coordinatorOnly, proposalCandidates);
 router.get('/partner-deployments/student-approvals', coordinatorOnly, studentAssignments);
+router.get('/partner-deployments/monitoring', coordinatorOnly, monitorDeployedStudents);
+router.get('/partner-deployments/monitoring/export', coordinatorOnly, exportDeployedStudents);
+router.get('/partner-deployments/monitoring/:batchId/students/:studentId', coordinatorOnly, monitorDeploymentStudent);
 router.get('/partner-deployments/batches', coordinatorOnly, listDeploymentBatches);
 router.post('/partner-deployments/batches', coordinatorOnly, createDeploymentBatch);
 router.get('/partner-deployments/batches/:batchId/roster', coordinatorOnly, deploymentBatchRoster);

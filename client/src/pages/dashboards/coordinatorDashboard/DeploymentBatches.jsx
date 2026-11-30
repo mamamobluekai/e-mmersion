@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { CoordinatorArchiveLink } from './CoordinatorArchive';
 import { Building2, ChevronRight } from 'lucide-react';
 import { partnerDeploymentApi } from '../../../api/partnerDeploymentApi';
 import { DeploymentDialog } from '../PartnerDeployments';
@@ -74,6 +75,7 @@ function BatchSection({ batch, onOpen, searching }) {
       <h2 id={headingId}>{batch.name}</h2>
       <p>Deployed <time dateTime={batch.created_at}>{formatDate(batch.created_at)}</time> ·{' '}
         {institutions} {searching ? 'matching ' : ''}{institutions === 1 ? 'institution' : 'institutions'}</p>
+      {batch.deployments.some(({ archived }) => !archived) && <CoordinatorArchiveLink batches manage batchId={batch.id} />}
     </header>
     <div className={styles.cards}>
       {batch.deployments.map((deployment) => <DeployedInstitutionCard key={deployment.request_id} deployment={deployment}
@@ -190,6 +192,7 @@ export default function DeploymentBatches() {
         <p>Monitor deployed partner institutions, schedules, and attendance.</p>
       </div>
       <div className={styles.batchHeaderActions}>
+        <CoordinatorArchiveLink batches />
         {years.length > 0 && <label className={styles.batchHeaderFilter}>Deployment year
           <select value={yearFilter} onChange={(event) => updateFilters({ year: event.target.value, batch: '' })}>
             <option value="">All years</option>

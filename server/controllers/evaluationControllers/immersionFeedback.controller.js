@@ -1,6 +1,7 @@
 const { readFile } = require('node:fs/promises');
 const path = require('node:path');
 const pool = require('../../db');
+const { positiveId } = require('../../services/partnerDeploymentPolicy');
 
 let schemaReady;
 function ensureSchema() {
@@ -221,9 +222,19 @@ const getCoordinatorFeedbackSummary = endpoint(async (req) => {
 });
 
 const getMySupervisorRatings = endpoint(async (req) => {
+  const batchId = req.query.batchId === undefined ? null : positiveId(req.query.batchId);
+  const coordinatorBatchId = req.query.coordinatorBatchId === undefined ? null : positiveId(req.query.coordinatorBatchId);
+  const periodId = req.query.immersionPeriodId === undefined ? null :
+    req.query.immersionPeriodId === '0' ? 0 : positiveId(req.query.immersionPeriodId);
   const { rows: [summary] } = await pool.query(`WITH feedback AS (
     SELECT partner_institution_id, supervisor_score, supervisor_ratings
-    FROM public.work_immersion_feedback WHERE supervisor_id = $1
+    FROM public.work_immersion_feedback f WHERE supervisor_id = $1
+      AND (($2::int IS NULL AND $3::int IS NULL AND $4::int IS NULL) OR EXISTS (
+        SELECT 1 FROM public.deployment_requests dr LEFT JOIN public.teacher_batches tb ON tb.id = dr.teacher_batch_id
+        WHERE dr.id = f.deployment_request_id AND dr.supervisor_id = $1
+          AND ($2::int IS NULL OR dr.teacher_batch_id = $2) AND ($3::int IS NULL OR dr.coordinator_batch_id = $3)
+          AND ($4::int IS NULL OR COALESCE(dr.immersion_period_id, tb.immersion_period_id, 0) = $4)
+      ))
   ), institutions AS (
     SELECT pi.id, pi.name, round(avg(f.supervisor_score), 2)::float AS average, count(*)::int AS responses
     FROM feedback f JOIN public.partner_institutions pi ON pi.id = f.partner_institution_id GROUP BY pi.id
@@ -235,7 +246,7 @@ const getMySupervisorRatings = endpoint(async (req) => {
   ) SELECT round(avg(supervisor_score), 2)::float AS average, count(*)::int AS responses,
     coalesce((SELECT jsonb_agg(i ORDER BY i.name, i.id) FROM institutions i), '[]'::jsonb) AS institutions,
     coalesce((SELECT jsonb_agg(c ORDER BY c.criterion) FROM criteria c), '[]'::jsonb) AS criteria
-  FROM feedback`, [req.user.id]);
+  FROM feedback`, [req.user.id, batchId, coordinatorBatchId, periodId]);
   return summary;
 });
 

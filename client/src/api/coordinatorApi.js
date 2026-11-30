@@ -5,7 +5,7 @@ function getToken() {
   return localStorage.getItem('wim-token') || '';
 }
 
-async function apiFetch(path, options = {}) {
+async function apiFetch(path, options = {}, readBody = (response) => response.json().catch(() => ({}))) {
   const token = getToken();
   const headers = { ...(options.headers || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -14,11 +14,11 @@ async function apiFetch(path, options = {}) {
     ...options,
     headers,
   });
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || data.message || 'Request failed.');
+    const data = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(data.error || data.message || 'Request failed.'), { status: res.status });
   }
-  return data;
+  return readBody(res);
 }
 
 // `method` defaults to POST because most coordinator endpoints create. Callers
@@ -41,7 +41,74 @@ export async function getCoordinatorProfile() {
   return apiFetch('/profile');
 }
 
+function deployedStudentProgressQuery({ search, batchId, partnerId }) {
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  if (batchId) params.set('batchId', batchId);
+  if (partnerId) params.set('partnerId', partnerId);
+  return params;
+}
+
+export function getDeployedStudentProgress(filters, signal) {
+  const params = deployedStudentProgressQuery(filters);
+  params.set('page', filters.page);
+  return apiFetch(`/partner-deployments/monitoring?${params}`, { signal });
+}
+
+export function exportDeployedStudentProgress(filters, format) {
+  return downloadCoordinatorReport('/partner-deployments/monitoring/export', deployedStudentProgressQuery(filters), 'deployed-student-progress', format);
+}
+
+export function getDeploymentStudentProgress(batchId, studentId, signal) {
+  return apiFetch(`/partner-deployments/monitoring/${batchId}/students/${studentId}`, { signal });
+}
+
 /* ---------------- Student approvals ---------------- */
+export function getTeacherFinishedRecords(signal) {
+  return apiFetch('/teacher/finished-records', { signal });
+}
+
+export function getTeacherFinishedRecord(key, signal) {
+  return apiFetch(`/teacher/finished-records/${encodeURIComponent(key)}`, { signal });
+}
+
+async function downloadRequirementArchiveFile(path, file) {
+  const blob = await apiFetch(`${path}/files/${file.id}`,
+    { cache: 'no-store' }, (response) => response.blob());
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = file.name || 'requirement';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function downloadTeacherFinishedRecordFile(key, file) {
+  return downloadRequirementArchiveFile(`/teacher/finished-records/${encodeURIComponent(key)}`, file);
+}
+
+export function getCoordinatorArchive(signal) {
+  return apiFetch('/immersion-archive', { signal });
+}
+
+export function changeCoordinatorArchive(selection) {
+  return apiFetch('/immersion-archive', jsonBody(selection));
+}
+
+export function getCoordinatorArchivedStudent(key, signal) {
+  return apiFetch(`/immersion-archive/students/${encodeURIComponent(key)}`, { signal });
+}
+
+export function downloadCoordinatorArchiveFile(key, file) {
+  return downloadRequirementArchiveFile(`/immersion-archive/students/${encodeURIComponent(key)}`, file);
+}
+
+export function changeTeacherFinishedRecords(action, year, keys) {
+  return apiFetch('/teacher/finished-records', jsonBody({ action, year, keys }));
+}
+
 export async function getPendingStudents(strand = 'all', activity = 'all') {
   const params = new URLSearchParams();
   if (strand && strand !== 'all') params.set('strand', strand);

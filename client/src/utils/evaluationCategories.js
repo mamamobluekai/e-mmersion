@@ -6,6 +6,9 @@ export const STUDENT_RATING_SCALE = [
   { value: 5, label: 'Outstanding' },
 ];
 
+export const isStudentStarRating = (rating) =>
+  ['number', 'string'].includes(typeof rating) && /^[1-5]$/.test(String(rating));
+
 export function evaluationCategories(scores, criteria) {
   const definitions = new Map(criteria.map((category) => [String(category.id), category]));
   const entries = Array.isArray(scores) ?
@@ -29,7 +32,8 @@ export function restoreEvaluationRatings(scores, criteria) {
     const ratings = category.indicators.map((indicator, index) => {
       if (!entry) return '';
       const savedIndex = entry.indicators[index] === indicator ? index : entry.indicators.indexOf(indicator);
-      return entry.ratings[savedIndex] ?? '';
+      const rating = entry.ratings[savedIndex];
+      return isStudentStarRating(rating) ? rating : '';
     });
     return [category.id, ratings];
   }));

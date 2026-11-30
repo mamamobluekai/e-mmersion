@@ -45,12 +45,14 @@ function requirementSummary(student, types, includeChecklist) {
   return summary;
 }
 
-async function getRequirementProgress(userIds, { includeChecklist = false } = {}) {
+async function getRequirementProgress(userIds, { includeChecklist = false, db = pool, periodId = null } = {}) {
   if (!userIds.length) return new Map();
   await ensureRequirementReviewSchema();
+  const documentTypes = getActiveDocumentTypes(db);
+  if (db !== pool) await documentTypes;
   const [types, result] = await Promise.all([
-    getActiveDocumentTypes(pool),
-    pool.query(
+    documentTypes,
+    db.query(
       `SELECT requested.user_id, s.id AS student_id, ss.status AS submission_status, ss.submitted_at,
               ${includeChecklist ? `to_jsonb(s) AS profile,
               ARRAY(SELECT DISTINCT d.document_type_id FROM student_documents d WHERE d.submission_id = ss.id) AS uploaded_type_ids,` : ''}
@@ -61,11 +63,12 @@ async function getRequirementProgress(userIds, { includeChecklist = false } = {}
               ) AS reviews
        FROM unnest($1::int[]) AS requested(user_id)
        LEFT JOIN students s ON s.user_id = requested.user_id
+       LEFT JOIN users account ON account.id = requested.user_id
        LEFT JOIN LATERAL (
          SELECT id, status, submitted_at FROM student_requirement_submissions
-         WHERE student_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1
+         WHERE student_id = s.id AND immersion_period_id IS NOT DISTINCT FROM COALESCE($2::int, account.immersion_period_id)
        ) ss ON TRUE`,
-      [userIds]
+      [userIds, periodId]
     ),
   ]);
   return new Map(result.rows.map((student) => [student.user_id, requirementSummary(student, types, includeChecklist)]));

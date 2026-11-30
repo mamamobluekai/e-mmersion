@@ -1,0 +1,118 @@
+.button {
+  composes: button from './DeployedStudentProgress.module.css';
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  text-decoration: none;
+}
+
+.link {
+  composes: button;
+}
+
+.button[aria-pressed='true'] {
+  color: var(--about-maroon);
+  border-color: var(--about-maroon);
+  background: var(--about-blush);
+}
+
+.toolbar,
+.group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.toolbar {
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--about-border);
+}
+
+.content {
+  padding: 12px 20px 16px;
+}
+
+.list {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.list:empty {
+  display: none;
+}
+
+.card {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--about-border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.card p {
+  margin: 4px 0;
+  color: var(--about-muted);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.row:has(.check) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.check {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.check input[type='checkbox'] {
+  appearance: auto;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--about-maroon);
+}
+
+.workdays {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.workdays :is(th, td) {
+  padding: 8px;
+  border-bottom: 1px solid var(--about-border);
+}
+
+@media (max-width: 680px) {
+  .toolbar,
+  .content {
+    padding-inline: 12px;
+  }
+
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .row:has(.check) {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .row:has(.check) .group {
+    grid-column: 2;
+  }
+}

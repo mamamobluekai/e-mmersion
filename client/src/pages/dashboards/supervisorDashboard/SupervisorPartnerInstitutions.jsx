@@ -7,6 +7,8 @@ import StudentDetailModal from '../../../components/shared/StudentDetailModal';
 import { getStudentName } from '../../../components/shared/studentFields';
 import { DeploymentDialog, SupervisorApprovedDeployments } from '../PartnerDeployments';
 import PlacementTransfers from '../PlacementTransfers';
+import InstitutionCover from '../../../components/shared/InstitutionCover';
+import InstitutionCoverEditor from './InstitutionCoverEditor';
 import styles from './SupervisorPartnerInstitutions.module.css';
 
 const views = [
@@ -15,11 +17,13 @@ const views = [
   { id: 'reassignments', label: 'Reassignments', Icon: ArrowRightLeft },
 ];
 
-function InstitutionRoster({ institution, onClose }) {
-  const [students, setStudents] = useState(null);
+function InstitutionRoster({ institution, onClose, batchIds }) {
+  const [roster, setStudents] = useState(null);
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const students = roster && [...new Map(roster.filter(({ batch_id }) => !batchIds || batchIds.has(batch_id))
+    .map((student) => [student.student_id, student])).values()];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -65,7 +69,7 @@ function InstitutionRoster({ institution, onClose }) {
   </DeploymentDialog>;
 }
 
-export default function SupervisorPartnerInstitutions() {
+export default function SupervisorPartnerInstitutions({ scope }) {
   const [params, setParams] = useSearchParams();
   const [institutions, setInstitutions] = useState(null);
   const [rosterInstitution, setRosterInstitution] = useState(null);
@@ -85,7 +89,7 @@ export default function SupervisorPartnerInstitutions() {
   }, [attempt]);
 
   const search = term.trim().toLowerCase();
-  const filtered = institutions?.filter((item) =>
+  const filtered = institutions?.filter((item) => (!scope || scope.institutionIds.has(item.id)) &&
     [item.name, item.industry, item.address].some((value) => value?.toLowerCase().includes(search)));
   const selectedPartner = institutions?.find(({ id }) => String(id) === params.get('partner'));
 
@@ -133,8 +137,11 @@ export default function SupervisorPartnerInstitutions() {
       </div> : institutions === null ? <p className={styles.state} role="status">Loading partner institutions…</p> :
         filtered.length ? <div className={styles.grid}>
           {filtered.map((institution) => {
-            const count = Number(institution.batch_count);
+            const count = scope ? scope.deployments.filter(({ partner_institution_id }) => partner_institution_id === institution.id).length
+              : Number(institution.batch_count);
             return <article key={institution.id} className={styles.card}>
+              {institution.can_edit_cover ? <InstitutionCoverEditor institution={institution} />
+                : <InstitutionCover url={institution.cover_photo_url} />}
               <div className={styles.cardHeading}>
                 <span className={styles.cardIcon}><Building2 size={20} aria-hidden="true" /></span>
                 <div>
@@ -161,12 +168,12 @@ export default function SupervisorPartnerInstitutions() {
         <span>{selectedPartner?.name || 'Selected institution'}</span>
         <button type="button" className={styles.secondary} onClick={() => switchView('deployments')}>Clear institution filter</button>
       </div>}
-      <SupervisorApprovedDeployments search={term} />
+      <SupervisorApprovedDeployments search={term} requestIds={scope?.requestIds} />
     </div>}
 
-    {view === 'reassignments' && <PlacementTransfers role="supervisor" showEmpty />}
+    {view === 'reassignments' && <PlacementTransfers role="supervisor" deploymentIds={scope?.requestIds} showEmpty />}
 
-    {rosterInstitution && <InstitutionRoster key={rosterInstitution.id} institution={rosterInstitution}
+    {rosterInstitution && <InstitutionRoster key={rosterInstitution.id} institution={rosterInstitution} batchIds={scope?.batchIds}
       onClose={() => setRosterInstitution(null)} />}
   </div>;
 }

@@ -313,8 +313,12 @@ async function archivePeriod(periodId, archivedBy) {
         ).then((r) => r.rows),
         client.query(
           `SELECT sd.* FROM student_documents sd
-           WHERE sd.student_id = ANY($1::int[])`,
-          [studentPks]
+           JOIN student_requirement_submissions submission ON submission.id = sd.submission_id
+           WHERE (submission.immersion_period_id = $1 AND EXISTS (
+             SELECT 1 FROM teacher_batch_students roster
+             WHERE roster.teacher_batch_id = $2 AND roster.student_id = sd.student_id
+           )) OR (submission.immersion_period_id IS NULL AND sd.student_id = ANY($3::int[]))`,
+          [periodId, batch.id, studentPks]
         ).then((r) => r.rows),
         client.query(
           `SELECT e.* FROM student_evaluations e
@@ -461,11 +465,11 @@ async function archivePeriod(periodId, archivedBy) {
     if (batchIds.length) {
       await client.query(`DELETE FROM attendance_config WHERE teacher_batch_id = ANY($1::int[])`, [batchIds]);
     }
+    await client.query(
+      `DELETE FROM student_requirement_submissions WHERE immersion_period_id = $1 OR student_id = ANY($2::int[])`,
+      [periodId, studentPks]
+    );
     if (studentPks.length) {
-      await client.query(
-        `DELETE FROM student_requirement_submissions WHERE student_id = ANY($1::int[])`,
-        [studentPks]
-      );
       await client.query(
         `DELETE FROM student_documents WHERE student_id = ANY($1::int[])`,
         [studentPks]

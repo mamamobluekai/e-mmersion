@@ -20,26 +20,28 @@ export async function getMyPartnerInstitutions(token, signal) {
   return res.data;
 }
 
-export async function getTeacherInstitutionOverview(institutionId, token, signal) {
+export async function getTeacherInstitutionOverview(institutionId, token, signal, placementIds) {
   const res = await axios.get(`${API_BASE}/coordinator/teacher-partner-institutions/${institutionId}/overview`, {
     headers: authHeaders(token),
     signal,
+    params: { placementIds: placementIds?.join(',') },
   });
   return res.data;
 }
 
-export async function getTeacherPartnerInstitution(institutionId, token, signal) {
+export async function getTeacherPartnerInstitution(institutionId, token, signal, placementIds) {
   const res = await axios.get(`${API_BASE}/coordinator/teacher-partner-institutions/${institutionId}`, {
     headers: authHeaders(token),
     signal,
+    params: { placementIds: placementIds?.join(',') },
   });
   return res.data;
 }
 
-export async function getPartnerInstitutionStudents(institutionId, token, signal) {
+export async function getPartnerInstitutionStudents(institutionId, token, signal, placementIds) {
   const res = await axios.get(`${API_BASE}/coordinator/partner-institutions/${institutionId}/students`, {
     headers: authHeaders(token),
-    params: { view: 'roster' },
+    params: { view: 'roster', placementIds: placementIds?.join(',') },
     signal,
   });
   return res.data;
@@ -168,9 +170,11 @@ export async function getBatchSchedules(batchId, token) {
 
 /* ---------------- Evaluations ---------------- */
 
-export async function getTeacherBatchEvaluations() {
+export async function getTeacherBatchEvaluations(placementIds, signal) {
   const res = await axios.get(`${API_BASE}/evaluation/teacher/my-batch`, {
     headers: authHeaders(getToken()),
+    params: { placementIds: placementIds?.join(',') },
+    signal,
   });
   return res.data;
 }

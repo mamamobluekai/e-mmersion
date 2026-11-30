@@ -1,5 +1,5 @@
 const { normalizeEmail } = require('../utils/normalizeEmail');
-const { NO_PASSWORD_SENTINEL } = require('../utils/passwordPolicy');
+const staffActivation = require('./studentActivation.service');
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FIELDS = [
@@ -56,13 +56,14 @@ async function findStaffEmailConflicts(client, emails) {
   return new Set(rows.map(({ canonical_email }) => canonical_email));
 }
 
-async function insertPendingStaff(client, role, account, password = NO_PASSWORD_SENTINEL) {
+async function insertPendingStaff(client, role, account) {
   const { email, phone, firstName, lastName, employeeId, department, position } = account;
+  const { passwordHash, temporaryPassword } = await staffActivation.createTemporaryCredential();
   const { rows: [user] } = await client.query(`
-    INSERT INTO users (email, password, role, phone, status)
-    VALUES ($1, $2, $3, $4, 'pending')
+    INSERT INTO users (email, password, role, phone, status, temporary_password_expires_at)
+    VALUES ($1, $2, $3, $4, 'pending_activation', CURRENT_TIMESTAMP + make_interval(hours => $5))
     ON CONFLICT (email) DO NOTHING
-    RETURNING id, email, role, status, phone, created_at`, [email, password, role, phone || null]);
+    RETURNING id, email, role, status, phone, created_at`, [email, passwordHash, role, phone || null, staffActivation.TEMPORARY_PASSWORD_TTL_HOURS]);
   if (!user) return { error: `Duplicate email: ${email}` };
 
   const profile = await client.query(`
@@ -74,7 +75,7 @@ async function insertPendingStaff(client, role, account, password = NO_PASSWORD_
     const label = role === 'coordinator' ? 'coordinator ID' : 'employee ID';
     return { error: `Duplicate ${label}: ${employeeId}` };
   }
-  return { user: { ...user, first_name: firstName, last_name: lastName } };
+  return { user: { ...user, first_name: firstName, last_name: lastName }, temporaryPassword };
 }
 
 module.exports = { validateStaffAccount, findStaffEmailConflicts, insertPendingStaff };

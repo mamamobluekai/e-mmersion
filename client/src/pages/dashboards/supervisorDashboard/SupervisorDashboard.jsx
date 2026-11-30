@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react';
-import { Routes, Route, Navigate, Link } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Routes, Route, Navigate, Link, useNavigate } from 'react-router-dom';
 import { Building2, CalendarDays, ChevronRight, ClipboardList, ClipboardPenLine, UsersRound } from 'lucide-react';
-import { getSupervisorDashboard } from '../../../api/supervisorApi';
+import { getSupervisorBatchArchive, getSupervisorDashboard, changeSupervisorBatchArchive } from '../../../api/supervisorApi';
 
 import DashboardLayout from '../sharedSidebar/DashboardLayout';
 import DashboardTopNav from '../sharedSidebar/DashboardTopNav';
 import SupervisorSidebar from './SupervisorSidebar';
+import SupervisorBatchArchive from './SupervisorBatchArchive';
 import PartnerDeployments from '../PartnerDeployments';
 import SupervisorPartnerInstitutions from './SupervisorPartnerInstitutions';
 import SupervisorWorkplaceProfile from './SupervisorWorkplaceProfile';
@@ -26,6 +27,7 @@ import ActivityHistory from '../ActivityHistory';
 
 import SupervisorCalendar from './SupervisorCalendar';
 import SupervisorStudentProgress from './SupervisorStudentProgress';
+import StudentCompletion from '../StudentCompletion';
 import SupervisorStudentDocumentation from './SupervisorStudentDocumentation';
 import SupervisorReminders from './SupervisorReminders';
 import About from '../About';
@@ -40,6 +42,89 @@ const overviewShortcuts = [
 ];
 
 function SupervisorDashboard({ user, onLogout }) {
+  const navigate = useNavigate();
+  const [batchResult, setBatchResult] = useState(null);
+  const [selection, setSelection] = useState('');
+  const [batchRetry, setBatchRetry] = useState(0);
+  const resultVersion = useRef(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let loading = false;
+    async function load() {
+      if (loading) return;
+      loading = true;
+      const version = resultVersion.current;
+      try {
+        const { batches } = await getSupervisorBatchArchive(controller.signal);
+        if (!controller.signal.aborted && version === resultVersion.current) setBatchResult((previous) =>
+          !previous?.error && JSON.stringify(previous?.batches) === JSON.stringify(batches) ? previous : { batches });
+      } catch (error) {
+        if (!controller.signal.aborted && version === resultVersion.current) {
+          setBatchResult((previous) => ({ ...previous, error: error.message }));
+        }
+      } finally {
+        loading = false;
+      }
+    }
+    const refreshVisible = () => { if (document.visibilityState === 'visible') void load(); };
+    void load();
+    const timer = window.setInterval(refreshVisible, 30000);
+    window.addEventListener('focus', refreshVisible);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshVisible);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [batchRetry]);
+
+  const activeBatches = useMemo(() => (batchResult?.batches || []).filter(({ archivedAt }) => !archivedAt),
+    [batchResult?.batches]);
+  const batchOptions = activeBatches.map((batch) => {
+    const { batch_number, partner_name, request_id } = batch.deployments[0];
+    const name = batch_number ? `BATCH ${batch_number}` : batch.label;
+    const firstWorkday = batch.deployments.map(({ confirmed_schedule }) => confirmed_schedule?.start)
+      .filter(Boolean).sort()[0];
+    const year = (firstWorkday || batch.finalDay)?.slice(0, 4);
+    return { key: batch.key, label: year ? `${name} - ${year}` : name, school: batch.school || partner_name, request_id };
+  });
+  const options = batchOptions.map((option) => ({
+    key: option.key,
+    label: batchOptions.some((other) => other !== option && other.label === option.label)
+      ? `${option.label} · ${option.school} · ${option.request_id}`
+      : option.label,
+  })).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+  const selectedBatch = activeBatches.find(({ key }) => key === selection) ?? activeBatches[0];
+  const scope = useMemo(() => selectedBatch && ({
+    ...selectedBatch,
+    batchIds: new Set(selectedBatch.deployments.map(({ request_id }) => request_id)),
+    requestIds: new Set(selectedBatch.deployments.map(({ partner_request_id }) => partner_request_id)),
+    institutionIds: new Set(selectedBatch.deployments.map(({ partner_institution_id }) => partner_institution_id)),
+  }), [selectedBatch]);
+  const scopeKey = scope?.key ?? 'unassigned';
+  const batchProps = {
+    deployments: scope?.deployments ?? [],
+    batchError: batchResult?.batches ? '' : batchResult?.error,
+    retryBatches: () => setBatchRetry((value) => value + 1),
+  };
+  const batchPage = (element) => scope ? element : <div className={aboutStyles.page}>
+    <p role="status">{!batchResult ? 'Loading batches…' : batchResult.error ? 'Could not load batches.' :
+      'Choose an available batch or restore one from Archived Batches.'}</p>
+    {batchResult?.batches && <Link to="archived-batches">Archived Batches</Link>}
+  </div>;
+
+  async function changeArchive(action, year, keys) {
+    const { batches } = await changeSupervisorBatchArchive(action, year, keys);
+    resultVersion.current += 1;
+    setBatchResult({ batches });
+    if (action === 'restore') {
+      setSelection(keys[0]);
+      navigate('/dashboard/supervisor');
+    }
+  }
+
   return (
     <DashboardLayout
       topNav={
@@ -49,10 +134,13 @@ function SupervisorDashboard({ user, onLogout }) {
           title="Supervisor Dashboard"
         />
       }
-      sidebar={<SupervisorSidebar />}
+      sidebar={<SupervisorSidebar options={options} selection={scope?.key || ''} selectBatch={setSelection}
+        loading={!batchResult} error={batchResult?.error} retry={batchProps.retryBatches} />}
     >
       <Routes>
-        <Route index element={<SupervisorOverview user={user} />} />
+        <Route index element={<SupervisorOverview key={scopeKey} user={user} scope={scope} />} />
+        <Route path="archived-batches" element={<SupervisorBatchArchive batches={batchResult?.batches}
+          initialYear={scope?.year} error={batchProps.batchError} retry={batchProps.retryBatches} changeArchive={changeArchive} />} />
         <Route path="workplace-profile" element={<SupervisorWorkplaceProfile />} />
 
         <Route
@@ -61,39 +149,40 @@ function SupervisorDashboard({ user, onLogout }) {
         />
         <Route path="deployment-requests" element={<PartnerDeployments role="supervisor" />} />
 
-        <Route path="partner-institutions" element={<SupervisorPartnerInstitutions />} />
+        <Route path="partner-institutions" element={batchPage(<SupervisorPartnerInstitutions key={scopeKey} scope={scope} />)} />
 
-        <Route path="attendance" element={<SupervisorAttendance />} />
-        <Route path="makeup-workdays" element={<MakeupWorkdays role="supervisor" />} />
+        <Route path="attendance" element={batchPage(<SupervisorAttendance key={scopeKey} {...batchProps} />)} />
+        <Route path="makeup-workdays" element={batchPage(<MakeupWorkdays key={scopeKey} role="supervisor" scope={scope} />)} />
         <Route path="attendance/makeup" element={<Navigate to="/dashboard/supervisor/makeup-workdays" replace />} />
 
-        <Route path="student-progress" element={<SupervisorStudentProgress />} />
+        <Route path="student-progress" element={batchPage(<SupervisorStudentProgress key={scopeKey} {...batchProps} />)} />
+        <Route path="post-immersion/student-completion" element={batchPage(<StudentCompletion key={scopeKey} sidebarFilters={scope?.filters} />)} />
 
-        <Route path="student-documentation" element={<SupervisorStudentDocumentation />} />
+        <Route path="student-documentation" element={batchPage(<SupervisorStudentDocumentation key={scopeKey} scope={scope} />)} />
 
-        <Route path="attendance-schedule" element={<SupervisorSchedule />} />
+        <Route path="attendance-schedule" element={batchPage(<SupervisorSchedule key={scopeKey} {...batchProps} />)} />
 
-        <Route path="reports-concerns" element={<SupervisorReportsConcerns />} />
+        <Route path="reports-concerns" element={batchPage(<SupervisorReportsConcerns key={scopeKey} scope={scope} />)} />
 
         <Route
           path="evaluate"
-          element={<SupervisorEvaluateStudent />}
+          element={batchPage(<SupervisorEvaluateStudent key={scopeKey} scope={scope} />)}
         />
 
         <Route
           path="evaluation"
           element={<SupervisorEvaluation />}
         />
-        <Route path="student-feedback" element={<SupervisorStudentFeedback />} />
+        <Route path="student-feedback" element={batchPage(<SupervisorStudentFeedback key={scopeKey} scope={scope} />)} />
 
         <Route
           path="certifications"
-          element={<SupervisorCertifications />}
+          element={batchPage(<SupervisorCertifications key={scopeKey} scope={scope} />)}
         />
 
         <Route
           path="grade-appeals"
-          element={<SupervisorGradeAppeals />}
+          element={batchPage(<SupervisorGradeAppeals key={scopeKey} scope={scope} />)}
         />
 
         <Route path="announcements" element={<Announcements user={user} />} />
@@ -121,10 +210,11 @@ function SupervisorDashboard({ user, onLogout }) {
   );
 }
 
-function SupervisorOverview({ user }) {
+function SupervisorOverview({ user, scope }) {
   const [dashboard, setDashboard] = useState(null);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const filters = scope?.filters;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -133,7 +223,7 @@ function SupervisorOverview({ user }) {
       if (loading) return;
       loading = true;
       try {
-        const result = await getSupervisorDashboard(controller.signal);
+        const result = await getSupervisorDashboard(controller.signal, filters);
         if (controller.signal.aborted) return;
         setDashboard(result);
         setError('');
@@ -144,6 +234,7 @@ function SupervisorOverview({ user }) {
       }
     }
     const refreshVisible = () => { if (document.visibilityState === 'visible') void load(); };
+    if (!filters) return undefined;
     void load();
     const timer = window.setInterval(refreshVisible, 30000);
     window.addEventListener('focus', refreshVisible);
@@ -152,7 +243,7 @@ function SupervisorOverview({ user }) {
       window.clearInterval(timer);
       window.removeEventListener('focus', refreshVisible);
     };
-  }, [retry]);
+  }, [retry, filters]);
 
   const overview = dashboard?.overview;
   const attendance = overview?.todayAttendance;
@@ -198,10 +289,11 @@ function SupervisorOverview({ user }) {
       </section>}
       <div className={styles.overviewSplit}>
         <div className={styles.overviewLeft}>
-          {dashboard ? <SupervisorCalendar dashboard={dashboard} /> : !error && <p className={styles.panel} role="status">Loading attendance…</p>}
+          {dashboard ? <SupervisorCalendar dashboard={dashboard} useDeploymentDates /> : !error &&
+            <p className={styles.panel} role="status">{scope ? 'Loading attendance…' : 'Attendance appears when a batch is selected.'}</p>}
         </div>
         <div className={styles.overviewRight}>
-          <SupervisorReminders />
+          <SupervisorReminders deploymentIds={scope?.requestIds} />
         </div>
       </div>
 

@@ -2,11 +2,23 @@
 //
 // The server is the authority - it re-checks every password it receives - but
 // validating as the user types avoids a round trip and a generic "Validation
-// failed." message. Both must stay in step: the rule is 8+ characters with at
+// failed." message. Both must stay in step: the rule is 12+ characters with at
 // least one uppercase letter, one lowercase letter, and one digit.
 
+export const MIN_PASSWORD_LENGTH = 12;
 export const PASSWORD_REQUIREMENTS_TEXT =
-  'At least 8 characters with an uppercase letter, a lowercase letter, and a number.';
+  `Use at least ${MIN_PASSWORD_LENGTH} characters, with an uppercase letter, a lowercase letter, and a number.`;
+
+const utf8 = new TextEncoder();
+export const PASSWORD_RULES = [
+  { key: 'length', label: `At least ${MIN_PASSWORD_LENGTH} characters`, test: (value) => Array.from(value).length >= MIN_PASSWORD_LENGTH,
+    error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.` },
+  { key: 'byteLimit', label: '72 bytes or fewer', test: (value) => utf8.encode(value).length <= 72,
+    error: 'Password must be 72 bytes or fewer. Some characters use more than one byte.' },
+  { key: 'lowercase', label: 'Contains a lowercase letter', test: (value) => /[a-z]/.test(value), error: 'Password must include a lowercase letter.' },
+  { key: 'uppercase', label: 'Contains an uppercase letter', test: (value) => /[A-Z]/.test(value), error: 'Password must include an uppercase letter.' },
+  { key: 'number', label: 'Contains a number', test: (value) => /[0-9]/.test(value), error: 'Password must include a number.' },
+];
 
 /**
  * @returns {string|null} null when the password is acceptable, otherwise the
@@ -17,27 +29,7 @@ export function getPasswordProblem(password) {
     return 'Password is required.';
   }
 
-  if (password.length < 8) {
-    return 'Password must be at least 8 characters.';
-  }
-
-  if (password.length > 128) {
-    return 'Password must be 128 characters or fewer.';
-  }
-
-  if (!/[a-z]/.test(password)) {
-    return 'Password must include a lowercase letter.';
-  }
-
-  if (!/[A-Z]/.test(password)) {
-    return 'Password must include an uppercase letter.';
-  }
-
-  if (!/[0-9]/.test(password)) {
-    return 'Password must include a number.';
-  }
-
-  return null;
+  return PASSWORD_RULES.find((rule) => !rule.test(password))?.error ?? null;
 }
 
 // True once the password satisfies every rule. Use this to enable a submit

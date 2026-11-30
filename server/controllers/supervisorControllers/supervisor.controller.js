@@ -37,10 +37,11 @@ async function ensureSupervisorReportsTable(client = pool) {
 async function getSupervisorBatches(supervisorUserId) {
   const teacher = await pool.query(
     `SELECT tb.id AS request_id, tb.batch_label, NULL AS strand,
-            dr.id AS partner_request_id, dr.confirmed_schedule,
+            dr.id AS partner_request_id, dr.confirmed_schedule, dr.coordinator_batch_id,
+            cb.batch_number, c.school AS coordinator_school, dr.partner_institution_id, pi.name AS partner_name,
             c.first_name AS coordinator_first_name, c.last_name AS coordinator_last_name,
             c.employee_id AS coordinator_employee_id, c.department AS coordinator_department,
-            c.designation AS coordinator_designation, c.school AS coordinator_school,
+            c.designation AS coordinator_designation,
             cu.email AS coordinator_email, cu.phone AS coordinator_phone,
             t.first_name AS teacher_first_name, t.last_name AS teacher_last_name,
             t.employee_id AS teacher_employee_id, t.department AS teacher_department,
@@ -53,8 +54,10 @@ async function getSupervisorBatches(supervisorUserId) {
      LEFT JOIN teachers t ON t.id = tb.teacher_id
      LEFT JOIN users tu ON tu.id = t.user_id
      JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
+     LEFT JOIN coordinator_deployment_batches cb ON cb.id = dr.coordinator_batch_id
+     JOIN partner_institutions pi ON pi.id = dr.partner_institution_id
      WHERE tb.supervisor_id = $1 AND dr.supervisor_id = $1 AND tb.archived_at IS NULL
-     ORDER BY tb.created_at DESC`, [supervisorUserId]
+     ORDER BY COALESCE(cb.created_at, tb.created_at) DESC, tb.id DESC`, [supervisorUserId]
   );
   return teacher.rows;
 }
@@ -62,7 +65,11 @@ async function getSupervisorBatches(supervisorUserId) {
 async function getSupervisorPartnerInstitutions(req, res) {
   const result = await pool.query(
     `SELECT DISTINCT ON (pi.id)
-            pi.id, pi.name, pi.industry, pi.description, pi.address,
+            pi.id, pi.name, pi.industry, pi.description, pi.address, pi.cover_photo_url,
+            pi.is_active AND EXISTS (
+              SELECT 1 FROM partner_institution_supervisor_history h
+              WHERE h.institution_id = pi.id AND h.supervisor_user_id = $1 AND h.ended_at IS NULL
+            ) AS can_edit_cover,
             MIN(dr.confirmed_schedule->>'start') AS deployment_start,
             MAX(dr.confirmed_schedule->>'end') AS deployment_end,
             COUNT(DISTINCT tb.id) AS batch_count
@@ -94,6 +101,7 @@ async function getTeacherBatchStudents(requestId, supervisorUserId) {
      FROM teacher_batch_students tbs JOIN teacher_batches tb ON tb.id = tbs.teacher_batch_id
      JOIN students s ON s.id = tbs.student_id JOIN users u ON u.id = s.user_id
      JOIN student_requirement_submissions srs ON srs.user_id = u.id
+       AND srs.immersion_period_id IS NOT DISTINCT FROM COALESCE(tb.immersion_period_id, u.immersion_period_id)
      LEFT JOIN LATERAL (
        SELECT certificate_number, cloudinary_url
        FROM certificates c
@@ -121,13 +129,14 @@ async function getSupervisorPartnerInstitutionStudents(req, res) {
     return res.status(400).json({ error: 'Invalid partner institution.' });
   }
   const result = await pool.query(
-    `SELECT ${studentFields}
+    `SELECT ${studentFields}, tb.id AS batch_id
      FROM teacher_batch_students tbs
      JOIN teacher_batches tb ON tb.id = tbs.teacher_batch_id
      JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id AND dr.workflow_version = 2 AND dr.status = 'approved'
      JOIN students s ON s.id = tbs.student_id
      JOIN users u ON u.id = s.user_id
      JOIN student_requirement_submissions srs ON srs.user_id = u.id
+       AND srs.immersion_period_id IS NOT DISTINCT FROM COALESCE(dr.immersion_period_id, tb.immersion_period_id, u.immersion_period_id)
      LEFT JOIN LATERAL (
        SELECT certificate_number, cloudinary_url
        FROM certificates c
@@ -165,11 +174,15 @@ async function loadSupervisorBatchesWithStudents(supervisorUserId) {
 
       const userIds = students.map((s) => s.user_id);
       const docsResult = await pool.query(
-        `SELECT student_id, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status = 'Verified')::int AS verified
+        `SELECT sd.student_id, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE sd.status = 'Verified')::int AS verified
          FROM student_documents sd JOIN students s ON s.id = sd.student_id
+         JOIN student_requirement_submissions submission ON submission.id = sd.submission_id
+         JOIN users account ON account.id = s.user_id
+         JOIN teacher_batches batch ON batch.id = $2
          WHERE s.user_id = ANY($1::int[])
-         GROUP BY student_id`,
-        [userIds]
+           AND submission.immersion_period_id IS NOT DISTINCT FROM COALESCE(batch.immersion_period_id, account.immersion_period_id)
+         GROUP BY sd.student_id`,
+        [userIds, batch.request_id]
       );
       const docsByStudent = new Map(docsResult.rows.map((row) => [row.student_id, { total: Number(row.total), verified: Number(row.verified) }]));
 
@@ -251,7 +264,11 @@ const getSupervisorBatchStudents = async (req, res) => {
   try {
     if (req.query.include_students === 'false') {
       const batches = await getSupervisorBatches(req.user.id);
-      return res.json({ batches: batches.map(({ request_id, batch_label, source }) => ({ request_id, batch_label, source })) });
+      return res.json({ batches: batches.map(({ request_id, batch_label, source, partner_request_id, confirmed_schedule,
+        coordinator_batch_id, batch_number, coordinator_school, partner_institution_id, partner_name }) => ({
+        request_id, batch_label, source, partner_request_id, confirmed_schedule, coordinator_batch_id, batch_number,
+        coordinator_school, partner_institution_id, partner_name,
+      })) });
     }
     const batches = await loadSupervisorBatchesWithStudents(req.user.id);
     res.json({ batches });

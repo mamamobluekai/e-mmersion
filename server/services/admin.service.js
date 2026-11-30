@@ -4,6 +4,10 @@ const { TZ, computePeriodStatus } = require('../utils/manilaDate');
 const { getImmersionPeriods, createImmersionPeriod, updateImmersionPeriod, deleteImmersionPeriod } = require('./immersionPeriods.service');
 const { generateTemporaryPassword } = require('../utils/generatePassword');
 const { hashPassword } = require('../utils/hashPassword');
+const { NO_PASSWORD_SENTINEL } = require('../utils/passwordPolicy');
+const { revokeApprovalTokens } = require('./approvalLink.service');
+const { supportsTemporaryActivation } = require('./studentActivation.service');
+const { withAccount, endSessions, disconnectSessions } = require('./deviceSessions.service');
 
 async function ensureAdminTables() {
   await pool.query(`
@@ -67,11 +71,13 @@ async function ensureAdminTables() {
   `);
 }
 
-const USER_SELECT = `
-  SELECT u.id, u.email, u.role, u.status, u.phone, u.created_at, u.updated_at,
+const userSelect = (staffUpload = false) => `
+  SELECT u.id, u.email, u.role, u.status, u.phone, u.created_at, u.updated_at, u.admin_archived_at,
          COALESCE(s.first_name, t.first_name, a.first_name, sup.first_name, c.first_name, '') AS first_name,
          COALESCE(s.last_name, t.last_name, a.last_name, sup.last_name, c.last_name, '')     AS last_name,
          COALESCE(s.student_number, t.employee_id, a.employee_id, sup.employee_id, c.employee_id, '') AS identifier
+         ${staffUpload ? `, (u.status = 'pending_activation' OR (u.status IN ('approved', 'active')
+           AND u.password IS NOT DISTINCT FROM $1)) AS needs_password_setup` : ''}
   FROM users u
   LEFT JOIN students s        ON u.id = s.user_id       AND u.role = 'student'
   LEFT JOIN teachers t        ON u.id = t.user_id       AND u.role = 'teacher'
@@ -88,9 +94,14 @@ const USER_STATUS_GROUPS = {
 
 async function getUserDirectorySummary() {
   const { rows } = await pool.query(`
-    SELECT role, status, count(*)::int AS count FROM users GROUP BY role, status`);
-  const summary = { total: 0, active: 0, pending: 0, inactive: 0, roles: {} };
-  for (const { role, status, count } of rows) {
+    SELECT role, status, admin_archived_at IS NOT NULL AS archived, count(*)::int AS count
+    FROM users GROUP BY role, status, archived`);
+  const summary = { total: 0, active: 0, pending: 0, inactive: 0, archived: 0, roles: {} };
+  for (const { role, status, archived, count } of rows) {
+    if (archived) {
+      summary.archived += count;
+      continue;
+    }
     summary.total += count;
     summary.roles[role] = (summary.roles[role] ?? 0) + count;
     const group = Object.keys(USER_STATUS_GROUPS).find((key) => USER_STATUS_GROUPS[key].includes(status));
@@ -99,9 +110,14 @@ async function getUserDirectorySummary() {
   return summary;
 }
 
-async function getUsers({ search, role, status, statusGroup, page = 1, limit = 20 }) {
-  const filters = [];
+async function getUsers({ search, role, status, statusGroup, staffUpload = false, archived = false, page = 1, limit = 20, exportAll = false }) {
+  const filters = [archived ? 'admin_archived_at IS NOT NULL' : 'admin_archived_at IS NULL'];
   const values = [];
+  if (staffUpload) {
+    values.push(NO_PASSWORD_SENTINEL);
+    filters.push("role IN ('teacher', 'coordinator')");
+    if (!statusGroup) filters.push("status IN ('approved', 'active', 'pending', 'pending_activation')");
+  }
   if (role) {
     values.push(role);
     filters.push(`role = $${values.length}`);
@@ -121,12 +137,13 @@ async function getUsers({ search, role, status, statusGroup, page = 1, limit = 2
       OR identifier ILIKE ${term} ESCAPE '!')`);
   }
 
-  const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
-  const directory = `FROM (${USER_SELECT}) AS directory ${where}`;
+  const directory = `FROM (${userSelect(staffUpload)}) AS directory WHERE ${filters.join(' AND ')}`;
+  const order = archived ? 'admin_archived_at DESC, id DESC' : 'created_at DESC, id DESC';
+  if (exportAll) return { users: (await pool.query(`SELECT * ${directory} ORDER BY ${order}`, values)).rows };
   const offset = (page - 1) * limit;
 
   const [dataResult, countResult] = await Promise.all([
-    pool.query(`SELECT * ${directory} ORDER BY created_at DESC, id DESC
+    pool.query(`SELECT * ${directory} ORDER BY ${order}
       LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, [...values, limit, offset]),
     pool.query(`SELECT count(*)::int AS total ${directory}`, values),
   ]);
@@ -135,7 +152,7 @@ async function getUsers({ search, role, status, statusGroup, page = 1, limit = 2
 }
 
 async function getUserById(id) {
-  const result = await pool.query(`${USER_SELECT} WHERE u.id = $1`, [id]);
+  const result = await pool.query(`${userSelect()} WHERE u.id = $1`, [id]);
   if (result.rows.length === 0) return null;
   const user = result.rows[0];
 
@@ -177,21 +194,89 @@ async function updateUser(id, payload) {
   }
   if (fields.length === 0) return getUserById(id);
   values.push(id);
-  await pool.query(
-    `UPDATE users SET ${fields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${i} RETURNING id`,
+  const { rowCount } = await pool.query(
+    `UPDATE users SET ${fields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${i} AND admin_archived_at IS NULL`,
     values
   );
-  return getUserById(id);
+  return rowCount ? getUserById(id) : null;
+}
+
+async function changeDirectoryUserStatus(id, status) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [account] } = await client.query(
+      `SELECT id, email, role, status, updated_at, temporary_password_expires_at, admin_archived_at
+       FROM users WHERE id = $1 FOR UPDATE`,
+      [id],
+    );
+    let result = null;
+    let ended = [];
+    if (account?.admin_archived_at) {
+      await client.query('COMMIT');
+      return { archived: true };
+    }
+    if (account) {
+      const { temporary_password_expires_at: temporaryExpiry, ...user } = account;
+      const usesTemporaryCredentials = supportsTemporaryActivation(user.role)
+        && (temporaryExpiry != null || user.status === 'pending_activation');
+      const next = status === 'approved' && usesTemporaryCredentials ? 'pending_activation' : status;
+      const alreadyActive = next === 'approved' && USER_STATUS_GROUPS.active.includes(user.status);
+      const changed = user.status !== next && !alreadyActive;
+      if (changed) {
+        const deactivating = next === 'disapproved';
+        const { rows: [updated] } = await client.query(
+          `UPDATE users SET status = $2, updated_at = CURRENT_TIMESTAMP,
+             temporary_password_expires_at = CASE WHEN $3 THEN CURRENT_TIMESTAMP ELSE temporary_password_expires_at END,
+             login_security_version = login_security_version + CASE WHEN $4 THEN 1 ELSE 0 END
+           WHERE id = $1 RETURNING status, updated_at`,
+          [id, next, deactivating && usesTemporaryCredentials, deactivating],
+        );
+        Object.assign(user, updated);
+        if (deactivating) {
+          await revokeApprovalTokens(id, client);
+          ended = await endSessions(client, id);
+        }
+      }
+      result = { user, changed };
+    }
+    await client.query('COMMIT');
+    if (ended.length) disconnectSessions(ended);
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function changeDirectoryUserArchive(id, archived) {
+  const result = await withAccount(id, async (db) => {
+    const { rowCount } = await db.query(
+      `UPDATE users SET admin_archived_at = CASE WHEN $2 THEN CURRENT_TIMESTAMP ELSE NULL END,
+         status = 'disapproved', updated_at = CURRENT_TIMESTAMP,
+         temporary_password_expires_at = CASE WHEN $2 AND temporary_password_expires_at IS NOT NULL
+           THEN CURRENT_TIMESTAMP ELSE temporary_password_expires_at END,
+         login_security_version = login_security_version + CASE WHEN $2 THEN 1 ELSE 0 END
+       WHERE id = $1 AND (admin_archived_at IS NOT NULL) <> $2`, [id, archived],
+    );
+    if (!rowCount || !archived) return { changed: Boolean(rowCount), ended: [] };
+    await revokeApprovalTokens(id, db);
+    return { changed: true, ended: await endSessions(db, id) };
+  });
+  if (result?.ended.length) disconnectSessions(result.ended);
+  return result?.changed ?? null;
 }
 
 async function resetUserPassword(id, providedPassword) {
   const tempPassword = providedPassword || generateTemporaryPassword();
   const hashed = await hashPassword(tempPassword);
-  await pool.query(
-    `UPDATE users SET password = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING id`,
+  const { rowCount } = await pool.query(
+    `UPDATE users SET password = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND admin_archived_at IS NULL`,
     [hashed, id]
   );
-  return { tempPassword };
+  return rowCount ? { tempPassword } : null;
 }
 
 const ROLE_LABELS = {
@@ -682,6 +767,8 @@ module.exports = {
   USER_STATUS_GROUPS,
   getUserById,
   updateUser,
+  changeDirectoryUserStatus,
+  changeDirectoryUserArchive,
   resetUserPassword,
   updateAdminProfile,
   updateAdminPassword,
@@ -734,6 +821,8 @@ module.exports = {
   USER_STATUS_GROUPS,
   getUserById,
   updateUser,
+  changeDirectoryUserStatus,
+  changeDirectoryUserArchive,
   resetUserPassword,
   updateAdminProfile,
   updateAdminPassword,

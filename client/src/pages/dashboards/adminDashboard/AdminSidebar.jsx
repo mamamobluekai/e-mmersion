@@ -27,15 +27,15 @@ const links = [
     end: true,
   },
   {
-    to: '/dashboard/admin/users',
-    label: 'User Management',
-    icon: Users,
-    group: 'Monitor Users',
-  },
-  {
     to: '/dashboard/admin/upload-users',
     label: 'Upload Users',
     icon: Upload,
+    group: 'USER & ACCOUNT MANAGEMENT',
+  },
+  {
+    to: '/dashboard/admin/users',
+    label: 'User Management',
+    icon: Users,
   },
   {
     to: '/dashboard/admin/coordinator-management',
@@ -43,19 +43,16 @@ const links = [
     icon: ShieldCheck,
   },
   {
-    to: '/dashboard/admin/archives',
-    label: 'Archived Periods',
-    icon: Archive,
-  },
-  {
     to: '/dashboard/admin/deployments',
     label: 'Partner Deployments',
     icon: ClipboardList,
+    group: 'WORK IMMERSION MANAGEMENT',
   },
   {
     to: '/dashboard/admin/student-monitoring',
     label: 'Student Monitoring',
     icon: GraduationCap,
+    group: 'MONITORING',
   },
   {
     to: '/dashboard/admin/student-attendance-monitoring',
@@ -63,14 +60,20 @@ const links = [
     icon: CalendarCheck2,
   },
   {
+    to: '/dashboard/admin/teacher-monitoring',
+    label: 'Teacher Monitoring',
+    icon: BookOpenCheck,
+  },
+  {
     to: '/dashboard/admin/supervisor-monitoring',
     label: 'Supervisor Monitoring',
     icon: BriefcaseBusiness,
   },
   {
-    to: '/dashboard/admin/teacher-monitoring',
-    label: 'Teacher Monitoring',
-    icon: BookOpenCheck,
+    to: '/dashboard/admin/archives',
+    label: 'Archived Periods',
+    icon: Archive,
+    group: 'RECORDS',
   },
   {
     to: '/dashboard/admin/support-management',

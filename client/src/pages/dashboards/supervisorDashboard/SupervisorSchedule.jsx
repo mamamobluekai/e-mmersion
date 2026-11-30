@@ -1,6 +1,6 @@
 ﻿import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { getSupervisorBatches, updateSupervisorBatchWindows } from '../../../api/supervisorApi';
+import { updateSupervisorBatchWindows } from '../../../api/supervisorApi';
 import styles from './SupervisorSchedule.module.css';
 
 const monthFormatter = new Intl.DateTimeFormat('en-PH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -89,8 +89,8 @@ function WorkdayCalendar({ dates }) {
   </>;
 }
 
-export default function SupervisorSchedule() {
-  const [result, setResult] = useState(null);
+export default function SupervisorSchedule({ deployments, batchError, retryBatches }) {
+  const [savedWindows, setSavedWindows] = useState(null);
   const [selectedId, setSelectedId] = useState('');
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(null);
@@ -98,18 +98,10 @@ export default function SupervisorSchedule() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  useEffect(() => {
-    let active = true;
-    getSupervisorBatches().then(
-      ({ batches }) => { if (active) setResult({ batches }); },
-      (error) => { if (active) setResult({ error: error.message }); },
-    );
-    return () => { active = false; };
-  }, []);
-
-  const batches = result?.batches || [];
+  const batches = deployments || [];
   const deployment = batches.find(({ request_id }) => String(request_id) === selectedId) || batches[0];
-  const schedule = deployment?.confirmed_schedule;
+  const schedule = savedWindows && savedWindows.previous === deployment?.confirmed_schedule
+    ? { ...deployment.confirmed_schedule, windows: savedWindows.windows } : deployment?.confirmed_schedule;
 
   // Reset any in-progress edit when the supervisor switches deployment.
   useEffect(() => { setEditing(false); setDraft(null); setError(''); setNotice(''); }, [deployment?.request_id]);
@@ -134,13 +126,8 @@ export default function SupervisorSchedule() {
     setError('');
     try {
       const { windows } = await updateSupervisorBatchWindows(deployment.request_id, draft);
-      setResult((prev) => ({
-        ...prev,
-        batches: (prev?.batches || []).map((batch) =>
-          String(batch.request_id) === String(deployment.request_id)
-            ? { ...batch, confirmed_schedule: { ...batch.confirmed_schedule, windows } }
-            : batch),
-      }));
+      setSavedWindows({ previous: deployment.confirmed_schedule, windows });
+      retryBatches();
       setEditing(false);
       setDraft(null);
       setNotice('Attendance hours updated. The coordinator and supervisor have been notified.');
@@ -165,9 +152,9 @@ export default function SupervisorSchedule() {
         </select>
       </label>}
     </div>
-    {!result && <p className={styles.loadingPanel} role="status">Loading approved deployments...</p>}
-    {result?.error && <p className={styles.empty} role="alert">{result.error}</p>}
-    {result && !result.error && !schedule && <p className={styles.empty}>No finalized deployments yet.</p>}
+    {!deployments && !batchError && <p className={styles.loadingPanel} role="status">Loading approved deployments...</p>}
+    {batchError && <p className={styles.empty} role="alert">{batchError}{' '}<button type="button" onClick={retryBatches}>Retry</button></p>}
+    {deployments && !schedule && <p className={styles.empty}>No finalized deployments yet.</p>}
     {schedule && <section className={styles.card} aria-label="Agreed attendance schedule">
       <div className={styles.scheduleLayout}>
         <section className={styles.attendanceHours}>

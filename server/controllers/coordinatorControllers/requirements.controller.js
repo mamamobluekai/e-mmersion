@@ -29,7 +29,8 @@ const {
   reviewStatusTransitionError,
 } = require('./requirementsSubmissionPolicy');
 const streamifier = require('streamifier');
-const { ensureIntakeSchema, teacherReviewScope } = require('../../services/teacherStudentIntake.service');
+const { ensureIntakeSchema, workingSubmissionScope, teacherCanReviewSubmissions } = require('../../services/teacherStudentIntake.service');
+const { coordinatorWorkingStudent } = require('../../utils/coordinatorArchiveScope');
 
 const lockSubmission = async (client, submissionId) => {
   const result = await client.query(
@@ -429,13 +430,20 @@ const getRequirements = async (req, res) => {
       student = await getOrCreateStudent(client, actorId, {});
       await getOrCreateSubmission(client, student, student.user_id);
     } else {
-      const staffScope = role === 'teacher' ? `s.archived_at IS NULL AND ${teacherReviewScope('s', '$2')}` : 'TRUE';
+      const staffScope = role === 'teacher' ? `EXISTS (
+        SELECT 1 FROM student_requirement_submissions submission JOIN users account ON account.id = s.user_id
+        WHERE submission.student_id = s.id AND ${workingSubmissionScope('s', 'account', 'submission', '$2')}
+      )` : role === 'coordinator' ? `NOT EXISTS (
+        SELECT 1 FROM student_requirement_submissions submission JOIN users account ON account.id = s.user_id
+        WHERE submission.student_id = s.id AND submission.immersion_period_id = account.immersion_period_id
+          AND NOT ${coordinatorWorkingStudent('s.id', 'account.immersion_period_id', '$2', 'submission')}
+      )` : 'TRUE';
       if (role === 'teacher') await ensureIntakeSchema();
       const result = await client.query(
         `SELECT s.id FROM students s WHERE ${staffScope}
           AND (${role === 'admin' ? 's.id::text = $1 OR s.student_number = $1 OR s.user_id::text = $1' : 's.id::text = $1'})
           ORDER BY (s.id::text = $1) DESC, (s.student_number = $1) DESC, s.id LIMIT 1`,
-        role === 'teacher' ? [studentIdParam, actorId] : [studentIdParam]
+        ['teacher', 'coordinator'].includes(role) ? [studentIdParam, actorId] : [studentIdParam]
       );
       if (!result.rows.length) return res.status(404).json({ error: 'Student requirements not found.' });
       student = result.rows[0];
@@ -540,11 +548,11 @@ const uploadDocument = async (req, res) => {
     const existingDocument = await client.query(
       `SELECT id
          FROM student_documents
-        WHERE student_id = $1 AND document_type_id = $2
+        WHERE submission_id = $1 AND document_type_id = $2
         ORDER BY uploaded_date DESC, id DESC
         LIMIT 1
         FOR UPDATE`,
-      [student.id, type.rows[0].id]
+      [submission.id, type.rows[0].id]
     );
     const previousStatus = currentState.rows[0]?.status || null;
     const isResubmission = previousStatus === 'NEEDS REVISION';
@@ -696,8 +704,11 @@ const deleteDocument = async (req, res) => {
       `SELECT sd.id
          FROM student_documents sd
          JOIN students s ON s.id = sd.student_id
+         JOIN student_requirement_submissions sub ON sub.id = sd.submission_id
+         JOIN users account ON account.id = s.user_id
         WHERE sd.id = $1
           AND ($2::text <> 'student' OR s.user_id = $3)
+          AND sub.immersion_period_id IS NOT DISTINCT FROM account.immersion_period_id
         FOR UPDATE OF sd`,
       [req.params.id, req.user.role, req.user.id]
     );
@@ -791,10 +802,11 @@ const listSubmissions = async (req, res, exportReport = false) => {
     await ensureDocumentTypesSchema();
     const { status = null, search = null, strand = null } = req.query;
     const { role, id: actorId } = req.user;
-    const scope = role === 'teacher' ? `AND st.archived_at IS NULL AND ${teacherReviewScope('st', '$4')}` : '';
+    const scope = role === 'teacher' ? `AND ${workingSubmissionScope('st', 'account', 's', '$4')}` :
+      role === 'coordinator' ? `AND ${coordinatorWorkingStudent('st.id', 's.immersion_period_id', '$4', 's')}` : '';
     if (role === 'teacher') await ensureIntakeSchema();
     const params = [role === 'coordinator' ? 'Approved' : status === 'all' ? null : status, search || null, strand || null];
-    if (role === 'teacher') params.push(actorId);
+    if (['teacher', 'coordinator'].includes(role)) params.push(actorId);
     const result = await pool.query(
       `SELECT s.*, st.student_number, st.first_name, st.last_name, st.email, st.grade_level, st.track_strand,
               -- Full student row, so form requirements (Personal Information,
@@ -802,7 +814,10 @@ const listSubmissions = async (req, res, exportReport = false) => {
               to_jsonb(st) AS student
          FROM student_requirement_submissions s
          JOIN students st ON st.id = s.student_id
+         JOIN users account ON account.id = st.user_id
          WHERE ($1::text IS NULL OR lower(trim(s.status)) = lower($1))
+           AND s.immersion_period_id IS NOT DISTINCT FROM account.immersion_period_id
+           AND NOT EXISTS (SELECT 1 FROM archive_periods WHERE immersion_period_id = s.immersion_period_id)
            AND ($2::text IS NULL OR LOWER(st.student_number || ' ' || st.first_name || ' ' || st.last_name || ' ' || COALESCE(st.email,'') || ' ' || COALESCE(st.track_strand,'')) LIKE LOWER('%' || $2 || '%'))
            AND ($3::text IS NULL OR st.track_strand = $3)
            ${scope}
@@ -902,7 +917,8 @@ const reviewSubmission = async (req, res) => {
         WHERE srs.id = $1 FOR UPDATE OF srs`,
       [req.params.id]
     );
-    if (!currentRow.rows.length) {
+    if (!currentRow.rows.length ||
+      req.user.role === 'teacher' && !await teacherCanReviewSubmissions(client, req.user.id, [req.params.id])) {
       return res.status(404).json({ error: 'Submission not found.' });
     }
 
@@ -1002,7 +1018,9 @@ const bulkReviewSubmissions = async (req, res) => {
     await client.query('BEGIN');
     const locked = await client.query(`SELECT id, status FROM student_requirement_submissions
       WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`, [submission_ids]);
-    if (locked.rowCount !== new Set(submission_ids.map(Number)).size) {
+    const ids = [...new Set(submission_ids.map(Number))];
+    if (locked.rowCount !== ids.length ||
+      req.user.role === 'teacher' && !await teacherCanReviewSubmissions(client, req.user.id, ids)) {
       return res.status(404).json({ error: 'One or more submissions were not found.' });
     }
     // Approved submissions can only stay approved or be put on hold.
@@ -1199,7 +1217,8 @@ const reviewRequirement = async (req, res) => {
         FOR UPDATE`,
       [submissionId]
     );
-    if (!submission.rows.length) {
+    if (!submission.rows.length ||
+      req.user.role === 'teacher' && !await teacherCanReviewSubmissions(client, req.user.id, [submissionId])) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Submission not found.' });
     }

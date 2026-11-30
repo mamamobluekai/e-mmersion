@@ -10,7 +10,7 @@ const crypto = require('crypto');
 const pool = require('../db');
 const mailer = require('../utils/mailer');
 const { escapeHtml } = mailer;
-const { NO_PASSWORD_SENTINEL } = require('../utils/passwordPolicy');
+const { NO_PASSWORD_SENTINEL, getPasswordRequirements } = require('../utils/passwordPolicy');
 const { LINK_TTL_MINUTES, LINK_TTL_LABEL } = require('../utils/linkExpiry');
 
 // How long an emailed set-your-password link stays usable after approval.
@@ -31,7 +31,7 @@ const ROLE_LABELS = {
 mailer.verifyStartup();
 
 function getClientUrl() {
-  return process.env.CLIENT_URL || 'http://localhost:5173';
+  return (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/+$/, '');
 }
 
 function roleLabelFor(role) {
@@ -67,12 +67,11 @@ async function issueApprovalToken(userId, client = pool) {
   );
 
   const token = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + APPROVAL_TOKEN_TTL_MINUTES * 60 * 1000);
 
   await client.query(
     `INSERT INTO password_reset_tokens (user_id, token, expires_at)
-     VALUES ($1, $2, $3)`,
-    [userId, token, expiresAt],
+     VALUES ($1, $2, LOCALTIMESTAMP + make_interval(mins => $3))`,
+    [userId, token, APPROVAL_TOKEN_TTL_MINUTES],
   );
 
   return token;
@@ -160,8 +159,7 @@ function buildApprovalEmailHtml(user, token) {
       </p>
       <p style="color: #666; font-size: 12px;">
         After setting it you can sign in with your email, and change your password again
-        at any time from your profile settings. Your password needs at least 8 characters,
-        including an uppercase letter, a lowercase letter, and a number.
+        at any time from your profile settings. ${getPasswordRequirements()}
       </p>
       ${footer}
   `;
@@ -203,7 +201,7 @@ function buildApprovalEmailText(user, token) {
     `Set your password: ${getClientUrl()}/set-password?token=${encodeURIComponent(token)}`,
     '',
     `This link is valid for ${LINK_TTL_LABEL} and can be used only once.`,
-    'Your password needs at least 8 characters, including an uppercase letter, a lowercase letter, and a number.',
+    getPasswordRequirements(),
     '',
     signOff,
   ].join('\n');

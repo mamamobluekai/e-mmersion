@@ -38,7 +38,7 @@ const ERROR_RULES = [
   { match: 'Student ID already registered.', friendly: 'This student ID is already registered. Please use a different ID or sign in instead.' },
   { match: /passwords do not match/i, friendly: 'The passwords you entered do not match. Please check and try again.' },
   { match: 'Invalid email address.', friendly: 'Please enter a valid email address (e.g. name@example.com).' },
-  { match: 'Password must be at least 8 characters.', friendly: 'Your password must be at least 8 characters long.' },
+  { match: 'Password must be at least 12 characters.', friendly: 'Your password must be at least 12 characters long.' },
   { match: 'Password is required', friendly: 'Please enter your password.' },
   { match: 'Missing required fields.', friendly: 'Please fill in all required fields.' },
   { match: 'Validation failed.', friendly: 'Please check the information you entered and try again.' },

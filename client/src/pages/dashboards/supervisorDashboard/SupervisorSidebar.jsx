@@ -1,5 +1,6 @@
 import DashboardSidebar from '../sharedSidebar/DashboardSidebar';
 import UserProfileSettings from '../UserProfileSettings';
+import styles from '../teacherDashboard/TeacherSidebarBatch.module.css';
 
 import {
   ChartNoAxesColumn,
@@ -10,12 +11,15 @@ import {
   CalendarPlus,
   UsersRound,
   ClipboardPenLine,
+  ClipboardCheck,
   ScrollText,
   User,
   Megaphone,
   FileText,
   Info,
   Star,
+  Layers,
+  Archive,
 } from 'lucide-react';
 
 const links = [
@@ -76,7 +80,12 @@ const links = [
     to: '/dashboard/supervisor/evaluate',
     label: 'Evaluate Student',
     icon: ClipboardPenLine,
-    group: 'Post-Immersion',
+    group: 'Post-Work Immersion',
+  },
+  {
+    to: '/dashboard/supervisor/post-immersion/student-completion',
+    label: 'Student Completion',
+    icon: ClipboardCheck,
   },
   {
     to: '/dashboard/supervisor/student-feedback',
@@ -100,6 +109,12 @@ const links = [
     to: '/dashboard/supervisor/announcements',
     label: 'Announcements',
     icon: Megaphone,
+    group: 'Additional Features',
+  },
+  {
+    to: '/dashboard/supervisor/archived-batches',
+    label: 'Archived Batches',
+    icon: Archive,
   },
   {
     to: '/dashboard/supervisor/profile',
@@ -117,12 +132,27 @@ const links = [
   },
 ];
 
-function SupervisorSidebar({ isOpen, onClose }) {
+function SupervisorSidebar({ isOpen, onClose, options, selection, selectBatch, loading, error, retry }) {
   return (
     <DashboardSidebar
       title="Supervisor"
       subtitle="Partner Institutions"
       links={links}
+      aboveNav={<div className={styles.block}>
+        <label className={styles.label} htmlFor="supervisor-sidebar-batch">
+          <Layers size={14} aria-hidden="true" /> Work immersion batch
+        </label>
+        <select id="supervisor-sidebar-batch" className={styles.select} value={selection}
+          disabled={loading || options.length === 0} onChange={(event) => selectBatch(event.target.value)}>
+          {options.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+        </select>
+        {loading && <p className={styles.hint} role="status">Loading batches…</p>}
+        {!loading && !error && options.length === 0 && <p className={styles.hint}>No batches available.</p>}
+        {error && <>
+          <p className={styles.error} role="alert">Could not refresh batches.</p>
+          <button type="button" className={styles.retry} onClick={retry}>Retry</button>
+        </>}
+      </div>}
       isOpen={isOpen}
       onClose={onClose}
     />

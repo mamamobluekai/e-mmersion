@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Loader2, Users } from 'lucide-react';
-import { exportSupervisorStudentProgress, getSupervisorBatches, getSupervisorBatchProgress, getSupervisorStudentProgress } from '../../../api/supervisorApi';
+import { exportSupervisorStudentProgress, getSupervisorBatchProgress, getSupervisorStudentProgress } from '../../../api/supervisorApi';
 import ExportButton from '../../../components/CoordinatorExportButton';
 import { DeploymentDialog } from '../PartnerDeployments';
 import styles from './SupervisorStudentProgress.module.css';
@@ -61,7 +61,7 @@ function StudentDetail({ student, batch, onClose }) {
         <div className={styles.section}>
           <h3 className={styles.detailHeading}>Workday records</h3>
           <p className={styles.noteText}>{detail.attendance.completed} attendance days completed
-            {detail.documentation.total > 0 && ` · ${detail.documentation.completed} of ${detail.documentation.total} journals reviewed`}</p>
+            {detail.documentation.total > 0 && ` · ${detail.documentation.completed} of ${detail.documentation.total} documentation entries reviewed`}</p>
           {detail.days.length === 0 ? <p className={styles.noteText}>No workdays for this placement.</p> : (
             <ul className={styles.dayList}>
               {detail.days.map((day) => <li className={styles.dayRow} key={day.date}>
@@ -70,7 +70,7 @@ function StudentDetail({ student, batch, onClose }) {
                   {day.time_in && ` · In ${timeFormat.format(new Date(day.time_in))}`}
                   {day.time_out && ` · Out ${timeFormat.format(new Date(day.time_out))}`}
                 </span>
-                <span>Journal · {day.documentation}{day.score != null && ` · Score ${day.score}`}</span>
+                <span>Documentation · {day.documentation}{day.score != null && ` · Score ${day.score}`}</span>
               </li>)}
             </ul>
           )}
@@ -80,33 +80,22 @@ function StudentDetail({ student, batch, onClose }) {
   );
 }
 
-export default function SupervisorStudentProgress() {
-  const [deployments, setDeployments] = useState(null);
-  const [deploymentRetry, setDeploymentRetry] = useState(0);
-  const [batchId, setBatchId] = useState('');
-  const [roster, setRoster] = useState(null);
+export default function SupervisorStudentProgress({ deployments, batchError, retryBatches }) {
+  const [requestedId, setBatchId] = useState('');
+  const deployment = deployments?.find(({ request_id }) => String(request_id) === requestedId) ?? deployments?.[0];
+  const batchId = deployment ? String(deployment.request_id) : '';
+  const [result, setRoster] = useState(null);
+  const roster = result?.batchId === batchId ? result : null;
   const [rosterRetry, setRosterRetry] = useState(0);
   const [search, setSearch] = useState('');
   const [active, setActive] = useState(null);
 
   useEffect(() => {
-    const controller = new AbortController();
-    getSupervisorBatches({ includeStudents: false, signal: controller.signal })
-      .then(({ batches }) => {
-        if (controller.signal.aborted) return;
-        setDeployments({ batches });
-        setBatchId(batches.length ? String(batches[0].request_id) : '');
-      })
-      .catch((error) => { if (!controller.signal.aborted) setDeployments({ error: error.message }); });
-    return () => controller.abort();
-  }, [deploymentRetry]);
-
-  useEffect(() => {
     if (!batchId) return;
     const controller = new AbortController();
     getSupervisorBatchProgress(batchId, controller.signal)
-      .then((data) => { if (!controller.signal.aborted) setRoster({ data }); })
-      .catch((error) => { if (!controller.signal.aborted) setRoster({ error: error.message }); });
+      .then((data) => { if (!controller.signal.aborted) setRoster({ batchId, data }); })
+      .catch((error) => { if (!controller.signal.aborted) setRoster({ batchId, error: error.message }); });
     return () => controller.abort();
   }, [batchId, rosterRetry]);
 
@@ -114,14 +103,14 @@ export default function SupervisorStudentProgress() {
   const query = search.trim().toLowerCase();
   const visible = students.filter((student) =>
     fullName(student).toLowerCase().includes(query) || String(student.student_number ?? '').includes(query));
-  const error = deployments?.error || roster?.error;
+  const error = batchError || roster?.error;
 
   return (
     <section className={styles.wrapper} aria-labelledby="supervisor-student-progress-title">
       <header className={styles.sectionHeader}>
         <div>
           <h1 id="supervisor-student-progress-title">Student Progress</h1>
-          <p>Review immersion hours, requirements, and journals by deployment.</p>
+          <p>Review immersion hours, requirements, and documentation by deployment.</p>
         </div>
         <div className={styles.headerActions}>
           <ExportButton disabled={students.length === 0} onExport={(format) => exportSupervisorStudentProgress(format, batchId)}
@@ -129,7 +118,7 @@ export default function SupervisorStudentProgress() {
         </div>
       </header>
 
-      {deployments?.batches?.length > 0 && <div className={styles.filters}>
+      {deployments?.length > 0 && <div className={styles.filters}>
         <label>Deployment
           <select value={batchId} onChange={(event) => {
             setRoster(null);
@@ -137,7 +126,7 @@ export default function SupervisorStudentProgress() {
             setSearch('');
             setBatchId(event.target.value);
           }}>
-            {deployments.batches.map((batch) => <option key={batch.request_id} value={batch.request_id}>{batch.batch_label}</option>)}
+            {deployments.map((batch) => <option key={batch.request_id} value={batch.request_id}>{batch.batch_label}</option>)}
           </select>
         </label>
         <label>Find a student
@@ -147,9 +136,8 @@ export default function SupervisorStudentProgress() {
 
       {error ? <div className={styles.errorAlert} role="alert">
         {error} <button type="button" className={styles.secondaryButton} onClick={() => {
-          if (deployments?.error) {
-            setDeployments(null);
-            setDeploymentRetry(deploymentRetry + 1);
+          if (batchError) {
+            retryBatches();
           } else {
             setRoster(null);
             setRosterRetry(rosterRetry + 1);
@@ -161,7 +149,7 @@ export default function SupervisorStudentProgress() {
           <h3>{query ? 'No students match your search' : batchId ? 'No students in this deployment' : 'No deployments assigned yet'}</h3>
         </div> : <div className={styles.studentGrid}>
           {visible.map((student) => <button key={student.student_id} type="button" className={styles.studentCard} aria-haspopup="dialog"
-            onClick={() => setActive(student)}>
+            onClick={() => setActive({ batchId, student })}>
             <span className={styles.cardNameCol}>
               <strong className={styles.studentName}>{fullName(student)}</strong>
               <span>{hoursLabel(student.hours)}</span>
@@ -170,7 +158,7 @@ export default function SupervisorStudentProgress() {
           </button>)}
         </div>}
 
-      {active && <StudentDetail student={active} batch={roster.data.batch} onClose={() => setActive(null)} />}
+      {roster?.data && active?.batchId === batchId && <StudentDetail student={active.student} batch={roster.data.batch} onClose={() => setActive(null)} />}
     </section>
   );
 }

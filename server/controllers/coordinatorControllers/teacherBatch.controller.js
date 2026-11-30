@@ -1,6 +1,7 @@
 const pool = require('../../db/');
 const { nowInManilaDateOnly } = require('../../utils/manilaDate');
 const { positiveId } = require('../../services/partnerDeploymentPolicy');
+const { readPlacementIds } = require('../../utils/immersionBatchAccess');
 
 const teacherInstitutionDeployments = `
   FROM deployment_requests dr
@@ -70,7 +71,7 @@ const getMyTeacherPartnerInstitutions = async (req, res) => {
     }
 
     const result = await pool.query(
-      `SELECT pi.id, pi.name, pi.industry, pi.description, pi.address,
+      `SELECT pi.id, pi.name, pi.industry, pi.description, pi.address, pi.cover_photo_url,
               MIN(dr.confirmed_schedule->>'start') AS deployment_start,
               MAX(dr.confirmed_schedule->>'end') AS deployment_end,
               string_agg(DISTINCT staff.name, ', ' ORDER BY staff.name) AS supervisor_name,
@@ -102,10 +103,12 @@ const getTeacherInstitutionOverview = async (req, res) => {
   }
 
   try {
+    const placements = readPlacementIds(req.query.placementIds);
     const { rows } = await pool.query(`
       WITH deployments AS (
         SELECT tb.id, dr.confirmed_schedule
         ${teacherInstitutionDeployments}
+        AND ($4::int[] IS NULL OR tb.id = ANY($4::int[]))
       ), roster AS (
         SELECT d.id AS placement_id, member.student_id, member.deployment_started_on,
           d.confirmed_schedule->'dates' AS agreed_dates
@@ -135,10 +138,11 @@ const getTeacherInstitutionOverview = async (req, res) => {
       SELECT (SELECT COUNT(*)::int FROM documentation) AS student_count, attendance.present_count,
         COALESCE((SELECT json_agg(documentation) FROM documentation), '[]'::json) AS documentation
       FROM attendance
-      WHERE EXISTS (SELECT 1 FROM deployments)`, [institutionId, req.user.id, nowInManilaDateOnly()]);
+      WHERE EXISTS (SELECT 1 FROM deployments)`, [institutionId, req.user.id, nowInManilaDateOnly(), placements]);
     if (!rows.length) return res.status(403).json({ error: 'This partner institution is not assigned to you.' });
     res.json(rows[0]);
   } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
     console.error('getTeacherInstitutionOverview error:', err);
     res.status(500).json({ error: 'Could not load the partner institution overview.' });
   }
@@ -148,6 +152,7 @@ const getTeacherPartnerInstitution = async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
   try {
     const institutionId = positiveId(req.params.institutionId);
+    const placements = readPlacementIds(req.query.placementIds);
     const { rows: [result] } = await pool.query(`
       WITH assigned AS (
         SELECT tb.id AS batch_id, tb.batch_label, dr.id AS request_id, dr.supervisor_id,
@@ -156,6 +161,7 @@ const getTeacherPartnerInstitution = async (req, res) => {
           dr.confirmed_schedule->>'end' AS end_date,
           NULLIF(btrim(dr.confirmed_schedule->>'worksite'), '') AS worksite
         ${teacherInstitutionDeployments}
+        AND ($3::int[] IS NULL OR tb.id = ANY($3::int[]))
       ), roster AS (
         SELECT member.teacher_batch_id AS batch_id, s.id AS student_id,
           s.first_name, s.middle_name, s.last_name, s.suffix
@@ -195,7 +201,8 @@ const getTeacherPartnerInstitution = async (req, res) => {
         WHERE EXISTS (SELECT 1 FROM assigned WHERE supervisor_id = account.id)
       )
       SELECT json_build_object('id', pi.id, 'name', pi.name, 'industry', pi.industry,
-        'description', pi.description, 'address', pi.address, 'is_active', pi.is_active) AS institution,
+        'description', pi.description, 'address', pi.address, 'is_active', pi.is_active,
+        'cover_photo_url', pi.cover_photo_url) AS institution,
         (SELECT json_agg(deployments ORDER BY start_date DESC NULLS LAST, batch_id DESC) FROM deployments) AS deployments,
         COALESCE((SELECT json_agg(roster ORDER BY lower(last_name), lower(first_name), student_id, batch_id)
           FROM roster), '[]'::json) AS students,
@@ -205,7 +212,7 @@ const getTeacherPartnerInstitution = async (req, res) => {
           'ended_at', h.ended_at, 'end_reason', h.end_reason) ORDER BY h.assigned_at DESC, h.id DESC)
           FROM partner_institution_supervisor_history h WHERE h.institution_id = pi.id), '[]'::json) AS supervisor_history
       FROM partner_institutions pi
-      WHERE pi.id = $1 AND EXISTS (SELECT 1 FROM assigned)`, [institutionId, req.user.id]);
+      WHERE pi.id = $1 AND EXISTS (SELECT 1 FROM assigned)`, [institutionId, req.user.id, placements]);
     if (!result) return res.status(403).json({ error: 'This partner institution is not assigned to you.' });
     return res.json({ ...result, today: nowInManilaDateOnly() });
   } catch (error) {
@@ -223,6 +230,7 @@ const getPartnerInstitutionStudents = async (req, res) => {
     const batchId = detail ? positiveId(req.params.batchId) : null;
     const studentId = detail ? positiveId(req.params.studentId) : null;
     const rosterOnly = !detail && req.query.view === 'roster';
+    const placements = readPlacementIds(req.query.placementIds);
 
     let teacherId = null;
     let coordinatorId = null;
@@ -259,6 +267,7 @@ const getPartnerInstitutionStudents = async (req, res) => {
         JOIN deployment_requests dr ON dr.teacher_batch_id = tb.id
           AND dr.workflow_version = 2 AND dr.status = 'approved'
         WHERE dr.partner_institution_id = $1 AND tb.archived_at IS NULL
+          AND ($7::int[] IS NULL OR tb.id = ANY($7::int[]))
           AND ($4::boolean OR tb.coordinator_id = $3 OR tb.teacher_id = $2 OR EXISTS (
             SELECT 1 FROM partner_deployment_teachers link
             WHERE link.deployment_request_id = dr.id AND link.teacher_id = $2
@@ -330,7 +339,7 @@ const getPartnerInstitutionStudents = async (req, res) => {
           FROM roster), '[]'::json) AS students,
         COALESCE((SELECT json_agg(json_build_object('id', id, 'label', batch_label) ORDER BY batch_label, id)
           FROM deployments), '[]'::json) AS batches`,
-      [institutionId, teacherId, coordinatorId, isAdmin, batchId, studentId]
+      [institutionId, teacherId, coordinatorId, isAdmin, batchId, studentId, placements]
     );
 
     if (!isAdmin && !result.authorized) return res.status(403).json({ error: 'This partner institution is not assigned to you.' });
