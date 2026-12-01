@@ -461,7 +461,8 @@ useEffect(() => {
                       id="email"
                       name="email"
                       type="email"
-                      placeholder="student1@wims.edu.ph"
+                      placeholder={mode === 'login' ? `${roleCopy.label.toLowerCase()}@example.com` : 'student1@wims.edu.ph'}
+                      aria-describedby={mode === 'login' ? 'sign-in-email-hint' : undefined}
                       value={form.email}
                       onChange={handleChange}
                       disabled={loading}
@@ -469,6 +470,9 @@ useEffect(() => {
                       required
                     />
                   </div>
+                  {mode === 'login' && <p id="sign-in-email-hint" className="sign-in-email-hint">
+                    Use the email linked to your {roleCopy.label.toLowerCase()} account.
+                  </p>}
                 </div>
 
                 <div className="field">
@@ -596,16 +600,16 @@ useEffect(() => {
                   Report a Problem / Submit a Concern
                 </button>
               )}
-              {showReportModal && (
-                <SupportReportModal
-                  role={role}
-                  isOpen={showReportModal}
-                  onClose={() => setShowReportModal(false)}
-                />
-              )}
                 </>
               ) : null}
             </form>
+            {showReportModal && (
+              <SupportReportModal
+                role={role}
+                isOpen={showReportModal}
+                onClose={() => setShowReportModal(false)}
+              />
+            )}
 
             </>}
           </section>

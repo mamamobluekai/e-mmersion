@@ -124,8 +124,14 @@ test('two requirement photos, protected Student ID, and automatic teacher approv
     assert.equal(photos.size, 2);
     const afterFailure = await request(student, '/student/requirements/me');
     assert.deepEqual(afterFailure.documents.map((file) => file.original_name), ['front.png', 'back.jpg']);
+    assert.equal(afterFailure.requirementStatuses.find((item) => item.code === consent.code).can_upload, true);
+    const replaced = await upload(student, consent.code, ['new-consent.png']);
+    assert.equal(replaced.submission.submitted_at, null);
+    assert.deepEqual(replaced.documents.map((file) => file.original_name), ['new-consent.png']);
     await upload(student, clearance.code, ['clearance.jpg']);
     await pool.query('UPDATE student_requirement_submissions SET submitted_at = now() WHERE id = $1', [submissionId]);
+    const rejectedReplacement = await upload(student, consent.code, ['too-late.png'], 409);
+    assert.match(rejectedReplacement.error, /Needs Revision/);
 
     const decide = (type) => request(teacher, `/coordinator/submissions/${submissionId}/requirements/${type.id}/review`, {
       method: 'PUT', body: { status: 'APPROVED' },
@@ -133,7 +139,7 @@ test('two requirement photos, protected Student ID, and automatic teacher approv
     const first = await decide(consent);
     assert.equal(first.submission.status, 'Pending');
     assert.equal(first.automaticallyApproved, false);
-    assert.deepEqual(first.documents.filter((file) => file.code === consent.code).map((file) => file.status), ['APPROVED', 'APPROVED']);
+    assert.deepEqual(first.documents.filter((file) => file.code === consent.code).map((file) => file.status), ['APPROVED']);
     const last = await decide(clearance);
     assert.equal(last.submission.status, 'Approved');
     assert.equal(last.automaticallyApproved, true);

@@ -349,6 +349,191 @@
   white-space: nowrap;
 }
 
+.studentDirectory {
+  container-type: inline-size;
+  overflow: hidden;
+  border: 1px solid var(--about-border);
+  border-radius: 16px;
+  background: var(--wim-bg-surface);
+}
+
+.studentDirectoryHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: clamp(14px, 2vw, 22px);
+  border-bottom: 1px solid var(--about-border);
+}
+
+.studentDirectoryHeader h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--about-ink);
+  font-size: clamp(1.05rem, 2vw, 1.32rem);
+  letter-spacing: -0.025em;
+}
+
+.directoryCount {
+  color: var(--about-muted);
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.directoryIcon,
+.studentAvatar {
+  display: grid;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 11px;
+  background: var(--about-blush);
+  color: var(--about-maroon);
+  font-size: 0.82rem;
+  font-weight: 750;
+}
+
+.studentDirectoryBody { padding: clamp(12px, 2vw, 22px); }
+
+.searchField {
+  position: relative;
+  display: block;
+}
+
+.searchField svg {
+  position: absolute;
+  top: 50%;
+  left: 13px;
+  transform: translateY(-50%);
+  color: var(--about-muted);
+  pointer-events: none;
+}
+
+.filters .searchField input { padding-inline-start: 39px; }
+.studentTable { border-radius: 11px; }
+.studentTable .table { min-width: 0; }
+.studentTable :is(th, td) { padding: 12px; vertical-align: middle; }
+.studentTable tbody th { width: 34%; }
+
+.studentLink,
+.studentCardHeading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+}
+
+.studentLink,
+.studentCard { color: var(--about-ink); text-decoration: none; }
+.studentIdentity { flex: 1; min-width: 0; }
+.studentIdentity strong { font-size: 0.9rem; font-weight: 740; }
+.studentIdentity small { display: block; margin-top: 2px; color: var(--about-muted); font-size: 0.75rem; font-weight: 400; }
+.studentArrow { flex: none; color: var(--about-maroon); }
+.studentLink:hover strong,
+.studentCard:hover strong { color: var(--about-maroon); }
+
+.studentLink:focus-visible,
+.studentCard:focus-visible {
+  outline: 3px solid rgb(190 140 63 / 55%);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.requirementProgress { display: grid; justify-items: start; gap: 4px; }
+.requirementProgress .status { margin: 0; }
+.requirementProgress small,
+.unavailable { margin: 0; color: var(--about-muted); font-size: 0.77rem; }
+.requirementProgress progress { width: min(100%, 9rem); height: 6px; accent-color: var(--about-maroon); }
+.studentDirectory .status,
+.studentModal .status { border-radius: 999px; }
+.studentDirectory .status[data-tone='success'],
+.studentModal .status[data-tone='success'] { color: var(--wim-success-text); background: var(--wim-success-bg); border-color: var(--wim-success-border); }
+.studentDirectory .status[data-tone='warning'],
+.studentModal .status[data-tone='warning'] { color: var(--wim-warning-text); background: var(--wim-warning-bg); border-color: var(--wim-warning-border); }
+.studentDirectory .status[data-tone='danger'],
+.studentModal .status[data-tone='danger'] { color: var(--wim-danger-text); background: var(--wim-danger-bg); border-color: var(--wim-danger-border); }
+.studentDirectory .status[data-tone='neutral'],
+.studentModal .status[data-tone='neutral'] { color: var(--about-muted); }
+
+.studentCards { display: none; list-style: none; margin: 0; padding: 0; }
+.studentCard {
+  display: block;
+  padding: 14px;
+  border: 1px solid var(--about-border);
+  border-radius: 12px;
+  background: var(--wim-bg-surface);
+}
+.studentCard:hover { border-color: var(--about-maroon); }
+.studentCardDetails {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 13px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--about-border);
+  font-size: 0.82rem;
+}
+.studentCardDetails dt { margin-bottom: 4px; color: var(--about-muted); font-size: 0.73rem; }
+.studentCardDetails dd { margin: 0; }
+
+.studentEmpty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 32px 14px;
+  border: 1px dashed var(--about-border);
+  border-radius: 12px;
+  color: var(--about-muted);
+  text-align: center;
+}
+.studentEmpty svg { color: var(--about-maroon); }
+.studentEmpty h3 { margin: 0; color: var(--about-ink); font-size: 1rem; }
+.studentEmpty p { margin: 0 0 4px; font-size: 0.86rem; }
+
+.studentModal[open] { width: min(62rem, calc(100% - 24px)); margin: auto; }
+.studentModal .modalHeader { align-items: center; }
+.studentModal .modalHeading { flex: 1; }
+.studentModal .modalHeader .studentAvatar { background: var(--wim-bg-surface); }
+.studentModal .section { margin-top: 24px; }
+.studentModal .section:first-child { margin-top: 0; }
+.studentModal .section h2 { font-size: clamp(1.12rem, 2.5vw, 1.45rem); }
+.studentModal .section > div:first-child { margin-bottom: 12px; }
+.studentModal .metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+  margin-top: 12px;
+}
+.recordProgress { margin: 0 0 12px; }
+.checklistTable .table { min-width: 0; }
+.journeyCards { gap: 12px; }
+.journeyCards article { padding: 16px; }
+
+:global(html[data-theme='dark']) :is(.studentDirectory, .studentModal, .studentHeader) {
+  --about-ink: var(--wim-text-strong);
+  --about-muted: var(--wim-text-secondary);
+  --about-border: var(--wim-border);
+  --about-blush: var(--wim-bg-raised);
+  --about-maroon: var(--wim-brand-light);
+}
+
+:global(html[data-theme='dark']) .studentHeader p { color: var(--about-muted); }
+:global(html[data-theme='dark']) .studentModal,
+:global(html[data-theme='dark']) :is(.studentDirectory, .studentModal) :is(.tableWrap, .message, .metrics, .modalClose, .secondaryButton),
+:global(html[data-theme='dark']) .studentModal .journeyCards article {
+  background: var(--wim-bg-surface);
+}
+:global(html[data-theme='dark']) .studentDirectory .filters :is(input, select) { background: var(--wim-bg-input); }
+:global(html[data-theme='dark']) .studentModal .modalHeader { background: var(--about-blush); }
+:global(html[data-theme='dark']) .studentModal .modalHeading,
+:global(html[data-theme='dark']) .studentModal .modalBody { background: transparent; }
+:global(html[data-theme='dark']) .studentModal :is(.modalHeader, .modalHeading, .modalClose, .modalBody) { box-shadow: none; }
+
+@container (max-width: 680px) {
+  .studentTable { display: none; }
+  .studentCards { display: grid; gap: 10px; }
+}
+
 @media (max-width: 660px) {
   .filters {
     grid-template-columns: minmax(0, 1fr);

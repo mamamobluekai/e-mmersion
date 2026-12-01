@@ -301,14 +301,6 @@
   color: #a9b0bd;
 }
 
-.fieldHint {
-  margin: 0;
-  color: var(--about-muted);
-  font-size: 0.72rem;
-  font-weight: 600;
-  line-height: 1.5;
-}
-
 /* =========================
    ACTIONS
 ========================= */

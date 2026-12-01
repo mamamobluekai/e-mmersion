@@ -18,15 +18,6 @@ const ROLES = [
     icon: School,
     description:
       'Add teaching staff manually. Each account is created with the department and designation you provide.',
-    fields: [
-      { key: 'firstName', label: 'First Name', type: 'text', required: true },
-      { key: 'lastName', label: 'Last Name', type: 'text', required: true },
-      { key: 'email', label: 'Email', type: 'email', required: true },
-      { key: 'employeeId', label: 'Employee ID', type: 'text', required: true },
-      { key: 'department', label: 'Department', type: 'text', required: true },
-      { key: 'position', label: 'Position', type: 'text', required: true },
-      { key: 'phone', label: 'Phone Number', type: 'tel', required: false },
-    ],
   },
   {
     key: 'coordinator',
@@ -34,17 +25,24 @@ const ROLES = [
     icon: ShieldCheck,
     description:
       'Add a work immersion coordinator and email them a temporary password.',
-    fields: [
-      { key: 'firstName', label: 'First Name', type: 'text', required: true },
-      { key: 'lastName', label: 'Last Name', type: 'text', required: true },
-      { key: 'email', label: 'Email', type: 'email', required: true },
-      { key: 'employeeId', label: 'Coordinator ID', type: 'text', required: true },
-      { key: 'department', label: 'Department', type: 'text', required: true },
-      { key: 'position', label: 'Position', type: 'text', required: true },
-      { key: 'phone', label: 'Phone Number', type: 'tel', required: false },
-    ],
   },
 ];
+
+function manualFields(role) {
+  const teacher = role === 'teacher';
+  return [
+    { key: 'firstName', label: 'First Name', placeholder: 'Maria Isabel', maxLength: 100 },
+    { key: 'lastName', label: 'Last Name', placeholder: 'De la Cruz', maxLength: 100 },
+    { key: 'email', label: 'Email', type: 'email', placeholder: 'maria.delacruz@example.edu.ph', maxLength: 255,
+      pattern: String.raw`[^\s@]+@[^\s@]+\.[^\s@]+` },
+    { key: 'employeeId', label: teacher ? 'Employee ID' : 'Coordinator ID',
+      placeholder: teacher ? 'T-2026-001' : 'C-2026-001', maxLength: 100 },
+    { key: 'department', label: 'Department', placeholder: 'Senior High School', maxLength: 255 },
+    { key: 'position', label: 'Position', placeholder: teacher ? 'Teacher II' : 'Work Immersion Coordinator', maxLength: 255 },
+    { key: 'phone', label: 'Phone Number', type: 'tel', placeholder: '09171234567',
+      pattern: '09[0-9]{9}', inputMode: 'numeric', maxLength: 11 },
+  ];
+}
 
 const EMPTY_FORM = {
   firstName: '',
@@ -66,6 +64,8 @@ export default function ManualUser() {
 
   const roleConfig = ROLES.find((r) => r.key === selectedRole);
 
+  const fields = manualFields(selectedRole);
+
   const handleRoleChange = (key) => {
     setSelectedRole(key);
     setFormData({ ...EMPTY_FORM });
@@ -80,6 +80,12 @@ export default function ManualUser() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    const blank = fields.find(({ key }) => !formData[key].trim());
+    if (blank) {
+      setError(`${blank.label} is required.`);
+      e.currentTarget.elements[blank.key].focus();
+      return;
+    }
     setLoading(true);
 
     try {
@@ -91,7 +97,7 @@ export default function ManualUser() {
         employeeId: formData.employeeId ? formData.employeeId.trim() : undefined,
         department: formData.department ? formData.department.trim() : undefined,
         position: formData.position ? formData.position.trim() : undefined,
-        phone: formData.phone ? formData.phone.trim() : undefined,
+        phone: formData.phone.trim(),
       };
 
       const result = await createUser(payload);
@@ -105,11 +111,6 @@ export default function ManualUser() {
     } finally {
       setLoading(false);
     }
-  };
-
-  const isFormValid = () => {
-    const requiredFields = roleConfig.fields.filter((f) => f.required);
-    return requiredFields.every((f) => formData[f.key] && formData[f.key].trim() !== '');
   };
 
   return (
@@ -127,7 +128,7 @@ export default function ManualUser() {
           type="button"
           className={styles.backBtn}
           onClick={() => navigate('/dashboard/admin/upload-users')}
-          aria-label="Back to Upload Users"
+          aria-label="Back to Add Users"
         >
           <ArrowLeft size={16} strokeWidth={1.9} aria-hidden="true" />
           Back
@@ -169,7 +170,7 @@ export default function ManualUser() {
         </div>
 
         {error && (
-          <div className={styles.errorAlert}>
+          <div className={styles.errorAlert} role="alert">
             <AlertCircle size={16} aria-hidden="true" />
             {error}
           </div>
@@ -177,21 +178,25 @@ export default function ManualUser() {
 
         <form className={styles.createFormBody} onSubmit={handleSubmit}>
           <div className={styles.formGrid}>
-            {roleConfig.fields.map((field) => (
+            {fields.map((field) => (
               <div
                 key={field.key}
-                className={`${styles.field} ${field.required ? styles.fieldFull : ''}`}
+                className={`${styles.field} ${styles.fieldFull}`}
               >
                 <label htmlFor={field.key}>
-                  {field.label}{field.required ? ' *' : ''}
+                  {field.label} *
                 </label>
                 <input
                   id={field.key}
                   name={field.key}
-                  type={field.type}
+                  type={field.type || 'text'}
+                  placeholder={field.placeholder}
+                  maxLength={field.maxLength}
+                  pattern={field.pattern}
+                  inputMode={field.inputMode}
                   value={formData[field.key] || ''}
                   onChange={(e) => handleInputChange(field.key, e.target.value)}
-                  required={field.required}
+                  required
                   autoComplete="off"
                   disabled={loading}
                 />
@@ -214,7 +219,7 @@ export default function ManualUser() {
             <button
               type="submit"
               className={styles.createBtn}
-              disabled={loading || !isFormValid()}
+              disabled={loading}
             >
               <Plus size={16} aria-hidden="true" />
               {loading ? 'Creating...' : `Create ${roleConfig.label} Account`}

@@ -9,6 +9,14 @@ const { ensureDocumentTypesSchema } = require('./regexes/documentTypeSchema');
 const { coordinatorWorkingStudent } = require('../../utils/coordinatorArchiveScope');
 
 const uploaderName = "COALESCE(NULLIF(trim(concat_ws(' ', uploader.first_name, uploader.last_name)), ''), uploader_account.email)";
+const studentListFrom = `FROM users u
+  JOIN students s ON u.id = s.user_id
+  LEFT JOIN student_requirement_submissions srs ON srs.student_id = s.id
+    AND srs.immersion_period_id IS NOT DISTINCT FROM u.immersion_period_id
+  LEFT JOIN users uploader_account ON uploader_account.id = s.uploaded_by_teacher_id
+  LEFT JOIN teachers uploader ON uploader.user_id = uploader_account.id`;
+const studentListWhere = `WHERE u.role = 'student' AND s.archived_at IS NULL AND u.admin_archived_at IS NULL`;
+const coordinatorStudentListFilter = coordinatorWorkingStudent('s.id', 'u.immersion_period_id', '$1', 'srs');
 
 function computeActivityStatus(user) {
   if (String(user.status || '').toLowerCase() === 'pending_activation') {
@@ -147,6 +155,24 @@ const getStudentStrands = async (req, res) => {
   }
 };
 
+const getStudentUploaders = async (req, res) => {
+  try {
+    await ensureIntakeSchema();
+    const result = await pool.query(
+      `SELECT DISTINCT s.uploaded_by_teacher_id AS id, ${uploaderName} AS name, uploader_account.email
+       ${studentListFrom}
+       ${studentListWhere} AND ${coordinatorStudentListFilter}
+         AND s.uploaded_by_teacher_id IS NOT NULL
+       ORDER BY name, email, id`,
+      [req.user.id]
+    );
+    res.json({ uploaders: result.rows });
+  } catch (err) {
+    console.error('Get student uploaders error:', err);
+    res.status(500).json({ error: 'Could not load uploading teachers.' });
+  }
+};
+
 const getAllStudents = async (req, res, exportReport = false) => {
   try {
     await ensureIntakeSchema();
@@ -158,17 +184,28 @@ const getAllStudents = async (req, res, exportReport = false) => {
       search,
       requirements_completed,
       deployment_status,
+      uploaded_by_teacher_id,
     } = req.query;
 
-    let whereClause = `WHERE u.role = 'student'`;
+    let whereClause = studentListWhere;
     const params = [];
     let paramIdx = 1;
 
-    // Exclude archived students from the main list
-    whereClause += ` AND s.archived_at IS NULL AND u.admin_archived_at IS NULL`;
     if (req.user.role === 'coordinator') {
-      whereClause += ` AND ${coordinatorWorkingStudent('s.id', 'u.immersion_period_id', `$${paramIdx++}`, 'srs')}`;
+      whereClause += ` AND ${coordinatorStudentListFilter}`;
       params.push(req.user.id);
+      paramIdx++;
+    }
+
+    if (uploaded_by_teacher_id === 'unrecorded') {
+      whereClause += ' AND s.uploaded_by_teacher_id IS NULL';
+    } else if (uploaded_by_teacher_id !== undefined && uploaded_by_teacher_id !== 'all') {
+      if (typeof uploaded_by_teacher_id !== 'string' || !/^[1-9]\d{0,9}$/.test(uploaded_by_teacher_id)
+          || Number(uploaded_by_teacher_id) > 2147483647) {
+        return res.status(400).json({ error: 'Invalid uploading teacher.' });
+      }
+      whereClause += ` AND s.uploaded_by_teacher_id = $${paramIdx++}`;
+      params.push(Number(uploaded_by_teacher_id));
     }
 
     if (strand && strand !== 'all') {
@@ -206,12 +243,7 @@ const getAllStudents = async (req, res, exportReport = false) => {
                   ${req.user.role === 'coordinator' ? `AND (u.immersion_period_id IS NULL
                     OR COALESCE(placement.immersion_period_id, u.immersion_period_id) = u.immersion_period_id)` : ''}
               ) THEN true ELSE false END AS is_deployed
-       FROM users u
-       JOIN students s ON u.id = s.user_id
-       LEFT JOIN student_requirement_submissions srs ON srs.student_id = s.id
-         AND srs.immersion_period_id IS NOT DISTINCT FROM u.immersion_period_id
-       LEFT JOIN users uploader_account ON uploader_account.id = s.uploaded_by_teacher_id
-       LEFT JOIN teachers uploader ON uploader.user_id = uploader_account.id
+       ${studentListFrom}
        ${whereClause}
        ORDER BY u.created_at DESC`,
       params
@@ -947,6 +979,7 @@ bulkRestoreStudents,
   bulkPermanentDeleteStudents,
   updateStudentEmail,
   getAllStudents,
+  getStudentUploaders,
   getSpecialNeedsStudents,
   exportStudentList: (req, res) => getAllStudents(req, res, true),
   exportSpecialStudents: (req, res) => getSpecialNeedsStudents(req, res, true),

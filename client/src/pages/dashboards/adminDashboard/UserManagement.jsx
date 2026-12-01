@@ -428,7 +428,7 @@ export default function UserManagement() {
             ? `Resend the approval email to "${statusModal.name}"? Any previous password setup link may be replaced.`
             : activate
               ? statusModal.staff
-                ? `Enable access for "${statusModal.name}"? If they still need to set a password, send the sign-in email from Upload Users.`
+                ? `Enable access for "${statusModal.name}"? If they still need to set a password, send the sign-in email from Add Users.`
                 : `Activate "${statusModal.name}" and send an approval email? The account holder may need to complete setup.`
               : `Deactivate "${statusModal.name}"? They will be signed out and blocked from signing in.`}
         confirmLabel={statusAction}

@@ -26,24 +26,125 @@
   font-weight: 400;
 }
 
+.searchField { position: relative; }
+
+.searchField svg {
+  position: absolute;
+  top: 50%;
+  left: 13px;
+  transform: translateY(-50%);
+  color: var(--about-muted);
+  pointer-events: none;
+}
+
+.field .searchField input { padding-inline-start: 39px; }
+
+.partnerGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16.5rem), 1fr));
+  gap: 16px;
+}
+
 .partnerCard {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--about-border);
+  border-radius: 14px;
+  background: var(--wim-bg-surface);
+  color: var(--about-ink);
   text-decoration: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
-.partnerCard .partnerCounts {
-  margin: 8px 0 16px;
+.partnerCard:hover {
+  border-color: var(--about-maroon);
+  box-shadow: 0 6px 18px rgb(23 32 51 / 8%);
 }
+
+.cardCover {
+  position: relative;
+  display: grid;
+  height: clamp(128px, 16vw, 180px);
+  place-items: center;
+  border-bottom: 1px solid var(--about-border);
+  background: var(--about-blush);
+  color: var(--about-maroon);
+}
+
+.cardCover img {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  margin: 0;
+  border-radius: 0;
+}
+
+.cardContent {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+}
+
+.cardTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+}
+
+.cardTitle h3 { margin: 0; font-size: 1.03rem; line-height: 1.4; }
+
+.inactiveBadge {
+  padding: 3px 8px;
+  border: 1px solid var(--about-border);
+  border-radius: 999px;
+  background: var(--about-blush);
+  color: var(--about-muted);
+  font-size: 0.73rem;
+  font-weight: 700;
+}
+
+.cardContent p {
+  margin: 0;
+  color: var(--about-muted);
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.cardAddress { display: flex; align-items: flex-start; gap: 6px; }
+.cardAddress svg { flex: none; margin-top: 2px; }
+
+.partnerCounts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: auto 0 0;
+  padding: 12px 0 0;
+}
+
+.partnerCounts div {
+  padding: 8px 10px;
+  border: 1px solid var(--about-border);
+  border-radius: 8px;
+  background: var(--about-blush);
+}
+
+.partnerCounts dt { color: var(--about-muted); font-size: 0.73rem; }
+.partnerCounts dd { margin: 2px 0 0; font-size: 1.05rem; font-weight: 750; }
 
 .cardAction {
   display: inline-flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   color: var(--about-maroon);
   font-size: 0.88rem;
   font-weight: 700;
-  margin-top: auto;
+  margin-top: 8px;
 }
 
 .partnerModal {

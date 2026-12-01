@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { ArrowRight, Building2, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { ArrowRight, Building2, ChevronLeft, ChevronRight, MapPin, Search, X } from 'lucide-react';
 import { fetchAdminAttendance } from '../../../api/adminApi';
+import InstitutionCover from '../../../components/shared/InstitutionCover';
 import { isPresent, labelForStatus } from '../../../utils/attendanceAnalytics';
 import about from '../About.module.css';
 import archived from './ArchivedPeriods.module.css';
@@ -12,6 +13,7 @@ const basePath = '/dashboard/admin/student-attendance-monitoring';
 const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const dateFormat = new Intl.DateTimeFormat('en-PH', { dateStyle: 'full', timeZone: 'UTC' });
 const monthFormat = new Intl.DateTimeFormat('en-PH', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const countFormat = new Intl.NumberFormat('en-PH');
 const formatDate = (iso) => dateFormat.format(new Date(`${iso}T00:00:00Z`));
 const timeWindow = (start, end) => start && end ? `${start.slice(0, 5)}–${end.slice(0, 5)}` : 'Not configured';
 
@@ -46,33 +48,65 @@ function AttendanceHeading({ title, children }) {
   </header>;
 }
 
+function PartnerCard({ partner }) {
+  return <Link className={styles.partnerCard} to={`${basePath}/${partner.id}`}
+    state={{ fromPartnerDirectory: true }} aria-haspopup="dialog">
+    <div className={styles.cardCover}>
+      <Building2 size={34} aria-hidden="true" />
+      <InstitutionCover url={partner.cover_photo_url} />
+    </div>
+    <div className={styles.cardContent}>
+      <div className={styles.cardTitle}>
+        <h3>{partner.name}</h3>
+        {!partner.is_active && <span className={styles.inactiveBadge}>Inactive</span>}
+      </div>
+      {partner.industry && <p>{partner.industry}</p>}
+      {partner.address && <p className={styles.cardAddress}><MapPin size={15} aria-hidden="true" />{partner.address}</p>}
+      <dl className={styles.partnerCounts}>
+        <div><dt>Published batches</dt><dd>{countFormat.format(partner.batches)}</dd></div>
+        <div><dt>Students</dt><dd>{countFormat.format(partner.students)}</dd></div>
+      </dl>
+      <span className={styles.cardAction}>View attendance <ArrowRight size={16} aria-hidden="true" /></span>
+    </div>
+  </Link>;
+}
+
 function PartnerDirectory() {
   const request = useAttendance('');
   const [search, setSearch] = useState('');
   const partners = request.result?.data?.partners;
-  const matches = partners?.filter((partner) => `${partner.name} ${partner.industry}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const query = search.trim().toLowerCase();
+  const matches = partners?.filter(({ name, industry, address }) =>
+    [name, industry, address].some((value) => value?.toLowerCase().includes(query)));
 
   return <>
     <AttendanceHeading title="Student Attendance Monitoring">
       <p>Select a partner institution to view its work immersion calendar and student attendance.</p>
     </AttendanceHeading>
     <div className={about.page}>
-      <AttendanceFeedback request={request} loading="Loading partner institutions…" />
-      {partners && <>
-        <label className={styles.field}>Search partner institutions
-          <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Name or industry" />
-        </label>
-        {matches.length ? <div className={about.featureGrid}>
-          {matches.map((partner) => <Link key={partner.id} className={`${about.featureCard} ${styles.partnerCard}`}
-            to={`${basePath}/${partner.id}`} state={{ fromPartnerDirectory: true }} aria-haspopup="dialog">
-            <span className={about.cardIcon}><Building2 size={21} aria-hidden="true" /></span>
-            <h3>{partner.name}</h3>
-            <p>{partner.industry}{!partner.is_active && ' · Inactive'}</p>
-            <p className={styles.partnerCounts}>{partner.batches} {partner.batches === 1 ? 'batch' : 'batches'} · {partner.students} {partner.students === 1 ? 'student' : 'students'}</p>
-            <span className={styles.cardAction}>View attendance <ArrowRight size={16} aria-hidden="true" /></span>
-          </Link>)}
-        </div> : <p className={monitoring.message}>{partners.length ? 'No partners match your search.' : 'No partner institutions are on record.'}</p>}
-      </>}
+      <section className={monitoring.studentDirectory} aria-labelledby="attendance-partner-directory">
+        <header className={monitoring.studentDirectoryHeader}>
+          <span className={monitoring.directoryIcon}><Building2 size={22} aria-hidden="true" /></span>
+          <h2 id="attendance-partner-directory">Partner institutions</h2>
+          {matches && <span className={monitoring.directoryCount} role="status">
+            {countFormat.format(matches.length)} {matches.length === 1 ? 'partner' : 'partners'}
+          </span>}
+        </header>
+        <div className={monitoring.studentDirectoryBody}>
+          <AttendanceFeedback request={request} loading="Loading partner institutions…" />
+          {partners && <>
+            <label className={styles.field}>Search partner institutions
+              <span className={styles.searchField}>
+                <Search size={17} aria-hidden="true" />
+                <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Name, industry, or address" />
+              </span>
+            </label>
+            {matches.length ? <div className={styles.partnerGrid}>
+              {matches.map((partner) => <PartnerCard key={partner.id} partner={partner} />)}
+            </div> : <p className={monitoring.message}>{partners.length ? 'No partners match your search.' : 'No partner institutions are on record.'}</p>}
+          </>}
+        </div>
+      </section>
     </div>
   </>;
 }

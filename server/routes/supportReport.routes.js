@@ -3,7 +3,7 @@ const multer = require('multer');
 
 const authenticate = require('../middleware/verifyToken');
 const authorize = require('../middleware/authorizeRole');
-const { writeLimiter, uploadLimiter } = require('../middleware/rateLimiters');
+const { writeLimiter } = require('../middleware/rateLimiters');
 const { uploadGuard } = require('../middleware/uploadGuard');
 
 const {
@@ -29,7 +29,14 @@ router.post(
   writeLimiter,
   upload.single('attachment'),
   uploadGuard(['image']),
-  createSupportReport
+  createSupportReport,
+  (err, req, res, next) => {
+    if (!(err instanceof multer.MulterError)) return next(err);
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'Attachment must be 5 MB or smaller.' });
+    }
+    return res.status(400).json({ error: 'Attach a single PNG or JPG screenshot.' });
+  }
 );
 
 // Admin-only management endpoints.

@@ -26,15 +26,12 @@ function generateReferenceId() {
   return `SUP-${yyyymmdd}-${random}`;
 }
 
-function uploadToCloudinary(buffer, originalName) {
+function uploadToCloudinary(buffer) {
   return new Promise((resolve, reject) => {
-    const safeBase = originalName.replace(/[^a-zA-Z0-9_-]/g, '_');
     const stream = cloudinary.uploader.upload_stream(
       {
         resource_type: 'image',
         folder: 'support_reports',
-        public_id: `${safeBase}`,
-        unique_filename: true,
       },
       (err, result) => (err ? reject(err) : resolve(result))
     );
@@ -70,7 +67,7 @@ const createSupportReport = async (req, res) => {
   if (!name || name.length > 255) {
     return res.status(400).json({ error: 'Full name is required (max 255 characters).' });
   }
-  if (!email || !isValidEmail(email)) {
+  if (!email || email.length > 255 || !isValidEmail(email)) {
     return res.status(400).json({ error: 'A valid email address is required.' });
   }
   if (!roleId || roleId.length > 100) {
@@ -95,15 +92,15 @@ const createSupportReport = async (req, res) => {
   let attachmentInfo = null;
   if (req.file) {
     const ext = (req.file.originalname || '').toLowerCase();
-    const isImage = /\.(png|jpe?g|gif|webp)$/i.test(ext);
-    if (!isImage || !req.file.mimetype.startsWith('image/')) {
+    const isImage = /\.(png|jpe?g)$/i.test(ext);
+    if (!isImage || !['image/png', 'image/jpeg'].includes(req.file.mimetype)) {
       return res.status(400).json({ error: 'Only PNG and JPG images are allowed as attachments.' });
     }
     if (req.file.size > 5 * 1024 * 1024) {
       return res.status(400).json({ error: 'Attachment must be 5 MB or smaller.' });
     }
     try {
-      const result = await uploadToCloudinary(req.file.buffer, req.file.originalname);
+      const result = await uploadToCloudinary(req.file.buffer);
       attachmentInfo = {
         cloudinary_public_id: result.public_id,
         cloudinary_url: result.secure_url,

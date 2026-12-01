@@ -655,28 +655,7 @@ function Requirements({ checklistOnly = false }) {
               ))}
             </>
           ) : null}
-          {canEditRequirement && (
-            <>
-            <button
-              className={styles.btnSuccess}
-              disabled={!canPickFile || !currentFiles.length}
-              onClick={() => handleUpload(item.code)}
-              aria-busy={isUploadingDoc}
-            >
-              {isUploadingDoc ? (
-                <>
-                  <span className={styles.spinnerSm} aria-hidden="true" />
-                  Uploading...
-                </>
-              ) : (
-                needsRevision ? 'Upload Corrected Photos' : hasExisting ? 'Replace Photos' : 'Upload'
-              )}
-            </button>
-            </>
-          )}
           <span className={styles.filePicker}>
-            {/* The caption lives on a label so it can say "Edit File" once a file
-                is attached - a native file input always reads "Choose File". */}
             <input
               id={`requirement-file-${item.code}`}
               className={styles.fileInput}
@@ -697,7 +676,7 @@ function Requirements({ checklistOnly = false }) {
                 .join(' ')}
               title="Select one or two photos"
             >
-              {currentFiles.length ? 'Change Selection' : 'Choose Photos (up to 2)'}
+              {currentFiles.length ? 'Change Selection' : hasExisting && item.can_upload ? 'Choose Replacement Photos' : 'Choose Photos (up to 2)'}
             </label>
           </span>
           <button
@@ -709,6 +688,24 @@ function Requirements({ checklistOnly = false }) {
             <Camera size={17} aria-hidden="true" />
             <span>Take Photo</span>
           </button>
+          {canEditRequirement && (!hasExisting || currentFiles.length > 0 || isUploadingDoc) && (
+            <button
+              type="button"
+              className={styles.btnSuccess}
+              disabled={!canPickFile || !currentFiles.length}
+              onClick={() => handleUpload(item.code)}
+              aria-busy={isUploadingDoc}
+            >
+              {isUploadingDoc ? (
+                <>
+                  <span className={styles.spinnerSm} aria-hidden="true" />
+                  Uploading...
+                </>
+              ) : (
+                needsRevision ? 'Upload Corrected Photos' : hasExisting ? 'Replace Photos' : 'Upload'
+              )}
+            </button>
+          )}
         </div>
       </div>
     );

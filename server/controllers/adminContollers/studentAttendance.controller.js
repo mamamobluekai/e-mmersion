@@ -25,7 +25,7 @@ async function listAttendancePartners(req, res) {
         FROM batches b LEFT JOIN teacher_batch_students m ON m.teacher_batch_id = b.batch_id
         GROUP BY b.partner_id
       )
-      SELECT pi.id, pi.name, pi.industry, pi.is_active,
+      SELECT pi.id, pi.name, pi.industry, pi.address, pi.cover_photo_url, pi.is_active,
              COALESCE(counts.batches, 0) AS batches, COALESCE(counts.students, 0) AS students
       FROM partner_institutions pi LEFT JOIN counts ON counts.partner_id = pi.id
       ORDER BY pi.is_active DESC, lower(pi.name), pi.id`);

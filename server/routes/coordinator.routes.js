@@ -54,6 +54,7 @@ const {
   bulkPermanentDeleteStudents,
   updateStudentEmail,
   getAllStudents,
+  getStudentUploaders,
   getSpecialNeedsStudents,
   exportStudentList,
   exportSpecialStudents,
@@ -96,6 +97,7 @@ router.get('/profile', authorize('coordinator', 'admin'), getCoordinatorProfile)
 router.get('/students/pending', intakeStaff, getPendingStudents);
 router.get('/students/pending/export', intakeStaff, exportPendingStudents);
 router.get('/students/all', authorize('coordinator', 'admin'), getAllStudents);
+router.get('/students/uploaders', authorize('coordinator'), getStudentUploaders);
 router.get('/students/special', authorize('coordinator'), getSpecialNeedsStudents);
 router.get('/students/all/export', authorize('coordinator'), exportStudentList);
 router.get('/students/special/export', authorize('coordinator'), exportSpecialStudents);

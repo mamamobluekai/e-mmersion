@@ -383,8 +383,12 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
     for (const role of ['teacher', 'coordinator']) {
       const manualEmail = `manual-${role}-${suffix}@example.com`;
       if (role === 'coordinator') rejectedDelivery.add(manualEmail);
-      const manual = await staffRequest('/users', 'POST', { role, email: manualEmail, employeeId: `M-${role}-${suffix}`,
-        firstName: 'Manual', lastName: 'Staff', department: 'Senior High School', position: role });
+      const manualInput = { role, email: manualEmail, employeeId: `M-${role}-${suffix}`,
+        firstName: 'Manual', lastName: 'Staff', department: 'Senior High School', position: role };
+      const missingPhone = await staffRequest('/users', 'POST', manualInput);
+      assert.equal(missingPhone.status, 400);
+      assert.equal(missingPhone.data.error, 'Phone Number is required.');
+      const manual = await staffRequest('/users', 'POST', { ...manualInput, phone: '09171234567' });
       rejectedDelivery.delete(manualEmail);
       assert.equal(manual.status, 201, manual.data.error);
       ids.push(manual.data.user.id);
@@ -432,7 +436,7 @@ test('email OTP, trusted devices, and Admin session controls', async () => {
         const enabled = await setAccess('approved');
         assert.equal(enabled.status, 200, enabled.data.error);
         assert.equal(enabled.data.user.status, 'pending_activation');
-        assert.match(enabled.data.message, /Upload Users/);
+        assert.match(enabled.data.message, /Add Users/);
         assert.equal(temporaryPassword(staff), previousPassword);
         const olderRequest = await getApprovalRecipient(staff.id);
         assert.equal((await staffRequest('/upload/resend-credentials', 'POST', { id: staff.id })).data.emailSent, true);

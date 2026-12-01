@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Building2, CalendarDays, ChevronRight, Handshake, History, RefreshCw, Settings, X } from 'lucide-react';
 import { partnerDeploymentApi } from '../../api/partnerDeploymentApi';
+import InstitutionCover from '../../components/shared/InstitutionCover';
 import PlacementTransfers from './PlacementTransfers';
 import { AcceptedStudentsDialog, AssignStudentsStartDialog, StudentApprovalPanel } from './StudentDeploymentApprovals';
 import styles from './PartnerDeployments.module.css';
@@ -321,19 +322,22 @@ function PartnerCard({ partner, stage, onOpen, onCreate, onCancelRequest, onEdit
   ];
 
   return <article className={`${styles.partnerCard}${onViewStudents ? ` ${styles.interactivePartnerCard}` : ''}`} aria-labelledby={headingId}>
-    <header className={styles.partnerCardHeader}>
-      <span className={styles.partnerIcon}><Building2 size={21} aria-hidden="true" /></span>
-      <h2 id={headingId} className={styles.partnerName}>
-        {stage && !onViewStudents ? <Link className={styles.partnerTitleLink}
-          to={`/dashboard/coordinator/partner-institutions?${query({ institution: partner.id })}`}>
-          {partner.name}
-        </Link> : partner.name}
-      </h2>
-      <p className={styles.partnerMeta}>{partnerInfo}</p>
-      {typeof partner.is_active === 'boolean' && <Badge
-        value={partner.is_active ? 'establishment_active' : 'establishment_inactive'}
-        label={partner.is_active ? 'Active' : 'Inactive'}
-      />}
+    <header>
+      <InstitutionCover url={partner.cover_photo_url} />
+      <div className={styles.partnerCardHeader}>
+        <span className={styles.partnerIcon}><Building2 size={21} aria-hidden="true" /></span>
+        <h2 id={headingId} className={styles.partnerName}>
+          {stage && !onViewStudents ? <Link className={styles.partnerTitleLink}
+            to={`/dashboard/coordinator/partner-institutions?${query({ institution: partner.id })}`}>
+            {partner.name}
+          </Link> : partner.name}
+        </h2>
+        <p className={styles.partnerMeta}>{partnerInfo}</p>
+        {typeof partner.is_active === 'boolean' && <Badge
+          value={partner.is_active ? 'establishment_active' : 'establishment_inactive'}
+          label={partner.is_active ? 'Active' : 'Inactive'}
+        />}
+      </div>
     </header>
     <dl className={styles.partnerDetails}>
       {details.map(([label, value]) => <div key={label}>

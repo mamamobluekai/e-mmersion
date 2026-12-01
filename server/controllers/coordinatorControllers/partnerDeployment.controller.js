@@ -59,7 +59,7 @@ const requestDetails = `
     ${hasCreatedBatch} AS has_created_batch,
     dr.partner_institution_id, dr.status, dr.revision, dr.created_at, dr.updated_at,
     dr.proposal, dr.original_proposal, dr.counterproposal, dr.agreement, dr.confirmed_schedule, dr.schedule_amendment,
-    pi.name AS partner_name, pi.address AS partner_address, pi.industry, pi.is_active AS partner_is_active,
+    pi.name AS partner_name, pi.address AS partner_address, pi.industry, pi.is_active AS partner_is_active, pi.cover_photo_url,
     COALESCE(team.ids, ARRAY[t.id]::int[]) AS teacher_ids,
     COALESCE(team.users, ARRAY[t.user_id]::int[]) AS teacher_user_ids,
     COALESCE(team.names, concat_ws(' ', t.first_name, t.last_name)) AS teacher_name,
@@ -1191,7 +1191,7 @@ const listDeploymentBatches = endpoint(async (req) => {
     LEFT JOIN teacher_batches archive_placement ON archive_placement.id = dr.teacher_batch_id
     WHERE ${coordinatorWorkingBatch('batch.id', 'COALESCE(dr.immersion_period_id, archive_placement.immersion_period_id)', '$1')}
   ), deployments AS (
-    SELECT request.coordinator_batch_id AS batch_id, request.id AS request_id, request.partner_name, request.teacher_name,
+    SELECT request.coordinator_batch_id AS batch_id, request.id AS request_id, request.partner_name, request.cover_photo_url, request.teacher_name,
       request.supervisor_name, request.status, request.confirmed_schedule,
       roster.student_count, roster.ended_student_count,
       (SELECT count(*)::int FROM student_attendance attendance WHERE attendance.teacher_batch_id = request.teacher_batch_id) AS attendance_count,
@@ -1203,7 +1203,7 @@ const listDeploymentBatches = endpoint(async (req) => {
       FROM teacher_batch_students tbs WHERE tbs.teacher_batch_id = request.teacher_batch_id
     ) roster
     UNION ALL
-    SELECT batch.id, archived.original_request_id, archived.batch_label, archived.partner_deployment->>'teacher_name',
+    SELECT batch.id, archived.original_request_id, archived.batch_label, partner.cover_photo_url, archived.partner_deployment->>'teacher_name',
       archived.supervisor_name, archived.status, archived.partner_deployment->'confirmed_schedule',
       jsonb_array_length(archived.student_names),
       (SELECT count(*)::int FROM jsonb_array_elements(archived.student_names) AS roster(student)
@@ -1212,11 +1212,12 @@ const listDeploymentBatches = endpoint(async (req) => {
     FROM archive_deployment_requests archived
     JOIN batches batch ON batch.id = (archived.partner_deployment->>'coordinator_batch_id')::int
     JOIN archive_periods retirement ON retirement.id = archived.archive_period_id
+    LEFT JOIN partner_institutions partner ON partner.id = (archived.partner_deployment->>'partner_id')::int
     WHERE NOT EXISTS (SELECT 1 FROM live WHERE id = archived.original_request_id)
       AND ${coordinatorWorkingBatch('batch.id', 'retirement.immersion_period_id', '$1')}
   )
   SELECT batch.id, batch.batch_number, batch.created_at,
-    deployment.request_id, deployment.partner_name, deployment.teacher_name, deployment.supervisor_name,
+    deployment.request_id, deployment.partner_name, deployment.cover_photo_url, deployment.teacher_name, deployment.supervisor_name,
     deployment.status, deployment.confirmed_schedule, deployment.student_count, deployment.ended_student_count,
     deployment.attendance_count, deployment.archived
   FROM batches batch JOIN deployments deployment ON deployment.batch_id = batch.id
@@ -1446,9 +1447,10 @@ const studentAssignments = endpoint(async (req) => {
     CASE WHEN NOT $3::boolean OR s.preferred_partner_institution_id = dr.partner_institution_id THEN pi.name END AS preferred_partner_name,
     COALESCE(s.preferred_partner_institution_id = dr.partner_institution_id, false) AS preferred_match,
     dr.partner_name, dr.coordinator_name, dr.teacher_name, dr.supervisor_name, dr.revision,
+    CASE WHEN NOT $3::boolean AND a.status = 'rejected' THEN dr.cover_photo_url END AS cover_photo_url,
     CASE WHEN NOT $3::boolean AND a.status = 'pending' THEN jsonb_build_object(
       'id', dr.partner_institution_id, 'name', dr.partner_name, 'industry', dr.industry,
-      'address', dr.partner_address, 'is_active', dr.partner_is_active,
+      'address', dr.partner_address, 'is_active', dr.partner_is_active, 'cover_photo_url', dr.cover_photo_url,
       'teacher_name', dr.teacher_name, 'supervisor_name', dr.supervisor_name,
       'status', dr.status, 'confirmed_schedule', dr.confirmed_schedule,
       'request_count', (SELECT count(*)::int FROM deployment_requests request

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { UsersRound } from 'lucide-react';
 import { partnerDeploymentApi } from '../../api/partnerDeploymentApi';
+import InstitutionCover from '../../components/shared/InstitutionCover';
 import styles from './PartnerDeployments.module.css';
 
 const labels = { pending: 'Pending approval', accepted: 'Accepted', rejected: 'Not accepted' };
@@ -407,7 +408,10 @@ export function StudentApprovalPanel({ result, mode, onChanged, linkedRequestId,
         {supervisor ? <div className={styles.supervisorCardHeading}>
           <span className={styles.supervisorCardIcon}><UsersRound size={21} aria-hidden="true" /></span>
           <div><h3>{first.partner_name}</h3><p>{first.request_reference} · {first.coordinator_name}</p></div>
-        </div> : <h3>{first.partner_name} · {first.request_reference}</h3>}
+        </div> : <>
+          <InstitutionCover url={first.cover_photo_url} />
+          <h3>{first.partner_name} · {first.request_reference}</h3>
+        </>}
         <AssignedStaff assignment={first} />
         {supervisor ? <span className={styles.badge} data-state="pending">
           {students.length} {students.length === 1 ? 'student' : 'students'} awaiting review

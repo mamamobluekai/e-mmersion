@@ -347,6 +347,13 @@ background:
   color: #ffffff;
 }
 
+.sign-in-email-hint {
+  margin: 6px 0 0;
+  color: #f0dce1;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
 .input-box {
   display: flex;
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowRight, BookOpenCheck, BriefcaseBusiness, CalendarCheck2, ClipboardCheck, GraduationCap, X } from 'lucide-react';
+import { ArrowRight, BookOpenCheck, BriefcaseBusiness, CalendarCheck2, ClipboardCheck, GraduationCap, Search, UsersRound, X } from 'lucide-react';
 import { fetchAdminMonitoring } from '../../../api/adminApi';
 import about from '../About.module.css';
 import archived from './ArchivedPeriods.module.css';
@@ -24,6 +24,11 @@ const roles = {
 const navButton = `${about.primaryButton} ${styles.secondaryButton}`;
 const dateFormat = new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeZone: 'UTC' });
 const numberFormat = new Intl.NumberFormat('en-PH', { maximumFractionDigits: 2 });
+const statusTones = new Map([
+  ...['active', 'approved', 'completed', 'accepted', 'present', 'reviewed'].map((label) => [label, 'success']),
+  ...['pending', 'pending activation', 'pending review', 'on hold', 'in progress', 'incomplete'].map((label) => [label, 'warning']),
+  ...['rejected', 'disapproved', 'needs revision', 'missing', 'absent'].map((label) => [label, 'danger']),
+]);
 
 function dateLabel(value) {
   if (!value) return '—';
@@ -39,13 +44,13 @@ function dateRange(start, end) {
 function Status({ value }) {
   if (!value) return '—';
   const label = value.replaceAll('_', ' ').toLowerCase();
-  return <span className={styles.status}>{label}</span>;
+  return <span className={styles.status} data-tone={statusTones.get(label) || 'neutral'}>{label}</span>;
 }
 
-function RecordTable({ label, headers, children, scrollable = false }) {
+function RecordTable({ label, headers, children, scrollable = false, className = '' }) {
   const headingId = `${label.toLowerCase().replaceAll(' ', '-')}-table`;
   return (
-    <div className={scrollable ? `${styles.tableWrap} ${styles.directoryTable}` : styles.tableWrap} role="region" aria-labelledby={headingId} tabIndex={0}>
+    <div className={`${styles.tableWrap} ${scrollable ? styles.directoryTable : ''} ${className}`} role="region" aria-labelledby={headingId} tabIndex={0}>
       <table className={styles.table}>
         <caption id={headingId} className={styles.visuallyHidden}>{label}</caption>
         <thead><tr>{headers.map((header) => <th scope="col" key={header}>{header}</th>)}</tr></thead>
@@ -108,11 +113,14 @@ function DirectoryFilters({ role, params, onFilter }) {
     <form className={styles.filters} role="search" aria-label={`Filter ${roles[role].subject}`} onSubmit={updateFilters}>
       <label>
         Search {roles[role].subject}
-        <input ref={inputRef} type="search" name="search" maxLength={100} defaultValue={search} placeholder="Name, email, or ID" onChange={updateFilters} />
+        <span className={role === 'student' ? styles.searchField : undefined}>
+          {role === 'student' && <Search size={17} aria-hidden="true" />}
+          <input ref={inputRef} type="search" name="search" maxLength={100} defaultValue={search} placeholder="Name, email, or ID" onChange={updateFilters} />
+        </span>
       </label>
       <label>
-        Account status
-        <select name="status" value={status} onChange={updateFilters}>
+        <span id="monitoring-account-status-label">Account status</span>
+        <select name="status" value={status} aria-labelledby="monitoring-account-status-label" onChange={updateFilters}>
           <option value="all">All statuses</option>
           <option value="active">Active or approved</option>
           <option value="pending">Pending</option>
@@ -124,8 +132,80 @@ function DirectoryFilters({ role, params, onFilter }) {
   );
 }
 
+function StudentAvatar({ profile }) {
+  const initials = (profile.name || profile.email || '').trim().split(/\s+/);
+  return <span className={styles.studentAvatar} aria-hidden="true">
+    {`${initials[0]?.[0] || 'S'}${initials.length > 1 ? initials.at(-1)[0] : ''}`.toUpperCase()}
+  </span>;
+}
+
+function StudentIdentity({ profile }) {
+  return <>
+    <StudentAvatar profile={profile} />
+    <span className={styles.studentIdentity}>
+      <strong>{profile.name}</strong>
+      {profile.identifier && <small>{profile.identifier}</small>}
+      {profile.name !== profile.email && <small>{profile.email}</small>}
+    </span>
+  </>;
+}
+
+function RequirementProgress({ requirements }) {
+  if (!requirements) return <span className={styles.unavailable}>Not recorded</span>;
+  const { status, displayStatus, approved, total } = requirements;
+  return <div className={styles.requirementProgress}>
+    <Status value={displayStatus || status} />
+    {total > 0 && <progress max={total} value={approved} aria-hidden="true" />}
+    <small>{approved} of {total} approved</small>
+  </div>;
+}
+
+function StudentDirectoryResults({ profiles, basePath, query }) {
+  const recordLink = (profile) => ({
+    to: `${basePath}/${profile.id}${query}`,
+    state: { fromMonitoringDirectory: true },
+    'aria-haspopup': 'dialog',
+  });
+  const accountStatus = (profile) => profile.account_group === 'archived' ? 'archived' : profile.status;
+
+  return <>
+    <RecordTable label="Student Monitoring records" headers={['Student', 'Track / strand', 'Immersion period', 'Account status', 'Requirements']}
+      scrollable className={styles.studentTable}>
+      {profiles.map((profile) => <tr key={profile.id} className={styles.directoryRow} onClick={openRecordRow}>
+        <th scope="row">
+          <Link {...recordLink(profile)} className={styles.studentLink}>
+            <StudentIdentity profile={profile} />
+            <ArrowRight size={16} className={styles.studentArrow} aria-hidden="true" />
+          </Link>
+        </th>
+        <td>{profile.affiliation || '—'}{profile.subgroup && <small>Section {profile.subgroup}</small>}</td>
+        <td>{profile.period_name || '—'}</td>
+        <td><Status value={accountStatus(profile)} /></td>
+        <td><RequirementProgress requirements={profile.requirements} /></td>
+      </tr>)}
+    </RecordTable>
+    <ul className={styles.studentCards} aria-label="Student records">
+      {profiles.map((profile) => <li key={profile.id}>
+        <Link {...recordLink(profile)} className={styles.studentCard}>
+          <div className={styles.studentCardHeading}>
+            <StudentIdentity profile={profile} />
+            <ArrowRight size={16} className={styles.studentArrow} aria-hidden="true" />
+          </div>
+          <dl className={styles.studentCardDetails}>
+            <div><dt>Track / strand</dt><dd>{[profile.affiliation, profile.subgroup && `Section ${profile.subgroup}`].filter(Boolean).join(' · ') || '—'}</dd></div>
+            <div><dt>Immersion period</dt><dd>{profile.period_name || '—'}</dd></div>
+            <div><dt>Account status</dt><dd><Status value={accountStatus(profile)} /></dd></div>
+            <div><dt>Requirements</dt><dd><RequirementProgress requirements={profile.requirements} /></dd></div>
+          </dl>
+        </Link>
+      </li>)}
+    </ul>
+  </>;
+}
+
 function Directory({ data, role, basePath, query, params, onFilter, feedback }) {
   const config = roles[role];
+  const student = role === 'student';
   const { profiles = [], total = 0, page = 1, pageSize = 20 } = data || {};
   const lastPage = Math.max(1, Math.ceil(total / pageSize));
   const pageLink = (nextPage) => {
@@ -135,13 +215,15 @@ function Directory({ data, role, basePath, query, params, onFilter, feedback }) 
     return { search: next.toString() };
   };
 
-  return (
-    <RecordSection title={`${config.singular} records`}>
+  const results = (
+    <>
       <DirectoryFilters role={role} params={params} onFilter={onFilter} />
       {feedback}
-      {!!data && (profiles.length > 0 ? (
-        <RecordTable label={`${config.title} records`} headers={['Name', config.affiliation, 'Immersion period', 'Account status',
-          ...(role === 'student' ? ['Requirements'] : [])]} scrollable>
+      {profiles.length > 0 && student && (
+        <StudentDirectoryResults profiles={profiles} basePath={basePath} query={query} />
+      )}
+      {profiles.length > 0 && !student && (
+        <RecordTable label={`${config.title} records`} headers={['Name', config.affiliation, 'Immersion period', 'Account status']} scrollable>
           {profiles.map((profile) => (
             <tr key={profile.id} className={styles.directoryRow} onClick={openRecordRow}>
               <th scope="row">
@@ -158,25 +240,42 @@ function Directory({ data, role, basePath, query, params, onFilter, feedback }) 
               <td>{profile.affiliation || '—'}{profile.subgroup && <small>{profile.subgroup}</small>}</td>
               <td>{profile.period_name || '—'}</td>
               <td><Status value={profile.account_group === 'archived' ? 'archived' : profile.status} /></td>
-              {role === 'student' && <td>
-                <Status value={profile.requirements?.status} />
-                {profile.requirements && <small>{profile.requirements.approved} of {profile.requirements.total} approved</small>}
-              </td>}
             </tr>
           ))}
         </RecordTable>
+      )}
+      {data && profiles.length === 0 && (student ? (
+        <div className={styles.studentEmpty}>
+          <Search size={22} aria-hidden="true" />
+          <h3>{total ? 'No records on this page' : 'No students found'}</h3>
+          <p>{total ? 'Use Previous to return to the results.' : 'Try another name, student number, or account status.'}</p>
+          {!total && (params.has('search') || params.has('status')) && (
+            <button type="button" className={navButton} onClick={() => onFilter('', 'all')}>Clear filters</button>
+          )}
+        </div>
       ) : <p className={styles.message}>{total ? 'No records on this page.' : `No ${config.subject} match these filters.`}</p>)}
       {total > 0 && (
         <div className={styles.pagination}>
-          <span>{profiles.length ? `${(page - 1) * pageSize + 1}–${(page - 1) * pageSize + profiles.length} of ` : ''}{total} {config.subject}</span>
+          <span>{profiles.length ? `${(page - 1) * pageSize + 1}–${(page - 1) * pageSize + profiles.length} of ` : ''}{numberFormat.format(total)} {student && total === 1 ? 'student' : config.subject}</span>
           <nav aria-label="Monitoring results pages">
             {page > 1 && <Link className={navButton} to={pageLink(Math.min(lastPage, page - 1))}>Previous</Link>}
             {page < lastPage && <Link className={navButton} to={pageLink(page + 1)}>Next</Link>}
           </nav>
         </div>
       )}
-    </RecordSection>
+    </>
   );
+
+  if (!student) return <RecordSection title={`${config.singular} records`}>{results}</RecordSection>;
+
+  return <section className={styles.studentDirectory} aria-labelledby="student-directory-title">
+    <header className={styles.studentDirectoryHeader}>
+      <span className={styles.directoryIcon}><UsersRound size={22} aria-hidden="true" /></span>
+      <h2 id="student-directory-title">Student directory</h2>
+      {data && <span className={styles.directoryCount}>{numberFormat.format(total)} {total === 1 ? 'student' : 'students'}</span>}
+    </header>
+    <div className={styles.studentDirectoryBody}>{results}</div>
+  </section>;
 }
 
 function StudentDetails({ details }) {
@@ -193,10 +292,9 @@ function StudentDetails({ details }) {
   return (
     <>
       <RecordSection title="Requirements">
-        <p className={styles.context}><Status value={requirements.displayStatus || requirements.status} />
-          {' '}{requirements.approved} of {requirements.total} approved</p>
+        <div className={styles.recordProgress}><RequirementProgress requirements={requirements} /></div>
         {requirements.checklist?.length ? (
-          <RecordTable label="Pre-immersion requirements" headers={['Requirement', 'Status']}>
+          <RecordTable label="Pre-immersion requirements" headers={['Requirement', 'Status']} className={styles.checklistTable}>
             {requirements.checklist.map((item) => (
               <tr key={item.id}><th scope="row">{item.name}</th><td><Status value={item.status} /></td></tr>
             ))}
@@ -204,7 +302,7 @@ function StudentDetails({ details }) {
         ) : <p className={styles.message}>No active requirements to display.</p>}
       </RecordSection>
       <RecordSection title="Immersion journey">
-        <div className={about.featureGrid}>
+        <div className={`${about.featureGrid} ${styles.journeyCards}`}>
           {cards.map(([Icon, title, stage, primary, secondary]) => (
             <article className={about.featureCard} key={title}>
               <span className={about.cardIcon}><Icon size={21} aria-hidden="true" /></span>
@@ -372,12 +470,13 @@ function MonitoringRecordModal({ role, userId, onClose }) {
   return (
     <dialog
       ref={dialogRef}
-      className={`${about.page} ${styles.modal}`}
+      className={`${about.page} ${styles.modal} ${role === 'student' ? styles.studentModal : ''}`}
       aria-labelledby="monitoring-record-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
       <header className={styles.modalHeader}>
+        {role === 'student' && profile && <StudentAvatar profile={profile} />}
         <div className={styles.modalHeading}>
           <h2 id="monitoring-record-title">{profile?.name || `${roles[role].singular} record`}</h2>
           {profile && (
@@ -426,7 +525,7 @@ export default function ImmersionMonitoring({ role }) {
 
   return (
     <>
-      <header className={`${archived.page} ${archived.pageHeader}`} aria-labelledby="monitoring-title">
+      <header className={`${archived.page} ${archived.pageHeader} ${role === 'student' ? styles.studentHeader : ''}`} aria-labelledby="monitoring-title">
         <div className={styles.headerCopy}>
           <h1 id="monitoring-title">{config.title}</h1>
           <p>{config.description}</p>

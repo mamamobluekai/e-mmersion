@@ -141,13 +141,15 @@ export default function AdminLogin() {
                 id="email"
                 name="email"
                 type="email"
-                placeholder="admin@wims.edu.ph"
+                placeholder="admin@example.com"
+                aria-describedby="admin-sign-in-email-hint"
                 value={form.email}
                 onChange={handleChange}
                 required
                 autoComplete="username"
               />
             </div>
+            <p id="admin-sign-in-email-hint" className={styles.fieldHint}>Use the email linked to your administrator account.</p>
           </div>
 
           <div className={styles.field}>
@@ -189,6 +191,7 @@ export default function AdminLogin() {
               <button
                 type="button"
                 className={styles.eyeBtn}
+                aria-controls="password"
                 onClick={() =>
                   setShowPassword((value) => !value)
                 }
@@ -204,6 +207,7 @@ export default function AdminLogin() {
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="2"
+                    aria-hidden="true"
                   >
                     <path d="M3 3l18 18" />
                     <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
@@ -216,6 +220,7 @@ export default function AdminLogin() {
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="2"
+                    aria-hidden="true"
                   >
                     <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" />
                     <circle
@@ -227,18 +232,6 @@ export default function AdminLogin() {
                 )}
               </button>
             </div>
-
-            <label className={styles.checkboxRow}>
-              <input
-                type="checkbox"
-                checked={showPassword}
-                onChange={(e) =>
-                  setShowPassword(e.target.checked)
-                }
-              />
-
-              <span>Show password</span>
-            </label>
           </div>
 
           <label className={styles.checkboxRow}>

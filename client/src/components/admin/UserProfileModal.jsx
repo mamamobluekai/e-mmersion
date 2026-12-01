@@ -256,7 +256,7 @@ export default function UserProfileModal({ user, revision, covered, readOnly, on
           )}
           {canManage && isStaff && p.status === 'pending_activation' && (
             <Link className={styles.secondaryBtn} to="/dashboard/admin/upload-users" state={{ resendEmail: p.email }}>
-              <Send size={16} aria-hidden="true" /> Find in Upload Users
+              <Send size={16} aria-hidden="true" /> Find in Add Users
             </Link>
           )}
           <button type="button" className={styles.secondaryBtn} onClick={onClose}>

@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { CoordinatorArchiveLink } from './CoordinatorArchive';
 import { Building2, ChevronRight } from 'lucide-react';
 import { partnerDeploymentApi } from '../../../api/partnerDeploymentApi';
+import InstitutionCover from '../../../components/shared/InstitutionCover';
 import { DeploymentDialog } from '../PartnerDeployments';
 import styles from '../PartnerDeployments.module.css';
 
@@ -48,11 +49,14 @@ function DeployedInstitutionCard({ deployment, onOpen }) {
   ];
 
   return <article className={`${styles.partnerCard} ${styles.interactivePartnerCard}`} aria-labelledby={headingId}>
-    <header className={styles.partnerCardHeader}>
-      <span className={styles.partnerIcon}><Building2 size={21} aria-hidden="true" /></span>
-      <h3 id={headingId} className={styles.partnerName}>{deployment.partner_name}</h3>
-      <p className={styles.partnerMeta}>{deployment.reference}</p>
-      <DeploymentBadges deployment={deployment} />
+    <header>
+      <InstitutionCover url={deployment.cover_photo_url} />
+      <div className={styles.partnerCardHeader}>
+        <span className={styles.partnerIcon}><Building2 size={21} aria-hidden="true" /></span>
+        <h3 id={headingId} className={styles.partnerName}>{deployment.partner_name}</h3>
+        <p className={styles.partnerMeta}>{deployment.reference}</p>
+        <DeploymentBadges deployment={deployment} />
+      </div>
     </header>
     <dl className={styles.partnerDetails}>
       {details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}

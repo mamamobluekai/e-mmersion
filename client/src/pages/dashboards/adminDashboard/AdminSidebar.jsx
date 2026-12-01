@@ -28,7 +28,7 @@ const links = [
   },
   {
     to: '/dashboard/admin/upload-users',
-    label: 'Upload Users',
+    label: 'Add Users',
     icon: Upload,
     group: 'USER & ACCOUNT MANAGEMENT',
   },

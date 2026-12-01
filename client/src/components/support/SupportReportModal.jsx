@@ -46,7 +46,12 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
     else dialogRef.current.close();
   }, [isOpen]);
 
+  useEffect(() => () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
+
   function close() {
+    if (busy) return;
     dialogRef.current.close();
     onClose();
   }
@@ -54,6 +59,8 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
   function handleFileChange(event) {
     const selected = event.target.files?.[0];
     if (!selected) return;
+    event.target.value = '';
+    removeAttachment();
     const ext = selected.name.toLowerCase();
     if (!/\.(png|jpe?g)$/i.test(ext)) {
       setError('Only PNG and JPG images are allowed.');
@@ -69,7 +76,6 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
   }
 
   function removeAttachment() {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setFile(null);
     setPreviewUrl(null);
   }
@@ -87,7 +93,7 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
       setError('Full name is required (max 255 characters).');
       return;
     }
-    if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(emailVal)) {
+    if (emailVal.length > 255 || !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(emailVal)) {
       setError('A valid email address is required.');
       return;
     }
@@ -128,14 +134,9 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
       formData.append('description', description.trim());
       if (file) formData.append('attachment', file);
 
-      const token = localStorage.getItem('wim-csrf') || '';
-      const headers = {};
-      if (token) headers['X-CSRF-Token'] = token;
-
       const request = fetch(`${API_BASE}/support/reports`, {
           method: 'POST',
           credentials: 'include',
-          headers,
           body: formData,
           signal: controller.signal,
         });
@@ -161,6 +162,11 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
         return;
       }
 
+      if (!data.reference_id) {
+        setError('The server did not confirm your report or return a reference number.');
+        return;
+      }
+
       setSubmitted(true);
       setReferenceId(data.reference_id || '');
     } catch (err) {
@@ -175,6 +181,7 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
 
   return (
     <dialog
+      aria-labelledby="support-heading"
       className={styles.dialog}
       ref={dialogRef}
       onCancel={(event) => { event.preventDefault(); close(); }}
@@ -182,8 +189,8 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
       <div className={styles.overlay} onClick={close} />
       <div className={styles.modal} onClick={(event) => event.stopPropagation()}>
         <header className={styles.header}>
-          <h2>Report a Problem / Submit a Concern</h2>
-          <button className={styles.closeBtn} type="button" aria-label="Close" onClick={close}>
+          <h2 id="support-heading">Report a Problem / Submit a Concern</h2>
+          <button className={styles.closeBtn} type="button" aria-label="Close" disabled={busy} onClick={close}>
             <X size={20} aria-hidden="true" />
           </button>
         </header>
@@ -199,8 +206,9 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
             {error && <p className={styles.errorMsg} role="alert">{error}</p>}
 
             <div className={styles.field}>
-              <label className={styles.label}>Type of Concern <span className={styles.required}>*</span></label>
+              <label className={styles.label} htmlFor="support-category">Type of Concern <span className={styles.required}>*</span></label>
               <select
+                id="support-category"
                 className={styles.select}
                 value={category}
                 onChange={(event) => { setCategory(event.target.value); setError(''); }}
@@ -227,8 +235,10 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label}>Subject <span className={styles.required}>*</span></label>
+              <label className={styles.label} htmlFor="support-subject">Subject <span className={styles.required}>*</span></label>
               <input
+                id="support-subject"
+                maxLength={255}
                 className={styles.input}
                 type="text"
                 placeholder="Enter a short title describing your concern."
@@ -239,8 +249,10 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label}>Describe Your Concern <span className={styles.required}>*</span></label>
+              <label className={styles.label} htmlFor="support-description">Describe Your Concern <span className={styles.required}>*</span></label>
               <textarea
+                id="support-description"
+                maxLength={5000}
                 className={styles.textarea}
                 placeholder="Please explain the problem you encountered. Include what happened, what you were trying to do, and any error messages if applicable."
                 value={description}
@@ -251,10 +263,11 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label}>Supporting Screenshot or Attachment (Optional)</label>
+              <label className={styles.label} htmlFor="support-attachment">Supporting Screenshot or Attachment (Optional)</label>
               <div className={styles.attachWrap}>
                 <input
-                  className={styles.fileInput}
+                  id="support-attachment"
+                className={styles.fileInput}
                   type="file"
                   accept="image/png,image/jpeg"
                   onChange={handleFileChange}
@@ -288,8 +301,10 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label}>Full Name <span className={styles.required}>*</span></label>
+              <label className={styles.label} htmlFor="support-name">Full Name <span className={styles.required}>*</span></label>
               <input
+                id="support-name"
+                maxLength={255}
                 className={styles.input}
                 type="text"
                 placeholder="Enter your full name"
@@ -300,8 +315,10 @@ export default function SupportReportModal({ role, isOpen, onClose }) {
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label}>Email Address <span className={styles.required}>*</span></label>
+              <label className={styles.label} htmlFor="support-email">Email Address <span className={styles.required}>*</span></label>
               <input
+                id="support-email"
+                maxLength={255}
                 className={styles.input}
                 type="email"
                 placeholder="name@school.edu.ph"

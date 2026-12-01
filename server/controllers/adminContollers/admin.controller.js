@@ -337,6 +337,10 @@ const createUser = async (req, res) => {
 
   const validation = validateStaffAccount(input, role);
   if (validation.error) return res.status(400).json({ error: validation.error });
+  if (!validation.account.phone) return res.status(400).json({ error: 'Phone Number is required.' });
+  if (!/^09[0-9]{9}$/.test(validation.account.phone)) {
+    return res.status(400).json({ error: 'Enter an 11-digit phone number starting with 09.' });
+  }
   try {
     let result;
     const client = await pool.connect();
@@ -361,7 +365,7 @@ const createUser = async (req, res) => {
     const { emailSent, emailError } = await studentActivation.sendTemporaryPasswordEmail(result.user, result.temporaryPassword);
     return res.status(201).json({
       message: emailSent ? 'Account created. A temporary password was emailed to the user.'
-        : 'Account created. The sign-in email could not be sent. Try resending it from Upload Users.',
+        : 'Account created. The sign-in email could not be sent. Try resending it from Add Users.',
       user: result.user, emailSent, emailError,
     });
   } catch (error) {
@@ -621,11 +625,11 @@ const updateUserStatus = async (req, res) => {
 
     if (status === 'approved' && ['teacher', 'coordinator'].includes(user.role)) {
       if (user.status === 'pending_activation') {
-        return res.json({ message: 'The user still needs to set a password. Resend their sign-in email from Upload Users.', user, changed });
+        return res.json({ message: 'The user still needs to set a password. Resend their sign-in email from Add Users.', user, changed });
       }
       const recipient = await approvalLink.getApprovalRecipient(id);
       const message = approvalLink.needsPasswordSetup(recipient)
-        ? 'Account enabled. Send the password setup email from Upload Users.'
+        ? 'Account enabled. Send the password setup email from Add Users.'
         : 'Account activated.';
       return res.json({ message, user, changed });
     }
@@ -692,7 +696,7 @@ const resendApprovalLink = async (req, res) => {
     }
 
     if (['teacher', 'coordinator'].includes(recipient.role)) {
-      return res.status(409).json({ error: 'Resend staff sign-in emails from Upload Users.' });
+      return res.status(409).json({ error: 'Resend staff sign-in emails from Add Users.' });
     }
     const awaitingActivation = studentActivation.supportsTemporaryActivation(recipient.role) && recipient.status === 'pending_activation';
     if (req.body?.temporaryCredentials === true && !awaitingActivation) {

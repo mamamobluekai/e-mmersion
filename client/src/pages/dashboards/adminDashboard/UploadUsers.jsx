@@ -14,7 +14,7 @@ export default function UploadUsers() {
     <div className={styles.page}>
       <div className={styles.pageHeader}>
         <div>
-          <h1>Upload Users</h1>
+          <h1>Add Users</h1>
           <p>
             Add teachers and coordinators one at a time. Each new user receives a temporary password by email.
           </p>

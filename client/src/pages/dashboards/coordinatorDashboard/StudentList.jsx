@@ -4,6 +4,7 @@ import {
   getAllStudents,
   exportStudentList,
   getStudentStrands,
+  getStudentUploaders,
   getArchivedStudents,
 } from '../../../api/coordinatorApi';
 import {
@@ -58,9 +59,12 @@ function StudentList() {
   const [archivedStudents, setArchivedStudents] = useState([]);
   const [coordinator, setCoordinator] = useState(null);
   const [strands, setStrands] = useState([]);
+  const [uploaders, setUploaders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadingStrands, setLoadingStrands] = useState(true);
+  const [loadingUploaders, setLoadingUploaders] = useState(true);
   const [strandFilter, setStrandFilter] = useState('all');
+  const [uploaderFilter, setUploaderFilter] = useState('all');
   const [requirementsFilter, setRequirementsFilter] = useState('all');
   const [activityFilter, setActivityFilter] = useState('all');
   const [deploymentFilter, setDeploymentFilter] = useState('all');
@@ -76,6 +80,7 @@ function StudentList() {
     search: searchTerm,
     requirementsCompleted: requirementsFilter,
     deploymentStatus: deploymentFilter,
+    uploadedByTeacherId: uploaderFilter,
   };
   const load = async () => {
     const requestId = ++loadRequestId.current;
@@ -117,6 +122,22 @@ function StudentList() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    getStudentUploaders(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setUploaders(data.uploaders || []);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setError(err.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingUploaders(false);
+      });
+
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     getCoordinatorProfile()
       .then((data) => {
@@ -134,7 +155,12 @@ function StudentList() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [strandFilter, requirementsFilter, activityFilter, deploymentFilter, searchTerm]);
+  }, [strandFilter, uploaderFilter, requirementsFilter, activityFilter, deploymentFilter, searchTerm]);
+
+  const uploaderNameCounts = new Map();
+  for (const { name } of uploaders) {
+    uploaderNameCounts.set(name, (uploaderNameCounts.get(name) || 0) + 1);
+  }
 
   const totalStudents = students.length;
   const activeCount = students.filter((s) => s.activity_status === 'active').length;
@@ -234,6 +260,26 @@ function StudentList() {
               ))}
             </select>
           </div>
+
+          <label className={`${styles.filterGroup} ${styles.uploaderFilter}`}>
+            <span className={`${styles.filterLabel} ${styles.filterLabelNoIcon}`}>
+              Uploaded by teacher
+            </span>
+            <select
+              className={styles.filterSelect}
+              value={uploaderFilter}
+              onChange={(e) => setUploaderFilter(e.target.value)}
+              disabled={loadingUploaders}
+            >
+              <option value="all">All Uploaders</option>
+              <option value="unrecorded">Not recorded</option>
+              {uploaders.map(({ id, name, email }) => (
+                <option key={id} value={id}>
+                  {uploaderNameCounts.get(name) > 1 ? `${name} (${email})` : name}
+                </option>
+              ))}
+            </select>
+          </label>
 
           <div className={styles.filterGroup}>
             <span className={`${styles.filterLabel} ${styles.filterLabelNoIcon}`}>

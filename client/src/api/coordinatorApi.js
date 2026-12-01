@@ -123,6 +123,7 @@ function studentListQuery({
   search = '',
   requirementsCompleted = 'all',
   deploymentStatus = 'all',
+  uploadedByTeacherId = 'all',
 } = {}) {
   const params = new URLSearchParams();
   if (strand && strand !== 'all') params.set('strand', strand);
@@ -134,12 +135,19 @@ function studentListQuery({
   if (deploymentStatus && deploymentStatus !== 'all') {
     params.set('deployment_status', deploymentStatus);
   }
+  if (uploadedByTeacherId && uploadedByTeacherId !== 'all') {
+    params.set('uploaded_by_teacher_id', uploadedByTeacherId);
+  }
   return params.toString();
 }
 
 export async function getAllStudents(filters) {
   const qs = studentListQuery(filters);
   return apiFetch(`/students/all${qs ? `?${qs}` : ''}`);
+}
+
+export function getStudentUploaders(signal) {
+  return apiFetch('/students/uploaders', { signal });
 }
 
 export async function getSpecialNeedsStudents() {
