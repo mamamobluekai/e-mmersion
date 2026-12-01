@@ -1,4 +1,6 @@
 const pool = require('../../db');
+const mailer = require('../../utils/mailer');
+const isEmail = require('validator/lib/isEmail');
 const { isDeepStrictEqual } = require('node:util');
 const { isValidManilaDate, nowInManilaDateOnly } = require('../../utils/manilaDate');
 const { loadExcludedDates } = require('../../utils/immersionDays');
@@ -1095,6 +1097,36 @@ async function placeAcceptedStudents(client, batch, start, ids) {
 
 const deploymentBatchName = (number) => `BATCH - ${number}`;
 
+async function emailDeployedStudents(name, deployments) {
+  const placements = new Map();
+  for (const { studentUserIds, partner, start, rebatch } of deployments) {
+    for (const id of studentUserIds) placements.set(id, { partner, start, rebatch });
+  }
+  if (!placements.size) return;
+
+  const { rows } = await pool.query(`
+    SELECT s.user_id, s.first_name, COALESCE(NULLIF(trim(u.email), ''), trim(s.email)) AS email
+    FROM students s JOIN users u ON u.id = s.user_id WHERE s.user_id = ANY($1::int[])`, [[...placements.keys()]]);
+  for (let offset = 0; offset < rows.length; offset += 5) {
+    await Promise.all(rows.slice(offset, offset + 5).map(async ({ user_id, first_name, email }) => {
+      try {
+        if (!email || !isEmail(email)) throw new Error('Missing or invalid student email address.');
+        const { partner, start, rebatch } = placements.get(user_id);
+        const date = new Intl.DateTimeFormat('en-PH', { dateStyle: 'long', timeZone: 'UTC' })
+          .format(new Date(start + 'T00:00:00Z'));
+        const message = rebatch
+          ? `Your work immersion placement at ${partner} is now part of ${name}. Your next scheduled immersion day is ${date}.`
+          : `Your coordinator has confirmed your work immersion placement at ${partner} in ${name}. Your first scheduled immersion day is ${date}.`;
+        const result = await mailer.sendMail({ to: email, subject: `Your work immersion deployment | ${name}`,
+          text: `Hello ${first_name},\n\n${message}\n\nSign in to e-MMERSION and open Placement Status to review your schedule.` });
+        if (!result.sent) throw new Error(result.reason);
+      } catch (error) {
+        console.error(`Deployment email for student user ${user_id} failed:`, error.message);
+      }
+    }));
+  }
+}
+
 const createDeploymentBatch = endpoint(async (req) => {
   requireThat(Array.isArray(req.body.request_ids) && req.body.request_ids.length, 'Choose at least one partner institution.');
   const ids = req.body.request_ids.map(positiveId);
@@ -1172,6 +1204,8 @@ const createDeploymentBatch = endpoint(async (req) => {
         coordinator_batch_id: batch.id, batch_name: deploymentBatchName(batch.batch_number), teacher_batch_id: teacherBatchId,
       });
       deployments.push({ updated: { ...updated, teacher_user_ids: row.teacher_user_ids },
+        studentUserIds: deployedStudents.map(({ user_id }) => user_id), partner: row.partner_name,
+        start, rebatch: Boolean(row.teacher_batch_id),
         recipients: new Set([row.supervisor_id, ...row.teacher_user_ids, ...deployedStudents.map(({ user_id }) => user_id)]) });
     }
     return { batch, deployments };
@@ -1179,6 +1213,8 @@ const createDeploymentBatch = endpoint(async (req) => {
   const name = deploymentBatchName(result.batch.batch_number);
   await Promise.all(result.deployments.flatMap(({ updated, recipients }) => [...recipients].map((userId) =>
     notify(updated, userId, `${name} has been deployed. Review the published immersion schedule.`, updated.revision))));
+  await emailDeployedStudents(name, result.deployments).catch((error) =>
+    console.error('Could not load deployment email recipients:', error.message));
   return { batch: { id: result.batch.id, name } };
 });
 

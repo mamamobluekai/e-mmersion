@@ -32,7 +32,12 @@ const mailer = require('../utils/mailer');
 const { getActiveDocumentTypes } = require('../controllers/coordinatorControllers/regexes/requirementsHelpers');
 const { globalLimiter, writeLimiter } = require('../middleware/rateLimiters');
 
-test('bilateral deployment agreement, roster, attendance, and role scope', async () => {
+test('bilateral deployment agreement, roster, attendance, and role scope', async (t) => {
+  const deploymentMail = [];
+  t.mock.method(mailer, 'sendMail', async (message) => {
+    deploymentMail.push(message);
+    return { sent: false, reason: 'Simulated provider failure' };
+  });
   const app = require('../app');
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -501,10 +506,16 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     await teacherPartner(teacherAccount, 403);
     assert.deepEqual((await call(host, '/batches')).batches, []);
     const firstSelection = { request_ids: [result.request.id], creation_key: randomUUID() };
+    deploymentMail.length = 0;
     const { batch: firstBatch } = await call(school, prefix + '/batches', 'POST', firstSelection);
     assert.equal(firstBatch.name, 'BATCH - 1');
     assert.deepEqual((await call(school, prefix + '/batches', 'POST', firstSelection)).batch, firstBatch);
     await call(school, prefix + '/batches', 'POST', { ...firstSelection, creation_key: randomUUID() }, 409);
+    assert.deepEqual(deploymentMail.map(({ to }) => to), [student.email]);
+    assert.ok(deploymentMail[0].text.includes(tag));
+    assert.ok(deploymentMail[0].text.includes(firstBatch.name));
+    assert.ok(deploymentMail[0].text.includes(new Intl.DateTimeFormat('en-PH', { dateStyle: 'long', timeZone: 'UTC' })
+      .format(new Date(weekdays[0]))));
     assert.deepEqual((await read(outsideSchool, prefix + '/batches')).batches, []);
     assert.equal(includesPartner(await stagePartners('completed')), false);
     result = await read(school, draft);
@@ -975,11 +986,15 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
       decisions: [{ student_id: eligible[2], status: 'accepted' }] });
     const secondSelection = { request_ids: [reviewed.request.id, alternate.id], creation_key: randomUUID() };
     await query('UPDATE partner_institutions SET is_active = false WHERE id = $1', [nextPartner.id]);
+    deploymentMail.length = 0;
     await call(school, prefix + '/batches', 'POST', secondSelection, 400);
+    assert.equal(deploymentMail.length, 0);
     assert.equal((await read(school, counterBoth)).request.teacher_batch_id, null);
     await query('UPDATE partner_institutions SET is_active = true WHERE id = $1', [nextPartner.id]);
     const { batch: secondBatch } = await call(school, prefix + '/batches', 'POST', secondSelection);
     assert.equal(secondBatch.name, 'BATCH - 2');
+    assert.deepEqual(deploymentMail.map(({ to }) => to).sort(),
+      [eligible[1], eligible[2], eligible[3]].map((id) => studentsById.get(id).email).sort());
     const { batches: hostDeployments } = await call(host, '/batches?include_students=false');
     const { batches: nextHostDeployments } = await call(nextHost, '/batches?include_students=false');
     assert.ok(hostDeployments.some(({ coordinator_batch_id, batch_number }) =>
@@ -1087,6 +1102,7 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     const availableToRebatch = (await stagePartners('completed')).find(({ id }) => id === partner.id);
     assert.equal(availableToRebatch.schedule_published, true);
     const rebatchSelection = { request_ids: [result.request.id], creation_key: randomUUID() };
+    deploymentMail.length = 0;
     const { batch: replacementBatch } = await call(school, prefix + '/batches', 'POST', rebatchSelection);
     const regrouped = (await read(school, draft)).request;
     assert.equal(regrouped.coordinator_batch_id, replacementBatch.id);
@@ -1094,6 +1110,8 @@ test('bilateral deployment agreement, roster, attendance, and role scope', async
     assert.equal((await teacherRoster(teacherAccount)).students[0].placement.batch_number, 4);
     assert.equal(includesPartner(await stagePartners('completed')), false);
     assert.deepEqual((await call(school, prefix + '/batches', 'POST', rebatchSelection)).batch, replacementBatch);
+    assert.deepEqual(deploymentMail.map(({ to }) => to), [student.email]);
+    assert.match(deploymentMail[0].text, /next scheduled immersion day/);
     assert.ok(await query('SELECT 1 FROM student_attendance WHERE id = $1 AND teacher_batch_id = $2', [attendance.id, batch]));
     assert.deepEqual((await getStudentSchedules(eligible[0]))[0].attendance_dates.split(','), weekdays.slice(1, 11));
     assert.equal((await call(student, '/journey')).stages.immersion, 'active');
