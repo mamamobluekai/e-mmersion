@@ -39,7 +39,7 @@ test('password recovery works for every sign-in role', async () => {
   const ids = [];
   const suffix = randomBytes(6).toString('hex');
   const oldPassword = 'Original42';
-  const newPassword = 'RiverStone42';
+  const newPassword = 'RiverStone42!';
   const newCredentials = { password: newPassword, confirmPassword: newPassword };
   const shortCredentials = { password: 'RiverStone4', confirmPassword: 'RiverStone4' };
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   getMyRequirements,
@@ -10,6 +10,7 @@ import {
 } from '../../../api/studentApi';
 import { ArrowRight, Camera, CheckCircle2, Circle, CircleAlert } from 'lucide-react';
 import RequirementCamera from './RequirementCamera';
+import CompanyAddressField from '../../../components/shared/CompanyAddressField';
 import styles from './Requirements.module.css';
 
 const SECTION_META = {
@@ -32,6 +33,24 @@ const SECTION_META = {
 };
 
 const STAFF_MANAGED_FIELDS = new Set(['student_number', 'first_name', 'middle_name', 'last_name', 'email', 'section', 'track_strand', 'school']);
+function requirementsDraftKey(data) {
+  if (!data?.student?.id) return null;
+  const submission = data.submission || {};
+  return `requirements-draft:${data.student.id}:${submission.id ?? ''}:${submission.status ?? ''}:${submission.reviewed_at ?? ''}`;
+}
+
+function readRequirementsDraft(data) {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(requirementsDraftKey(data)));
+    return Object.fromEntries(Object.entries(draft || {}).filter(([field, value]) =>
+      Object.hasOwn(data.student, field) && !STAFF_MANAGED_FIELDS.has(field) &&
+      (typeof value === 'string' || typeof value === 'boolean')
+    ));
+  } catch {
+    return {};
+  }
+}
+
 const MAX_REQUIREMENT_PHOTOS = 2;
 const MAX_REQUIREMENT_PHOTO_BYTES = 10 * 1024 * 1024;
 
@@ -87,7 +106,7 @@ const PHONE_LABELS = {
 };
 
 // Whole-number fields: digits only, so letters/decimals can never be entered.
-const MIN_AGE = 1;
+const MIN_AGE = 18;
 
 const INT_FIELDS = {
   age: { label: 'Age', min: MIN_AGE, max: 120, placeholder: '18' },
@@ -149,8 +168,8 @@ function Requirements({ checklistOnly = false }) {
   const [uploadFile, setUploadFile] = useState({});
   const [uploadErrors, setUploadErrors] = useState([]);
   const [deleting, setDeleting] = useState(null);
-  const [phoneErrors, setPhoneErrors] = useState({});
-  const [intErrors, setIntErrors] = useState({});
+  const phoneErrors = Object.fromEntries(PHONE_FIELDS.map((field) => [field, phoneProblem(formEdits[field])]));
+  const intErrors = Object.fromEntries(Object.keys(INT_FIELDS).map((field) => [field, intProblem(field, formEdits[field])]));
   // Which phone fields have been left, so a half-typed number is not flagged
   // until the student has finished with it.
   const [phoneTouched, setPhoneTouched] = useState({});
@@ -162,21 +181,19 @@ function Requirements({ checklistOnly = false }) {
   const documentBusy = Boolean(uploadRefresh || deleting || uploadsPending);
   const uploadLocked = formBusy || Boolean(uploadRefresh || deleting);
 
-  // Live-check every phone field. The message says what is actually wrong - an
-  // all-digit number of the wrong length used to read as "numbers only", which
-  // is what made a correctly typed number look rejected.
-  const validatePhone = (field, value) => {
-    const problem = phoneProblem(value);
-    setPhoneErrors((prev) => {
-      if (!problem && !(field in prev)) return prev;
-      if (problem && prev[field] === problem) return prev;
-      const next = { ...prev };
-      if (problem) next[field] = problem;
-      else delete next[field];
-      return next;
-    });
-    return !problem;
-  };
+  const draftKey = requirementsDraftKey(data);
+  useLayoutEffect(() => {
+    if (!draftKey) return;
+    try {
+      if (Object.keys(formEdits).length) {
+        sessionStorage.setItem(draftKey, JSON.stringify(formEdits));
+      } else {
+        sessionStorage.removeItem(draftKey);
+      }
+    } catch {
+      // The form remains usable when browser storage is unavailable.
+    }
+  }, [draftKey, formEdits]);
 
   useEffect(() => {
     let cancelled = false;
@@ -186,6 +203,7 @@ function Requirements({ checklistOnly = false }) {
       try {
         const reqResult = await getMyRequirements();
         if (!cancelled) {
+          setFormEdits(readRequirementsDraft(reqResult));
           setData(reqResult);
           setPartnerInstitutions(reqResult.partnerInstitutions || []);
         }
@@ -303,32 +321,12 @@ function Requirements({ checklistOnly = false }) {
         ? 'linear-gradient(90deg, #8b1e2d 0%, #b8394f 100%)'
         : 'linear-gradient(90deg, #b3872c 0%, #d4af6a 100%)';
 
-  // Age accepts digits only; anything else is flagged.
-  const validateInt = (field, value) => {
-    const raw = String(value ?? '');
-    // Drop invalid characters as they are typed so the box stays clean.
-    const cleaned = raw.replace(/\D/g, '');
-    setFormEdits((prev) => ({ ...prev, [field]: cleaned }));
-
-    // An invalid age is flagged as soon as it is typed, not only after saving.
-    const problem = intProblem(field, cleaned);
-    setIntErrors((prev) => {
-      if (!problem && !(field in prev)) return prev;
-      if (problem && prev[field] === problem) return prev;
-      const next = { ...prev };
-      if (problem) next[field] = problem;
-      else delete next[field];
-      return next;
-    });
-    return !problem;
-  };
-
   const intFieldProps = (field) => {
     const config = INT_FIELDS[field];
     const error = intErrors[field];
     return {
       value: student[field] ?? '',
-      onChange: (e) => validateInt(field, e.target.value),
+      onChange: (e) => handleFieldChange(field, e.target.value.replace(/\D/g, '')),
       placeholder: config.placeholder,
       inputMode: 'numeric',
       'aria-invalid': !!error,
@@ -349,7 +347,6 @@ function Requirements({ checklistOnly = false }) {
 
   const handleFieldChange = (field, value) => {
     setFormEdits((prev) => ({ ...prev, [field]: value }));
-    if (PHONE_FIELDS.includes(field)) validatePhone(field, value);
   };
 
   // Shared props for the three phone inputs: digits only, numeric keypad.
@@ -815,16 +812,6 @@ function Requirements({ checklistOnly = false }) {
         </select>
       </div>
       <div className={styles.field}>
-        <label>Birthdate <span className={styles.requiredDiamond}>*</span></label>
-        <input
-          className={styles.input}
-          type="date"
-          value={student.birthdate || ''}
-          onChange={(e) => handleFieldChange('birthdate', e.target.value)}
-          readOnly={lockFields}
-        />
-      </div>
-      <div className={styles.field}>
         <label>Age <span className={styles.requiredDiamond}>*</span></label>
         <input
           {...intFieldProps('age')}
@@ -850,16 +837,15 @@ function Requirements({ checklistOnly = false }) {
           readOnly
         />
       </div>
-      <div className={styles.field} style={{ gridColumn: '1 / -1' }}>
-        <label>Home Address <span className={styles.requiredDiamond}>*</span></label>
-        <input
-          className={styles.input}
-          value={student.home_address || ''}
-          onChange={(e) => handleFieldChange('home_address', e.target.value)}
-          placeholder="Street, Barangay, City"
-          readOnly={lockFields}
-        />
-      </div>
+      <CompanyAddressField
+        value={student.home_address || ''}
+        onChange={(value) => handleFieldChange('home_address', value)}
+        label="Home Address"
+        className={styles.field}
+        controlClassName={styles.input}
+        multiline={false}
+        readOnly={lockFields}
+      />
       {/* Grade Level is not asked for: every work immersion student is
           Grade 12 and the server fills the value in on save. */}
       <div className={styles.field}>

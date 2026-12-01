@@ -2,7 +2,7 @@
 // (see ensureDefaultGradeLevel in regexes/requirementsHelpers.js), so the
 // student is never asked for it and never blocked on it.
 const requiredInfoFields = [
-  'student_number', 'first_name', 'last_name', 'gender', 'birthdate', 'age',
+  'student_number', 'first_name', 'last_name', 'gender', 'age',
   'contact_number', 'email', 'home_address', 'section',
   'track_strand', 'school', 'career_goal', 'industry_reason',
   'guardian_name', 'guardian_relationship', 'guardian_contact', 'guardian_email',

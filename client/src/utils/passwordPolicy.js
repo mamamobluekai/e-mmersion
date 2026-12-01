@@ -3,11 +3,11 @@
 // The server is the authority - it re-checks every password it receives - but
 // validating as the user types avoids a round trip and a generic "Validation
 // failed." message. Both must stay in step: the rule is 12+ characters with at
-// least one uppercase letter, one lowercase letter, and one digit.
+// least one uppercase letter, one lowercase letter, one digit, and one special character.
 
 export const MIN_PASSWORD_LENGTH = 12;
 export const PASSWORD_REQUIREMENTS_TEXT =
-  `Use at least ${MIN_PASSWORD_LENGTH} characters, with an uppercase letter, a lowercase letter, and a number.`;
+  `Use at least ${MIN_PASSWORD_LENGTH} characters, with an uppercase letter, a lowercase letter, a number, and a special character (such as ! or @).`;
 
 const utf8 = new TextEncoder();
 export const PASSWORD_RULES = [
@@ -18,6 +18,7 @@ export const PASSWORD_RULES = [
   { key: 'lowercase', label: 'Contains a lowercase letter', test: (value) => /[a-z]/.test(value), error: 'Password must include a lowercase letter.' },
   { key: 'uppercase', label: 'Contains an uppercase letter', test: (value) => /[A-Z]/.test(value), error: 'Password must include an uppercase letter.' },
   { key: 'number', label: 'Contains a number', test: (value) => /[0-9]/.test(value), error: 'Password must include a number.' },
+  { key: 'special', label: 'Contains a special character (such as ! or @)', test: (value) => /[\p{P}\p{S}]/u.test(value), error: 'Password must include a special character (such as ! or @).' },
 ];
 
 /**

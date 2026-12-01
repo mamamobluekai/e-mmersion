@@ -2,32 +2,50 @@ import { useId, useRef } from 'react';
 import { matchMarinduqueAddress } from '../../utils/marinduqueAddress';
 import styles from './CompanyAddressField.module.css';
 
-export default function CompanyAddressField({ value, onChange, focusAddress, required = true, className, suggestionClassName }) {
-  const textareaRef = useRef(null);
+export default function CompanyAddressField({
+  value,
+  onChange,
+  focusAddress,
+  required = true,
+  className,
+  suggestionClassName,
+  label = 'Company Address',
+  controlClassName,
+  placeholder = 'Street, Barangay, City',
+  rows = 2,
+  multiline = true,
+  readOnly = false,
+}) {
+  const controlRef = useRef(null);
   const id = useId();
   const { hasProvince, suggestions } = matchMarinduqueAddress(value);
   const matches = suggestions.filter(({ address }) => address.length <= 2000);
   const complete = matches.some(({ address }) => address === value.trim());
+  const controlProps = {
+    ref: controlRef,
+    id,
+    className: controlClassName,
+    value,
+    placeholder,
+    onChange: (event) => onChange(event.target.value),
+    maxLength: 2000,
+    required,
+    readOnly,
+    'aria-describedby': id + '-help',
+    'data-initial-focus': focusAddress ? '' : undefined,
+  };
 
   return (
     <div className={className}>
-      <label htmlFor={id}>Company Address{required ? ' *' : ''}</label>
-      <textarea
-        ref={textareaRef}
-        id={id}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        maxLength={2000}
-        rows={2}
-        required={required}
-        aria-describedby={id + '-help'}
-        data-initial-focus={focusAddress ? '' : undefined}
-      />
+      <label htmlFor={id}>{label}{required ? ' *' : ''}</label>
+      {multiline
+        ? <textarea {...controlProps} rows={rows} />
+        : <input {...controlProps} type="text" />}
       <small id={id + '-help'} className={styles.addressHelp} aria-live="polite">
         {complete ? 'Marinduque locality matched.' : matches.length
-          ? 'Use a suggested Marinduque locality to complete the address.'
+          ? 'Choose a suggested Marinduque locality to complete the address.'
           : hasProvince ? 'Marinduque entered. Add the barangay and municipality for a more specific match.'
-          : 'Include the barangay and municipality, such as Tabi, Boac. Add any sitio, purok, or street before them.'}
+          : 'Type a Marinduque barangay or municipality, or include one after a street or sitio.'}
       </small>
       {!complete && matches.length > 0 && (
         <div className={styles.addressSuggestions} role="group" aria-label="Suggested Marinduque localities">
@@ -36,8 +54,9 @@ export default function CompanyAddressField({ value, onChange, focusAddress, req
               key={name}
               type="button"
               className={suggestionClassName}
+              disabled={readOnly}
               onClick={() => {
-                textareaRef.current.focus();
+                controlRef.current.focus();
                 onChange(address);
               }}
             >

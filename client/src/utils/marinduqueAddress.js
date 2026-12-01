@@ -121,5 +121,38 @@ export function matchMarinduqueAddress(address) {
     suggestions.push({ name, address: [detail, name].filter(Boolean).join(', ') });
   }
 
+  if (suggestions.length || !tokens.length || tokens.at(-1).text.length < 2) {
+    return { hasProvince, suggestions };
+  }
+
+  let longestPrefix = 0;
+  for (const { name, aliases } of localities) {
+    let length = 0;
+    for (const alias of aliases) {
+      const maxLength = Math.min(alias.length, tokens.length);
+      for (let candidateLength = 1; candidateLength <= maxLength; candidateLength += 1) {
+        const tokenOffset = tokens.length - candidateLength;
+        const matches = Array.from({ length: candidateLength }, (_, index) => {
+          const typed = tokens[tokenOffset + index].text;
+          const localityToken = alias[index];
+          return index === candidateLength - 1
+            ? localityToken.startsWith(typed)
+            : localityToken === typed;
+        }).every(Boolean);
+        if (matches) length = Math.max(length, candidateLength);
+      }
+    }
+
+    if (!length || length < longestPrefix) continue;
+    const start = tokens[tokens.length - length].start;
+    const detail = address.slice(0, start).replace(/[\s,;]+$/, '');
+    if (/\b(?:sitio|purok)\s*$/i.test(detail)) continue;
+    if (length > longestPrefix) {
+      longestPrefix = length;
+      suggestions = [];
+    }
+    suggestions.push({ name, address: [detail, name].filter(Boolean).join(', ') });
+  }
+
   return { hasProvince, suggestions };
 }

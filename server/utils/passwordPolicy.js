@@ -5,10 +5,6 @@
 // Previously each site enforced its own rule (usually just "8 characters"), so a
 // password accepted on one screen could be rejected on another. Keep the rule
 // here and call `validatePassword` everywhere.
-//
-// Deliberately not enforced: symbol requirements and character-class ordering.
-// They push people toward predictable substitutions (Password1!). The rules here
-// are the ones that materially raise the guessing cost.
 
 // Stored in `users.password` for accounts that have not chosen one yet (bulk
 // uploads, registrations awaiting approval). `users.password` is NOT NULL, so
@@ -21,7 +17,7 @@ const MIN_PASSWORD_LENGTH = 12;
 
 // What the user is told when a password fails.
 function getPasswordRequirements() {
-  return `Password must be at least ${MIN_PASSWORD_LENGTH} characters and include an uppercase letter, a lowercase letter, and a number.`;
+  return `Password must be at least ${MIN_PASSWORD_LENGTH} characters and include an uppercase letter, a lowercase letter, a number, and a special character (such as ! or @).`;
 }
 
 /**
@@ -50,6 +46,10 @@ function validatePassword(password) {
 
   if (!/[0-9]/.test(password)) {
     return 'Password must include a number.';
+  }
+
+  if (!/[\p{P}\p{S}]/u.test(password)) {
+    return 'Password must include a special character (such as ! or @).';
   }
 
   return null;
